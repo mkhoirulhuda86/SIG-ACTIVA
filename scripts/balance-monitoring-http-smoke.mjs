@@ -38,3 +38,25 @@ assert.ok(!(await call('/masters?kind=unmapped&id='+id)).rows.some(r=>['98765432
 if(process.argv[2]){const wb=await openXlsx(await openAsBlob(process.argv[2]));const m=await scanRaw(wb);const upload=randomUUID(),t=performance.now();await call('/import',{action:'start',requestId:upload,baseline:'2026-09-30',movement:'2026-11-20',sourceName:'local-validation.xlsx',expected:m.counts,expectedTotals:m.totals});let rows=[],bytes=2,n=0,batchNo=0;async function flush(){if(!rows.length)return;assert.equal((await call('/import',{action:'batch',id:upload,batchNo:batchNo++,rows})).accepted,rows.length);n+=rows.length;rows=[];bytes=2;if(batchNo%100===0)console.log('Rows',n);}
 for await(const r of streamRaw(wb)){const size=Buffer.byteLength(JSON.stringify(r))+1;if(rows.length&&(rows.length>=500||bytes+size>1500000))await flush();rows.push(r);bytes+=size;}await flush();assert.equal(n,m.total);assert.equal((await call('/import',{action:'finish',id:upload})).state,'READY');console.log('Full workbook DB import',n,'rows',((performance.now()-t)/1000).toFixed(1),'seconds');}
 console.log('PASS: authenticated HTTP import, manifest reconciliation, duplicate/retry, master preview/revision, unmapped refresh');
+
+
+// Full-size synthetic throughput exercise. Never copies actual SAP lines to CI.
+if(process.env.BALANCE_SYNTHETIC_VOLUME==='true'){
+ const counts={AR:112826,OR:1782,AP:141895,Advance:2662,'OP ThirdPar':28902,'OP RelPar':1317,GRIR:40792,Accrual:64483};
+ const total=Object.values(counts).reduce((a,b)=>a+b,0);assert.equal(total,394659);
+ const totals=Object.entries(counts).map(([sheet,count])=>({sheet,currency:'IDR',count,signed:String(count*1.25),gross:String(count*1.25)}));
+ const upload=randomUUID(),started=performance.now();
+ await call('/import',{action:'start',requestId:upload,baseline:'2026-09-30',movement:'2026-11-20',sourceName:'synthetic-volume.xlsx',expected:counts,expectedTotals:totals});
+ let accepted=0,batchNo=0;
+ for(const [sheet,count] of Object.entries(counts)){
+  for(let i=0;i<count;i+=500){
+   const rows=Array.from({length:Math.min(500,count-i)},(_,j)=>rawRow(values.map((v,k)=>({v:k===6?'1.25':k===1?String(i+j+1).padStart(10,'0'):k===15?'Synthetic volume validation only':v})),RAW_FIELDS.map((_,k)=>k),sheet,i+j+3));
+   assert.equal((await call('/import',{action:'batch',id:upload,batchNo:batchNo++,rows})).accepted,rows.length);
+   accepted+=rows.length;
+   if(batchNo%100===0)console.log('Synthetic volume accepted',accepted,'elapsed seconds',((performance.now()-started)/1000).toFixed(1));
+  }
+ }
+ const finish=await call('/import',{action:'finish',id:upload});assert.equal(finish.state,'READY');assert.equal(finish.partial,false);assert.equal(accepted,total);
+ for(const [sheet,count] of Object.entries(counts))assert.equal(finish.counts[sheet],count);
+ console.log('PASS: synthetic full-volume DB import',accepted,'rows',batchNo,'batches',((performance.now()-started)/1000).toFixed(1),'seconds');
+}

@@ -13,7 +13,7 @@ permissions:
 jobs:
   disposable-db:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16
@@ -36,23 +36,27 @@ jobs:
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+          run_install: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
-      - run: npm ci
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - run: node --test scripts/balance-monitoring.test.mjs scripts/balance-browser-import.test.mjs scripts/balance-manifest.test.mjs scripts/balance-worker-protocol.test.mjs scripts/balance-xlsx-stream.test.mjs
-      - run: npx prisma migrate deploy
-      - run: npx prisma generate
-      - run: npx tsc --noEmit
-      - run: npm run build
+      - run: pnpm exec prisma migrate deploy
+      - run: pnpm exec prisma generate
+      - run: pnpm exec tsc --noEmit
+      - run: pnpm run build
       - name: Verify authenticated endpoints on disposable database
         run: |
-          npm run start -- --hostname 127.0.0.1 > /tmp/balance-app.log 2>&1 &
+          pnpm exec next start --hostname 127.0.0.1 > /tmp/balance-app.log 2>&1 &
           PID=$!
           trap 'kill "$PID" 2>/dev/null || true' EXIT
           for n in $(seq 1 45); do
             if curl -sS --max-time 2 -o /dev/null http://127.0.0.1:3000/login; then break; fi
             sleep 2
           done
-          node scripts/balance-monitoring-http-smoke.mjs
+          BALANCE_SYNTHETIC_VOLUME=true node scripts/balance-monitoring-http-smoke.mjs
