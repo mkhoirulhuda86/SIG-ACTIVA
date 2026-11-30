@@ -1521,3 +1521,79 @@ model HppSyncJob {
   @@index([fiscalYear, fiscalPeriod, status])
   @@map("hpp_sync_jobs")
 }
+
+
+model BalanceImport {
+  id String @id @db.Uuid
+  baseline DateTime @db.Date
+  movement DateTime @db.Date
+  sourceName String @db.VarChar(255)
+  expected Json
+  state String @default("STAGING") @db.VarChar(16)
+  ownerId Int
+  createdAt DateTime @default(now())
+  readyAt DateTime?
+  batches BalanceImportBatch[]
+  rows BalanceRawRow[]
+  @@index([ownerId, createdAt])
+  @@map("balance_imports")
+}
+model BalanceImportBatch {
+  importId String @db.Uuid
+  batchNo Int
+  digest String @db.VarChar(64)
+  rowCount Int
+  import BalanceImport @relation(fields: [importId], references: [id], onDelete: Cascade)
+  @@id([importId, batchNo])
+  @@map("balance_import_batches")
+}
+model BalanceRawRow {
+  importId String @db.Uuid
+  sourceSheet String @db.VarChar(30)
+  sourceRow Int
+  companyCode String @db.VarChar(20)
+  documentNumber String @db.VarChar(40)
+  glAccount String @db.VarChar(40)
+  customerKey String @db.VarChar(80)
+  vendorKey String @db.VarChar(80)
+  postingDate DateTime @db.Date
+  clearingDate DateTime? @db.Date
+  amountLocal Decimal @db.Decimal(38,12)
+  localCurrency String @db.VarChar(10)
+  raw Json
+  import BalanceImport @relation(fields: [importId], references: [id], onDelete: Cascade)
+  @@id([importId, sourceSheet, sourceRow])
+  @@index([importId, companyCode, glAccount, postingDate])
+  @@index([importId, customerKey])
+  @@index([importId, vendorKey])
+  @@map("balance_raw_rows")
+}
+model BalancePartyMaster {
+  code String @id @db.VarChar(80)
+  name String @db.VarChar(255)
+  category String @db.VarChar(100)
+  revision Int @default(1)
+  updatedBy Int
+  updatedAt DateTime @default(now())
+  @@map("balance_party_master")
+}
+model BalanceAccountMaster {
+  gl String @id @db.VarChar(40)
+  group String @db.VarChar(150)
+  normalSide String @db.VarChar(1)
+  revision Int @default(1)
+  updatedBy Int
+  updatedAt DateTime @default(now())
+  @@map("balance_account_master")
+}
+model BalanceMasterAudit {
+  id BigInt @id @default(autoincrement())
+  kind String @db.VarChar(16)
+  code String @db.VarChar(80)
+  before Json?
+  after Json
+  actorId Int
+  createdAt DateTime @default(now())
+  @@index([kind, code, createdAt])
+  @@map("balance_master_audit")
+}
