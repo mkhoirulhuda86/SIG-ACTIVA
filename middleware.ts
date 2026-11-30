@@ -11,7 +11,7 @@ const PUBLIC_API_PATHS = [
   '/api/users/check',
 ];
 const ADMIN_PAGE_PATHS = ['/user-management', '/security-status', '/debug-user'];
-const FINANCE_API_PREFIXES = ['/api/accrual', '/api/prepaid', '/api/fluktuasi', '/api/material-data'];
+const FINANCE_API_PREFIXES = ['/api/accrual', '/api/prepaid', '/api/fluktuasi', '/api/material-data', '/api/balance-monitoring'];
 const FINANCE_READ_ROLES = [
   'ADMIN_SYSTEM',
   'STAFF_ACCOUNTING',
@@ -175,6 +175,10 @@ export async function middleware(request: NextRequest) {
 
   if (!isApi && (startsWithPath(pathname, HPP_MANAGE_ROUTE) || startsWithPath(pathname, '/hpp-cost-intelligence/sap-sync')) && !canManageHpp(session?.role)) {
     return applySecurityHeaders(NextResponse.redirect(new URL('/hpp-cost-intelligence', request.url)));
+  }
+
+  if (!isApi && startsWithPath(pathname, '/balance-monitoring') && !FINANCE_WRITE_ROLES.includes(session?.role ?? '')) {
+    return applySecurityHeaders(NextResponse.redirect(new URL('/', request.url)));
   }
 
   if (!isApi && isAdminPage(pathname)) {
