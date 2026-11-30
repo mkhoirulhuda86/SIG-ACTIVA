@@ -1686,3 +1686,16 @@ model BalanceSnapshotKeyPart {
   @@index([snapshotId, companyCode], map: "balance_snapshot_key_company_idx")
   @@map("balance_snapshot_key_parts")
 }
+
+model BalanceFollowUp {
+  category String @id @db.VarChar(250)
+  pic String @default("") @db.VarChar(150)
+  reasonLo String @default("") @db.VarChar(2000)
+  actionLo String @default("") @db.VarChar(2000)
+  reasonAb String @default("") @db.VarChar(2000)
+  actionAb String @default("") @db.VarChar(2000)
+  revision Int @default(1)
+  updatedBy Int
+  updatedAt DateTime @default(now())
+  @@map("balance_follow_up")
+}

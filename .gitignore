@@ -50,3 +50,6 @@ next-env.d.ts
 
 # npm lockfile (project uses pnpm)
 package-lock.json
+
+# Generated public, same-origin Balance worker modules
+/public/balance-workers/

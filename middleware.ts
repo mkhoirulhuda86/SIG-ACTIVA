@@ -113,6 +113,9 @@ export async function middleware(request: NextRequest) {
     return applySecurityHeaders(NextResponse.next());
   }
 
+  // Exact maintenance endpoint authenticates independently with a constant-time CRON_SECRET check.
+  if (pathname === '/api/balance-monitoring/maintenance' && method === 'GET') return applySecurityHeaders(NextResponse.next());
+
   const token = request.cookies.get(getSessionCookieName())?.value;
   const session = await verifySessionToken(token);
   const isAuthenticated = Boolean(session);

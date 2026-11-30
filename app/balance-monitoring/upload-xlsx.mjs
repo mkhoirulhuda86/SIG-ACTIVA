@@ -1,4 +1,4 @@
-const makeWorker=()=>new Worker(new URL('./import.worker.mjs',import.meta.url),{type:'module'});
+const makeWorker=()=>new Worker('/balance-workers/app/balance-monitoring/import.worker.mjs',{type:'module'});
 async function retry(fn){let last;for(let i=0;i<3;i++){try{return await fn();}catch(e){last=e;if(!(e instanceof TypeError)&&![429,502,503,504].includes(e?.status))throw e;if(i<2)await new Promise(r=>setTimeout(r,500*(i+1)));}}throw last;}
 export function uploadXlsx({file,baseline,movement,api,onProgress,onManifest=()=>{},signal,workerFactory=makeWorker}){
  return new Promise((resolve,reject)=>{

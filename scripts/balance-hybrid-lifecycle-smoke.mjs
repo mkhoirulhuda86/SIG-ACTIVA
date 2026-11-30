@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';import {randomUUID} from 'node:crypto';import {PrismaClient} from '@prisma/client';import {PrismaPg} from '@prisma/adapter-pg';import pg from 'pg';
 import {createHybridUpload} from '../lib/balance-monitoring/hybrid-upload.mjs';
 import {createSnapshotReader} from '../lib/balance-monitoring/snapshot-read.mjs';
+import {saveFollowUp} from '../lib/balance-monitoring/follow-up.mjs';
 import {gunzipSync} from 'node:zlib';
 import {queryRaw} from '../lib/balance-monitoring/raw-query.mjs';import {IDX} from '../lib/balance-monitoring/raw-contract.mjs';
 import {queryExecutive,queryComparison,queryReport} from '../lib/balance-monitoring/analysis-query.mjs';import {scanHybridRows,hybridParts,HYBRID_SHEETS} from '../lib/balance-monitoring/hybrid-browser.mjs';
@@ -34,11 +35,13 @@ try{
  const comparison=await queryComparison({db,reader,params:new URLSearchParams({baseline:second.id,current:empty.id,only:'progress'})});assert.equal(comparison.closed.items,1);assert.equal(comparison.percentDisplay,'100.00%');assert.equal(await db.balanceSnapshotReadLease.count(),0);
  const reportParams=new URLSearchParams({baseline:second.id,current:empty.id,level:'summary',movement:'Baseline'});const beforeReports=downloads;
  const report=await queryReport({db,reader:null,params:reportParams});assert.equal(report.summary.at(-1).values.AB.total.signed,'10');assert.equal(report.summary.at(-1).values.AB.other,null);assert.equal(downloads,beforeReports);
+ const note={category:report.rows[0].category,pic:'Synthetic accounting',reasonLo:'Test',actionLo:'Review',reasonAb:'Test',actionAb:'Clear',revision:null};const saved=await saveFollowUp(db,note,uid);assert.equal(saved.revision,1);await assert.rejects(saveFollowUp(db,note,uid),e=>e.status===409);const updated=await saveFollowUp(db,{...note,revision:1,pic:'Synthetic unit'},uid);assert.equal(updated.revision,2);const notedReport=await queryReport({db,reader:null,params:reportParams});assert.equal(notedReport.followUps[0].pic,'Synthetic unit');
  const compareReport=await queryReport({db,reader,params:new URLSearchParams({...Object.fromEntries(reportParams),compare:'1'})});assert.equal(compareReport.movementSummary.closed.at(-1).values.AB.total.signed,'10');assert.equal(compareReport.movementSummary.open.at(-1).values.AB.total.signed,'0');
  const glReport=await queryReport({db,reader:null,params:new URLSearchParams({baseline:second.id,current:empty.id,level:'gl',movement:'Baseline',companyScope:'main'})});assert.equal(glReport.rows[0].glAccount,rows[1].glAccount);
  const rawParams=new URLSearchParams({baseline:second.id,current:empty.id,movement:'Closed',status:'AB'});const {catalog}=await queryRaw({db,reader,params:rawParams});assert.equal(catalog.keyParts.length,0);assert.equal(catalog.dataParts.length,1);const raw=await queryRaw({db,reader,params:new URLSearchParams({...Object.fromEntries(rawParams),action:'rows',parts:catalog.dataParts.join(','),masterToken:catalog.masterToken})});const decoded=JSON.parse(gunzipSync(raw.bytes));assert.equal(decoded.rows.length,1);assert.equal(decoded.rows[0][IDX.amountLocal],'10');assert.equal(decoded.rows[0][IDX.documentNumber],rows[1].documentNumber);
  await assert.rejects(queryRaw({db,reader,params:new URLSearchParams({...Object.fromEntries(rawParams),action:'rows',parts:catalog.dataParts.join(','),masterToken:'99999999'})}),e=>e.status===409);assert.equal(await db.balanceSnapshotReadLease.count(),0);
- console.log('PASS: Summary Acc, Detail GL, movement, raw chunk reconciliation and master revision guard');
+ const maintenanceReader=createSnapshotReader({db,storage,clock:()=>new Date('2026-12-31T12:11:00Z')});for(let i=0;i<8;i++){const r=await maintenanceReader.purge({limit:32});if(!r.snapshotId)break;}assert.equal(await db.balanceArchivePart.count({where:{snapshotId:bad.id,removedAt:null}}),0,'Cancelled archive removed after grace');assert.equal(await db.balanceSnapshotAggregate.count({where:{snapshotId:id}}),2,'Historical aggregates remain');
+ console.log('PASS: Summary Acc, Detail GL, follow-up revision, maintenance, movement, raw chunk reconciliation and master revision guard');
  console.log('PASS: snapshot read lease, superseded raw purge, aggregate preservation, dashboard monthly/running query, exact movement');
  console.log('PASS: hybrid lifecycle, immutable retry, owner isolation, reconciliation, failed replacement, monthly promotion, older upload, explicit zero snapshot');
  if(process.env.BALANCE_SYNTHETIC_VOLUME==='true'){
