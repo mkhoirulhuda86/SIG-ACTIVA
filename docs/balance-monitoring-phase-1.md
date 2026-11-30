@@ -1,0 +1,19 @@
+# Balance monitoring phase 1 — active SIG Activa repository
+
+Source workbook inspected: eight sheets AR, OR, AP, Advance, OP ThirdPar, OP RelPar, GRIR, Accrual, header row 2; 22 raw fields A–V. Row 1 is a summary. Derived W–AB are never imported; report sheets ignored. Header matching is explicit and fails for absent/duplicate fields. Source sheet and Excel row are preserved; no deduplication by document number (SAP line item number not provided). Full workbook has not yet been run through this implementation.
+
+## Staging import
+Run locally with dependencies installed:
+- `node scripts/balance-import.mjs raw "workbook.xlsx" new-private-staging-dir`
+- `node scripts/balance-import.mjs masters "workbook.xlsx" new-private-master-dir`
+- `node --test scripts/balance-monitoring.test.mjs`
+
+Outputs private NDJSON staging with sheet counts and missing sheets. No live DB connection. Missing sheets are allowed for staging only; require coverage review before promoting an authoritative snapshot. File is committed by rename only after successful parse. Keep output outside repository. No workbook/customer data in source control.
+
+## Independent master maintenance
+- Party code normalized numeric leading zeros (retain source Vendor and Customer separately); combined reference master reflects workbook. Conflicting names/categories quarantined; no last-write-wins. Both distinct party codes flagged ambiguous; no code distinguished from unmapped.
+- Grouping GL: carry forward group label, flag duplicate conflicting mappings. Normal side proposed from 11/21 prefix for initial master only; must be reviewed, editable master field; no inferred side for other accounts.
+- Next: persist master with revisions, approved upserts and audit history; data quality screen for unmapped codes with frequency and exposure. Rejoin raw rows to current master without reimport; pin master version for reproducible published reports.
+- Engine receives reviewed normal side, baseline and movement dates, exact fixed-scale decimal units, separate currencies. LO >365 days, abnormal opposite sign, baseline open at cutoff. No currency netting. Reason/Action, IB, partial clearing/reversals and sign rules require reconciliation.
+- Database schema, migration, authenticated batch API, UI master maintenance, native page and navigation wiring are not yet implemented. For large workbook (~61 MB), use local/worker streaming and chunked staging rather than direct serverless multipart. Server-side authorization, atomic snapshot promotion, idempotent upload, audit and exact export required before deployment.
+- Unit test file added; full Node execution, workbook streaming verification, Next build, native UI browser testing and production reconciliation pending. Draft PR only.
