@@ -32,7 +32,7 @@ jobs:
       DATABASE_URL: postgresql://balance_test:balance_disposable_test@127.0.0.1:5432/balance_test
       AUTH_SECRET: balance-validation-only-disposable-ci-secret
       BALANCE_DISPOSABLE_TEST: 'true'
-      BALANCE_TEST_URL: http://127.0.0.1:3000
+      BALANCE_TEST_URL: http://localhost:3000
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@v4
@@ -52,11 +52,13 @@ jobs:
       - run: pnpm run build
       - name: Verify authenticated endpoints on disposable database
         run: |
-          pnpm exec next start --hostname 127.0.0.1 > /tmp/balance-app.log 2>&1 &
+          pnpm exec next start --hostname localhost > /tmp/balance-app.log 2>&1 &
           PID=$!
-          trap 'kill "$PID" 2>/dev/null || true' EXIT
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then tail -n 120 /tmp/balance-app.log || true; fi; kill "$PID" 2>/dev/null || true; exit "$rc"' EXIT
+          ready=false
           for n in $(seq 1 45); do
-            if curl -sS --max-time 2 -o /dev/null http://127.0.0.1:3000/login; then break; fi
+            if curl -fsS --max-time 2 -o /dev/null "$BALANCE_TEST_URL/login"; then ready=true; break; fi
             sleep 2
           done
+          if [ "$ready" != true ]; then echo 'Local Next.js server not ready'; exit 1; fi
           BALANCE_SYNTHETIC_VOLUME=true node scripts/balance-monitoring-http-smoke.mjs

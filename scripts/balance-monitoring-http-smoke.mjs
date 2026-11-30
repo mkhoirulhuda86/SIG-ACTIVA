@@ -4,19 +4,27 @@ import {createHmac,randomUUID} from 'node:crypto';
 import {RAW_FIELDS,rawRow} from '../lib/balance-monitoring/import-model.mjs';
 import {scanRaw,openXlsx,streamRaw} from '../lib/balance-monitoring/stream-import.mjs';
 import {openAsBlob} from 'node:fs';
-const base=new URL(process.env.BALANCE_TEST_URL??'http://127.0.0.1:3000');
+const base=new URL(process.env.BALANCE_TEST_URL??'http://localhost:3000');
 const db=new URL(process.env.DATABASE_URL??'postgresql://invalid@invalid/invalid');
 assert.equal(process.env.BALANCE_DISPOSABLE_TEST,'true','Explicit disposable test gate required');
 assert.ok(['localhost','127.0.0.1'].includes(base.hostname)&&['localhost','127.0.0.1'].includes(db.hostname)&&db.pathname==='/balance_test','Use loopback app and database balance_test only');
 const secret=process.env.AUTH_SECRET;assert.ok(secret&&secret.length>=24,'Test auth secret required');
 function cookie(uid,role){const data=Buffer.from(JSON.stringify({uid,role,name:'Synthetic validation',exp:Math.floor(Date.now()/1000)+3600})).toString('base64url');return 'sigactiva_session='+data+'.'+createHmac('sha256',secret).update(data).digest('base64url');}
 const owner=cookie(9000001,'STAFF_ACCOUNTING'),other=cookie(9000002,'STAFF_ACCOUNTING'),readOnly=cookie(9000003,'AUDITOR_INTERNAL');
-async function call(path,body,who=owner,expected=200){const r=await fetch(new URL('/api/balance-monitoring'+path,base),{headers:{...(who?{cookie:who}:{}),...(body?{'content-type':'application/json',origin:base.origin}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{})});const d=await r.json();assert.equal(r.status,expected,JSON.stringify({path,status:r.status,error:d.error}));return d;}
+async function call(path,body,who=owner,expected=200,origin=base.origin){
+ const headers={...(who?{cookie:who}:{}),...(body?{'content-type':'application/json','sec-fetch-site':origin===base.origin?'same-origin':'cross-site',...(origin===null?{}:{origin})}:{})};
+ const r=await fetch(new URL('/api/balance-monitoring'+path,base),{headers,redirect:'manual',...(body?{method:'POST',body:JSON.stringify(body)}:{})});
+ const raw=await r.text();let d;
+ try{d=JSON.parse(raw);}catch{throw new Error(JSON.stringify({path,status:r.status,contentType:r.headers.get('content-type'),error:'Non-JSON response'}));}
+ assert.equal(r.status,expected,JSON.stringify({path,action:body?.action,kind:body?.kind,status:r.status,error:d.error,requestOrigin:origin,expectedOrigin:base.origin}));return d;
+}
 const values=['2000','00001234','','KR','2025-09-29','2025-09-29','-100.25','IDR','-0.123456789012345678','USD','','','','','','Synthetic data','21212001','','987654321','','TEST',''];
 const row=(n,amount='-100.25')=>rawRow(values.map((v,i)=>({v:i===6?amount:v})),RAW_FIELDS.map((_,i)=>i),'AP',n);
 const start=(id,totals=[{sheet:'AP',currency:'IDR',count:2,signed:'-90.25',gross:'110.25'}])=>({action:'start',requestId:id,baseline:'2026-09-30',movement:'2026-11-20',sourceName:'synthetic.xlsx',expected:{AP:2},expectedTotals:totals});
 await call('/import',undefined,null,401);await call('/import',undefined,readOnly,403);
 const id=randomUUID(),manifest=start(id),a=row(3),b=row(4,'10');
+assert.equal((await call('/import',manifest,owner,403,'https://example.invalid')).error,'Invalid origin');
+assert.equal((await call('/import',manifest,owner,403,null)).error,'Invalid origin');
 await call('/import',{...manifest,expectedTotals:[]},owner,400);
 assert.equal((await call('/import',manifest)).id,id);assert.equal((await call('/import',manifest)).id,id);await call('/import',manifest,other,404);
 await call('/import',{...manifest,sourceName:'other.xlsx'},owner,409);
