@@ -65,3 +65,9 @@ jobs:
           done
           if [ "$ready" != true ]; then echo 'Local Next.js server not ready'; exit 1; fi
           node scripts/balance-monitoring-http-smoke.mjs
+          npm exec --yes --package=playwright@1.51.1 -- sh -c '
+            export BALANCE_PLAYWRIGHT_ENTRY="$(dirname "$(readlink -f "$(command -v playwright)")")/index.mjs"
+            export BALANCE_CHROME="$(command -v google-chrome || command -v chromium || true)"
+            if [ -z "$BALANCE_CHROME" ]; then playwright install chromium || exit 1; fi
+            node scripts/balance-native-browser-smoke.mjs
+          ' 

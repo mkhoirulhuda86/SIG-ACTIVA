@@ -64,6 +64,7 @@ const menuItems: MenuItem[] = [
   { icon: ChartNoAxesCombined, label: 'HPP – Cost Intelligence', href: HPP_ROUTE, requireAdmin: false, badge: null },
   { icon: TrendingUp, label: 'Monitoring Prepaid', href: '/monitoring-prepaid', requireAdmin: false, badge: null },
   { icon: Clock, label: 'Monitoring Accrual', href: '/monitoring-accrual', requireAdmin: false, badge: null },
+  { icon: ChartNoAxesCombined, label: 'Balance Monitoring', href: '/balance-monitoring/dashboard', requireAdmin: false, badge: null },
   ...costStructureAdminNavigation.map((item) => ({
     icon: Settings,
     label: item.label,
@@ -140,7 +141,7 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
 
   const admin = userRole !== null && isAdmin(userRole);
   const filteredMenuItems = menuItems
-    .filter(item => (!item.requireAdmin || admin) && (item.href !== HPP_ROUTE || canReadHpp(userRole)))
+    .filter(item => (!item.requireAdmin || admin) && (item.href !== HPP_ROUTE || canReadHpp(userRole)) && (item.href !== '/balance-monitoring/dashboard' || (process.env.NEXT_PUBLIC_BALANCE_MONITORING_ENABLED === 'true' && ['ADMIN_SYSTEM','STAFF_ACCOUNTING'].includes(userRole ?? ''))))
     .map(item => ({ ...item, children: item.children ? visibleNavigationItems(item.children as CostNavigationItem[], admin) : undefined }));
   const handleLinkClick = () => { if (onClose) onClose(); };
 
