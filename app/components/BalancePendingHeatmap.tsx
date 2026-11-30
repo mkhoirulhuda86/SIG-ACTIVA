@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
+import { compareAccountGroups } from '../../lib/balance-monitoring/balance-order.mjs';
 
 export type BalanceHeatmapMode = 'both' | 'LO' | 'AB';
 export type BalanceHeatmapCell = { companyCode: string; accountGroup: string; loOpen: number; abOpen: number };
@@ -20,7 +21,7 @@ function compact(value: number) {
 export default function BalancePendingHeatmap({ cells, mode, onModeChange, onSelect }: Props) {
   const { companies, groups, matrix } = useMemo(() => ({
     companies: [...new Set(cells.map(c => c.companyCode))].sort(),
-    groups: [...new Set(cells.map(c => c.accountGroup))].sort(),
+    groups: [...new Set(cells.map(c => c.accountGroup))].sort(compareAccountGroups),
     matrix: new Map(cells.map(c => [JSON.stringify([c.companyCode,c.accountGroup]), c]))
   }), [cells]);
   const exposure = (c: BalanceHeatmapCell) => mode === 'LO' ? c.loOpen : mode === 'AB' ? c.abOpen : c.loOpen+c.abOpen;
