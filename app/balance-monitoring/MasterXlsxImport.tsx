@@ -1,0 +1,24 @@
+'use client';
+import {useState} from 'react';
+import {FileSpreadsheet,AlertTriangle,CheckCircle2} from 'lucide-react';
+import {readMasterXlsx} from './upload-xlsx.mjs';
+type Kind='party'|'account';
+type Master={code?:string;gl?:string;name?:string;category?:string;group?:string;normalSide?:string|null;revision:number|null};
+type Preview={fresh:Master[];existing:string[];identical:number;conflicts:string[];invalid:number};
+type Props={kind:Kind;api:(path:string,body?:unknown)=>Promise<any>;disabled:boolean;onBusy:(v:boolean)=>void;onProgress:(v:string)=>void;onSaved:()=>Promise<void>;onError:(v:string)=>void};
+const b='rounded-md border border-border px-3 py-2 text-sm transition-colors hover:bg-muted disabled:opacity-50';
+export default function MasterXlsxImport({kind,api,disabled,onBusy,onProgress,onSaved,onError}:Props){
+ const [preview,setPreview]=useState<Preview|null>(null),[confirmed,setConfirmed]=useState(false),[result,setResult]=useState('');
+ async function inspect(file:File){onBusy(true);setPreview(null);setConfirmed(false);setResult('');onError('');try{
+  const source=await readMasterXlsx({file,kind,onProgress});const list:Master[]=source.valid.map(x=>({...x,revision:null}));const p:Preview={fresh:[],existing:[],identical:0,conflicts:source.conflicts,invalid:source.invalid};
+  for(let i=0;i<list.length;i+=100){const r=await api('/masters',{action:'preview',kind,rows:list.slice(i,i+100)});p.fresh.push(...r.fresh);p.existing.push(...r.existing);p.identical+=r.identical;onProgress('Preview '+Math.min(i+100,list.length)+' / '+list.length+' master');}
+  setPreview(p);
+ }catch(e){onError((e as Error).message);}finally{onBusy(false);onProgress('');}}
+ async function save(){if(!preview||!confirmed)return;onBusy(true);onError('');let n=0;try{for(let i=0;i<preview.fresh.length;i+=100){const r=await api('/masters',{kind,rows:preview.fresh.slice(i,i+100)});n+=r.saved;onProgress(n+' / '+preview.fresh.length+' master');}setResult(n+' master baru disimpan. Konflik dan kode existing tidak ditimpa.');setPreview(null);await onSaved();}catch(e){onError((e as Error).message+' · '+n+' master sudah disimpan. Jalankan preview ulang.');setPreview(null);}finally{onBusy(false);onProgress('');}}
+ return <div className="space-y-3 rounded-lg border border-border p-3" data-aos="fade-up"><label className="flex flex-wrap items-center gap-2 text-sm font-semibold"><FileSpreadsheet size={18}/> Import Excel master<input type="file" accept=".xlsx" disabled={disabled} className="text-xs" onChange={e=>{const f=e.target.files?.[0];if(f)void inspect(f);e.target.value='';}}/></label>
+ {preview&&<div className="space-y-3"><div className="grid grid-cols-2 gap-2 md:grid-cols-4">{[['Baru',preview.fresh.length],['Identik',preview.identical],['Existing berbeda',preview.existing.length],['Konflik sumber',preview.conflicts.length]].map(([label,n])=><div key={label} className="rounded-md bg-muted p-2 text-xs">{label}<strong className="block text-lg tabular-nums">{n}</strong></div>)}</div>
+ {(preview.conflicts.length>0||preview.existing.length>0||preview.invalid>0)&&<div className="text-xs text-amber-700"><AlertTriangle size={14} className="inline"/> Review manual: {preview.invalid} baris tidak lengkap. Konflik sumber: {preview.conflicts.join(', ')||'—'}. Existing berbeda: {preview.existing.join(', ')||'—'}.</div>}
+ {kind==='account'&&<div className="max-h-64 overflow-auto"><table className="w-full text-left text-xs"><thead className="sticky top-0 bg-muted"><tr><th className="p-2">GL</th><th className="p-2">Grouping</th><th className="p-2">Normal balance</th></tr></thead><tbody>{preview.fresh.map((r,i)=><tr key={r.gl} className="border-b border-border"><td className="p-2">{r.gl}</td><td className="p-2">{r.group}</td><td className="p-2"><select disabled={disabled} value={r.normalSide??''} onChange={e=>{const fresh=[...preview.fresh];fresh[i]={...r,normalSide:e.target.value};setPreview({...preview,fresh});setConfirmed(false);}}><option value="">Pilih</option><option value="D">Debit</option><option value="C">Credit</option></select></td></tr>)}</tbody></table></div>}
+ <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={confirmed} disabled={disabled} onChange={e=>setConfirmed(e.target.checked)}/> Saya sudah review master baru{kind==='account'?' dan normal balance':''}.</label><div className="flex gap-2"><button className={b} disabled={disabled||!confirmed||!preview.fresh.length||kind==='account'&&preview.fresh.some(x=>!['D','C'].includes(x.normalSide??''))} onClick={()=>void save()}>Simpan {preview.fresh.length} master baru</button><button className={b} disabled={disabled} onClick={()=>setPreview(null)}>Batal</button></div></div>}
+ {result&&<p className="text-xs text-emerald-700"><CheckCircle2 size={14} className="inline"/> {result}</p>}</div>;
+}

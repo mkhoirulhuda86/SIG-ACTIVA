@@ -1,0 +1,58 @@
+name: Balance monitoring validation
+on:
+  pull_request:
+    paths:
+      - 'app/balance-monitoring/**'
+      - 'app/api/balance-monitoring/**'
+      - 'lib/balance-monitoring/**'
+      - 'scripts/balance-*'
+      - 'prisma/**'
+      - '.github/workflows/balance-monitoring-validation.yml'
+permissions:
+  contents: read
+jobs:
+  disposable-db:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: balance_test
+          POSTGRES_PASSWORD: balance_disposable_test
+          POSTGRES_DB: balance_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U balance_test -d balance_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://balance_test:balance_disposable_test@127.0.0.1:5432/balance_test
+      AUTH_SECRET: balance-validation-only-disposable-ci-secret
+      BALANCE_DISPOSABLE_TEST: 'true'
+      BALANCE_TEST_URL: http://127.0.0.1:3000
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: node --test scripts/balance-monitoring.test.mjs scripts/balance-browser-import.test.mjs scripts/balance-manifest.test.mjs scripts/balance-worker-protocol.test.mjs scripts/balance-xlsx-stream.test.mjs
+      - run: npx prisma migrate deploy
+      - run: npx prisma generate
+      - run: npx tsc --noEmit
+      - run: npm run build
+      - name: Verify authenticated endpoints on disposable database
+        run: |
+          npm run start -- --hostname 127.0.0.1 > /tmp/balance-app.log 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+          for n in $(seq 1 45); do
+            if curl -sS --max-time 2 -o /dev/null http://127.0.0.1:3000/login; then break; fi
+            sleep 2
+          done
+          node scripts/balance-monitoring-http-smoke.mjs

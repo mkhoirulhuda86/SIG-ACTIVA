@@ -1,0 +1,11 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {localAmount,documentAmount} from '../lib/balance-monitoring/decimal-import.mjs';
+import {RAW_HEADERS} from '../lib/balance-monitoring/import-model.mjs';
+import {readRawRows,rawManifest,batches} from '../lib/balance-monitoring/browser-workbook.mjs';
+const headers=RAW_HEADERS.map(v=>({v}));
+const sample=['2000','000123','','KR',45930,45930,'-1000','IDR','-1.23456789012345678e-1','USD','','','','','','','21212001','','000456','','USER',''].map(v=>({v}));
+const wb=(rows=[sample])=>({Sheets:{AP:[[],headers,...rows],Summary_Acc:[[{}]],'Kode Customer':[[{}]]}});
+test('decimal precision: separate local and document currency',()=>{assert.equal(documentAmount('-1.23456789012345678e-1'),'-0.123456789012345678');assert.equal(localAmount('1e3'),'1000');assert.equal(localAmount('-0.000'),'0');assert.throws(()=>localAmount('1.1234567890123'));assert.throws(()=>localAmount('1,000'));});
+test('whitelist, original row identity, ignore formulas outside A–V',()=>{const a=[...sample,{f:'NOW()',v:0}];const x=wb([a,[],a]);assert.deepEqual(rawManifest(x).counts,{AP:2});const rows=[...readRawRows(x)];assert.equal(rows[0].documentNumber,'000123');assert.equal(rows[0].vendorKey,'456');assert.equal(rows[0].amountDocument,'-0.123456789012345678');assert.equal(rows[1].sourceRow,5);assert.equal(rows[0].status,undefined);assert.equal(rawManifest(x).missing.length,7);});
+test('reject raw formula, invalid header and unsupported date system',()=>{const a=[...sample];a[6]={f:'SUM(A1)',v:100};assert.throws(()=>rawManifest(wb([a])),/AP baris 3/);assert.throws(()=>rawManifest({Sheets:{AP:[[],[]]}}));assert.throws(()=>rawManifest({...wb(),Workbook:{WBProps:{date1904:true}}}));});
+test('batch caps rows and UTF-8 payload size',()=>{const rows=[...readRawRows(wb([sample,sample,sample]))];assert.deepEqual([...batches(rows,2)].map(x=>x.length),[2,1]);const data=[{a:'é'.repeat(100)},{a:'é'.repeat(100)}];assert.equal([...batches(data,250,300)].length,2);assert.throws(()=>[...batches(data,250,100)]);});

@@ -52,13 +52,24 @@ export async function POST(req:NextRequest){
    const name=text(r.name,255),category=text(r.category,100);if(!name||!category)throw Error('Nama dan kategori wajib');
    return {key:k,revision:r.revision,data:{name,category}};
   }
-  const group=text(r.group,150),normalSide=r.normalSide;if(!group||(normalSide!=='D'&&normalSide!=='C'))throw Error('Grouping dan normal balance wajib');
+  const group=text(r.group,150),normalSide=r.normalSide;if(!group||(normalSide!=='D'&&normalSide!=='C'&&!(v.action==='preview'&&normalSide==null)))throw Error('Grouping dan normal balance wajib');
   return {key:k,revision:r.revision,data:{group,normalSide}};
  });
+ if(v.action==='preview'){
+   const keys:string[]=normalized.map((x:{key:string})=>x.key);
+   const fresh:Record<string,unknown>[]=[],existing:string[]=[];let identical=0;
+   if(v.kind==='party'){
+     const before=await prisma.balancePartyMaster.findMany({where:{code:{in:keys}}});const by=new Map(before.map(x=>[x.code,x]));
+     for(const x of normalized){const old=by.get(x.key);if(!old)fresh.push({code:x.key,...x.data,revision:null});else if(old.name===x.data.name&&old.category===x.data.category)identical++;else existing.push(x.key);}
+   }else{
+     const before=await prisma.balanceAccountMaster.findMany({where:{gl:{in:keys}}});const by=new Map(before.map(x=>[x.gl,x]));
+     for(const x of normalized){const old=by.get(x.key);if(!old)fresh.push({gl:x.key,...x.data,revision:null});else if(old.group===x.data.group&&old.normalSide===x.data.normalSide)identical++;else existing.push(x.key);}
+   }
+   return NextResponse.json({fresh,existing,identical});
+ }
  await prisma.$transaction(async tx=>{
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${'balance-master:'+v.kind}))::text`;
   for(const item of normalized){
-   // Transaction-wide advisory lock per master kind serializes revision checks including new keys.
-   await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${'balance-master:'+v.kind}))::text`;
    const before=v.kind==='party'?await tx.balancePartyMaster.findUnique({where:{code:item.key}}):await tx.balanceAccountMaster.findUnique({where:{gl:item.key}});
    if((before?.revision??null)!==item.revision)throw new Error('CONFLICT');
    const meta={revision:(before?.revision??0)+1,updatedBy:auth.user.uid,updatedAt:new Date()};

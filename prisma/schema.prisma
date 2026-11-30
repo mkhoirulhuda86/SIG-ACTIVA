@@ -1529,6 +1529,8 @@ model BalanceImport {
   movement DateTime @db.Date
   sourceName String @db.VarChar(255)
   expected Json
+  received Json @default("{}")
+  expectedTotals Json @default("[]")
   state String @default("STAGING") @db.VarChar(16)
   ownerId Int
   createdAt DateTime @default(now())
