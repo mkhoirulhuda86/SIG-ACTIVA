@@ -1599,3 +1599,105 @@ model BalanceMasterAudit {
   @@index([kind, code, createdAt])
   @@map("balance_master_audit")
 }
+
+// Hybrid balance monitoring: metadata + typed aggregates only. Raw rows live in private object storage.
+model BalanceSnapshot {
+  id              String   @id @db.Uuid
+  asOf            DateTime @db.Date
+  revision        Int
+  state           String   @default("STAGING") @db.VarChar(16)
+  sourceName      String   @db.VarChar(255)
+  ownerId         Int
+  coverageHash    String   @db.Char(64)
+  rowCount        Int      @default(0)
+  compressedBytes BigInt   @default(0)
+  reconciled      Boolean  @default(false)
+  aggregateReady  Boolean  @default(false)
+  rawAvailable    Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  readyAt         DateTime?
+  scopes          BalanceSnapshotScope[]
+  parts           BalanceArchivePart[]
+  aggregates      BalanceSnapshotAggregate[]
+  monthly         BalanceSnapshotMonth?
+  @@unique([asOf, revision], map: "balance_snapshots_date_revision_key")
+  @@index([state, asOf], map: "balance_snapshots_state_date_idx")
+  @@map("balance_snapshots")
+}
+model BalanceSnapshotScope {
+  snapshotId String @db.Uuid
+  sheet      String @db.VarChar(30)
+  companyCode String @db.VarChar(20)
+  expectedRows Int
+  snapshot BalanceSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  controls BalanceSnapshotScopeControl[]
+  @@id([snapshotId, sheet, companyCode])
+  @@map("balance_snapshot_scopes")
+}
+model BalanceSnapshotScopeControl {
+  snapshotId String @db.Uuid
+  sheet String @db.VarChar(30)
+  companyCode String @db.VarChar(20)
+  currency String @db.VarChar(10)
+  expectedRows Int
+  expectedSigned Decimal @db.Decimal(50,12)
+  expectedGross Decimal @db.Decimal(50,12)
+  scope BalanceSnapshotScope @relation(fields: [snapshotId, sheet, companyCode], references: [snapshotId, sheet, companyCode], onDelete: Cascade, map: "balance_scope_control_scope_fk")
+  @@id([snapshotId, sheet, companyCode, currency])
+  @@map("balance_snapshot_scope_controls")
+}
+model BalanceArchivePart {
+  snapshotId String @db.Uuid
+  partNo Int
+  objectKey String @unique(map: "balance_archive_object_key") @db.VarChar(200)
+  sheet String @db.VarChar(30)
+  companyCode String @db.VarChar(20)
+  rowCount Int
+  plainBytes Int
+  compressedBytes Int
+  sha256 String @db.Char(64)
+  removedAt DateTime?
+  snapshot BalanceSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  controls BalanceArchivePartControl[]
+  @@id([snapshotId, partNo])
+  @@index([snapshotId, sheet, companyCode], map: "balance_archive_scope_idx")
+  @@map("balance_archive_parts")
+}
+model BalanceArchivePartControl {
+  snapshotId String @db.Uuid
+  partNo Int
+  currency String @db.VarChar(10)
+  rowCount Int
+  signed Decimal @db.Decimal(50,12)
+  gross Decimal @db.Decimal(50,12)
+  part BalanceArchivePart @relation(fields: [snapshotId, partNo], references: [snapshotId, partNo], onDelete: Cascade, map: "balance_archive_control_part_fk")
+  @@id([snapshotId, partNo, currency])
+  @@map("balance_archive_part_controls")
+}
+model BalanceSnapshotAggregate {
+  id BigInt @id @default(autoincrement())
+  snapshotId String @db.Uuid
+  companyCode String @db.VarChar(20)
+  glAccount String @db.VarChar(40)
+  documentType String @db.VarChar(20)
+  customerKey String @db.VarChar(80)
+  vendorKey String @db.VarChar(80)
+  postingYear String @db.Char(4)
+  agingBand String @db.VarChar(16)
+  polarity String @db.VarChar(4)
+  currency String @db.VarChar(10)
+  lines Int
+  signed Decimal @db.Decimal(50,12)
+  gross Decimal @db.Decimal(50,12)
+  snapshot BalanceSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  @@unique([snapshotId, companyCode, glAccount, documentType, customerKey, vendorKey, postingYear, agingBand, polarity, currency], map: "balance_snapshot_agg_dims_key")
+  @@index([snapshotId, companyCode, glAccount], map: "balance_snapshot_agg_scope_idx")
+  @@map("balance_snapshot_aggregates")
+}
+model BalanceSnapshotMonth {
+  month String @id @db.Char(7)
+  snapshotId String @unique(map: "balance_snapshot_month_snapshot_key") @db.Uuid
+  updatedAt DateTime @updatedAt
+  snapshot BalanceSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Restrict)
+  @@map("balance_snapshot_months")
+}
