@@ -1,0 +1,7 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {buildMembershipParts,decodeMembershipPart,keyCompany} from '../lib/balance-monitoring/membership-index.mjs';
+import {itemKey} from '../lib/balance-monitoring/snapshot-model.mjs';
+const key=(cc,gl,type,doc)=>itemKey({companyCode:cc,glAccount:gl,documentType:type,documentNumber:doc});
+test('exact composite membership preserves company GL type and leading document zeros',()=>{const keys=[key('7000','2121','KR','0001'),key('7000','2121','SA','0001'),key('7000','2122','KR','0001'),key('2000','2121','KR','0001')];const p=buildMembershipParts(keys);assert.equal(p.length,2);assert.deepEqual(p.flatMap(decodeMembershipPart).sort(),keys.sort());assert.equal(keyCompany(keys[0]),'2000');});
+test('membership bounds and checksums reject corrupt or incomplete index',()=>{const k=key('7000','2121','KR','0001');assert.throws(()=>buildMembershipParts([k,k]),/Duplicate/);assert.throws(()=>keyCompany(k+'x'));const [p]=buildMembershipParts([k]);assert.throws(()=>decodeMembershipPart({...p,keyCount:2}));const bytes=Buffer.from(p.payload);bytes[0]^=1;assert.throws(()=>decodeMembershipPart({...p,payload:bytes}));assert.deepEqual(buildMembershipParts([]),[]);});
+test('membership partitioning is deterministic and bounded',()=>{const keys=Array.from({length:24001},(_,i)=>key('7000','2121','KR',String(i).padStart(10,'0')));const p=buildMembershipParts(keys.reverse());assert.deepEqual(p.map(x=>x.keyCount),[12000,12000,1]);assert.equal(new Set(p.flatMap(decodeMembershipPart)).size,keys.length);});
