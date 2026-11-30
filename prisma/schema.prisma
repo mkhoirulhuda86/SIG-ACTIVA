@@ -1578,6 +1578,7 @@ model BalanceSnapshot {
   parts           BalanceArchivePart[]
   aggregates      BalanceSnapshotAggregate[]
   monthly         BalanceSnapshotMonth?
+  readLeases      BalanceSnapshotReadLease[]
   @@unique([asOf, revision], map: "balance_snapshots_date_revision_key")
   @@index([state, asOf], map: "balance_snapshots_state_date_idx")
   @@map("balance_snapshots")
@@ -1659,4 +1660,13 @@ model BalanceSnapshotMonth {
   updatedAt DateTime @updatedAt
   snapshot BalanceSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Restrict)
   @@map("balance_snapshot_months")
+}
+
+model BalanceSnapshotReadLease {
+  id String @id @db.Uuid
+  snapshotId String @db.Uuid
+  expiresAt DateTime
+  snapshot BalanceSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  @@index([snapshotId, expiresAt], map: "balance_snapshot_read_lease_idx")
+  @@map("balance_snapshot_read_leases")
 }

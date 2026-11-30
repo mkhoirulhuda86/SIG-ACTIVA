@@ -1,0 +1,1 @@
+export function createSnapshotReader(options:{db:any;storage:any;clock?:()=>Date;leaseMs?:number}):{acquire(ids:string[]):Promise<any>;release(lease:any):Promise<void>;stream(lease:any,id:string,filter?:{companyCode?:string}):AsyncGenerator<any>;purge(options?:{limit?:number}):Promise<{snapshotId:string|null;removed:number;complete:boolean}>};

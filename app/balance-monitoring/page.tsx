@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useState} from 'react';
 import dynamic from 'next/dynamic';
+import Link from 'next/link';
 import {Database,AlertCircle,RefreshCw,CheckCircle2} from 'lucide-react';
 import RawXlsxImport from './RawXlsxImport';
 import MasterXlsxImport from './MasterXlsxImport';
@@ -34,6 +35,7 @@ export default function BalanceManagement(){
  <div className={'fixed inset-y-0 left-0 z-50 w-64 transform transition-transform duration-300 motion-reduce:transition-none '+(open?'translate-x-0':'-translate-x-full lg:translate-x-0')}><Sidebar onClose={()=>setOpen(false)}/></div>
  <div className="min-w-0 flex-1 lg:ml-64"><Header title="Balance Monitoring | Data Management" subtitle="Import raw SAP dan maintenance master" onMenuClick={()=>setOpen(v=>!v)}/>
  <main className="space-y-4 p-4 sm:p-6 md:p-8" data-aos="fade-up">
+ <div className="flex justify-end"><Link className={button} href="/balance-monitoring/dashboard">Preview Executive Dashboard</Link></div>
  <div className="flex flex-wrap gap-2">{([['import','Data Import'],['party','Master Party'],['account','Master Account'],['unmapped','Unmapped']] as const).map(([k,label])=><button key={k} disabled={busy} onClick={()=>{setTab(k);setEdit(null);setMessage('');}} className={tab===k?primary:button}>{label}</button>)}</div>
  {failure&&<div role="alert" className="flex gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800"><AlertCircle size={18}/>{failure}</div>}
  {message&&<div role="status" className="flex gap-2 rounded-lg border border-emerald-200 p-3 text-sm text-emerald-700"><CheckCircle2 size={18}/>{message}</div>}
