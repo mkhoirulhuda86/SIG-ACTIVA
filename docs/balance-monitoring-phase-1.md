@@ -37,3 +37,6 @@ Run 46335257462: 17/17 tests, full disposable PostgreSQL migration chain, Prisma
 
 ## V9 design transition — DO NOT MERGE legacy import
 The approved monthly snapshot/hybrid architecture replaces full raw JSONB storage. See [V9 compact filter and hybrid foundation](balance-monitoring-hybrid-v9.md). Prior staging schema and API remain only a development regression baseline; remove before release. V9 components are not yet wired into live data routes. Production DB/storage remain unchanged. Keep this PR draft until hybrid upload, finalization, monthly retention, query/export, UI integration, and cloud/storage security tests pass.
+
+## Hybrid lifecycle replacement
+The unreleased raw JSONB import migrations and endpoint have been retired in favor of typed hybrid metadata and compressed CSV/gzip. See [hybrid lifecycle](balance-hybrid-lifecycle.md). Do not merge or apply production DDL until cloud storage, retention and query/dashboard/export gates pass.

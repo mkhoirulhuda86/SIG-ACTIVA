@@ -49,6 +49,8 @@ jobs:
       - run: pnpm exec prisma migrate deploy
       - run: node scripts/balance-hybrid-db-smoke.mjs
       - run: pnpm exec prisma generate
+      - name: Validate hybrid lifecycle and full synthetic volume
+        run: BALANCE_SYNTHETIC_VOLUME=true node scripts/balance-hybrid-lifecycle-smoke.mjs
       - run: pnpm exec tsc --noEmit
       - run: pnpm run build
       - name: Verify authenticated endpoints on disposable database
@@ -62,4 +64,4 @@ jobs:
             sleep 2
           done
           if [ "$ready" != true ]; then echo 'Local Next.js server not ready'; exit 1; fi
-          BALANCE_SYNTHETIC_VOLUME=true node scripts/balance-monitoring-http-smoke.mjs
+          node scripts/balance-monitoring-http-smoke.mjs

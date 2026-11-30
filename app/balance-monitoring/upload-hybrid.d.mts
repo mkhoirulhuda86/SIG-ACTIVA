@@ -1,0 +1,3 @@
+export type Scope = {sheet:string; companyCode:string; count:number};
+export type HybridManifest = {complete:true; scopes:Scope[]; controls:{sheet:string;companyCode:string;currency:string;count:number;signed:string;gross:string}[];total:number};
+export function uploadHybrid(options:{file:File;asOf:string;companies:string;api:(path:string,body?:unknown)=>Promise<any>;onManifest:(m:HybridManifest)=>void|Promise<void>;onProgress:(message:string)=>void;signal?:AbortSignal;workerFactory?:()=>Worker}):Promise<{id:string;state:string;rowCount:number;uniqueItems:number;compressedBytes:number;publishedMonthly?:boolean}>;

@@ -1523,53 +1523,6 @@ model HppSyncJob {
 }
 
 
-model BalanceImport {
-  id String @id @db.Uuid
-  baseline DateTime @db.Date
-  movement DateTime @db.Date
-  sourceName String @db.VarChar(255)
-  expected Json
-  received Json @default("{}")
-  expectedTotals Json @default("[]")
-  state String @default("STAGING") @db.VarChar(16)
-  ownerId Int
-  createdAt DateTime @default(now())
-  readyAt DateTime?
-  batches BalanceImportBatch[]
-  rows BalanceRawRow[]
-  @@index([ownerId, createdAt])
-  @@map("balance_imports")
-}
-model BalanceImportBatch {
-  importId String @db.Uuid
-  batchNo Int
-  digest String @db.VarChar(64)
-  rowCount Int
-  import BalanceImport @relation(fields: [importId], references: [id], onDelete: Cascade)
-  @@id([importId, batchNo])
-  @@map("balance_import_batches")
-}
-model BalanceRawRow {
-  importId String @db.Uuid
-  sourceSheet String @db.VarChar(30)
-  sourceRow Int
-  companyCode String @db.VarChar(20)
-  documentNumber String @db.VarChar(40)
-  glAccount String @db.VarChar(40)
-  customerKey String @db.VarChar(80)
-  vendorKey String @db.VarChar(80)
-  postingDate DateTime @db.Date
-  clearingDate DateTime? @db.Date
-  amountLocal Decimal @db.Decimal(38,12)
-  localCurrency String @db.VarChar(10)
-  raw Json
-  import BalanceImport @relation(fields: [importId], references: [id], onDelete: Cascade)
-  @@id([importId, sourceSheet, sourceRow])
-  @@index([importId, companyCode, glAccount, postingDate])
-  @@index([importId, customerKey])
-  @@index([importId, vendorKey])
-  @@map("balance_raw_rows")
-}
 model BalancePartyMaster {
   code String @id @db.VarChar(80)
   name String @db.VarChar(255)
@@ -1609,6 +1562,11 @@ model BalanceSnapshot {
   sourceName      String   @db.VarChar(255)
   ownerId         Int
   coverageHash    String   @db.Char(64)
+  manifestHash    String?  @db.Char(64)
+  uniqueItems     Int      @default(0)
+  finalizeToken   String?  @db.Uuid
+  finalizeUntil   DateTime?
+  purgePendingAt  DateTime?
   rowCount        Int      @default(0)
   compressedBytes BigInt   @default(0)
   reconciled      Boolean  @default(false)
@@ -1657,6 +1615,7 @@ model BalanceArchivePart {
   compressedBytes Int
   sha256 String @db.Char(64)
   removedAt DateTime?
+  storedAt DateTime?
   snapshot BalanceSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
   controls BalanceArchivePartControl[]
   @@id([snapshotId, partNo])

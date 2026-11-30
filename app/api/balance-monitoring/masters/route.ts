@@ -20,18 +20,18 @@ export async function GET(req:NextRequest){
  if(kind==='unmapped'){
   const id=req.nextUrl.searchParams.get('id');
   if(!id||! /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))return error('Import ID tidak valid');
-  const run=await prisma.balanceImport.findFirst({where:{id,ownerId:auth.user.uid,state:'READY'},select:{id:true}});
+  const run=await prisma.balanceSnapshot.findFirst({where:{id,state:'READY',reconciled:true,aggregateReady:true},select:{id:true}});
   if(!run)return error('Import READY tidak ditemukan',404);
   const rows=await prisma.$queryRaw`
     WITH missing AS (
-      SELECT 'party' AS kind, CASE WHEN r."customerKey"<>'' THEN r."customerKey" ELSE r."vendorKey" END AS code,r."localCurrency" AS currency,abs(r."amountLocal") AS exposure
-      FROM "balance_raw_rows" r
-      WHERE r."importId"=${id}::uuid AND (r."customerKey"='' OR r."vendorKey"='' OR r."customerKey"=r."vendorKey")
+      SELECT 'party' AS kind, CASE WHEN r."customerKey"<>'' THEN r."customerKey" ELSE r."vendorKey" END AS code,r.currency,r.gross AS exposure,r.lines
+      FROM "balance_snapshot_aggregates" r
+      WHERE r."snapshotId"=${id}::uuid AND (r."customerKey"='' OR r."vendorKey"='' OR r."customerKey"=r."vendorKey")
       AND (r."customerKey"<>'' OR r."vendorKey"<>'') AND NOT EXISTS(SELECT 1 FROM "balance_party_master" p WHERE p.code=CASE WHEN r."customerKey"<>'' THEN r."customerKey" ELSE r."vendorKey" END)
       UNION ALL
-      SELECT 'account',r."glAccount",r."localCurrency",abs(r."amountLocal") FROM "balance_raw_rows" r
-      WHERE r."importId"=${id}::uuid AND NOT EXISTS(SELECT 1 FROM "balance_account_master" a WHERE a.gl=r."glAccount")
-    ) SELECT kind,code,currency,count(*)::int AS count,sum(exposure)::text AS exposure FROM missing GROUP BY kind,code,currency ORDER BY count DESC,kind,code,currency LIMIT 200`;
+      SELECT 'account',r."glAccount",r.currency,r.gross,r.lines FROM "balance_snapshot_aggregates" r
+      WHERE r."snapshotId"=${id}::uuid AND NOT EXISTS(SELECT 1 FROM "balance_account_master" a WHERE a.gl=r."glAccount")
+    ) SELECT kind,code,currency,sum(lines)::int AS count,sum(exposure)::text AS exposure FROM missing GROUP BY kind,code,currency ORDER BY count DESC,kind,code,currency LIMIT 200`;
   return NextResponse.json({rows,limit:200});
  }
  return error('Jenis master tidak valid');
