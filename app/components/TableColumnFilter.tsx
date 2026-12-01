@@ -27,22 +27,22 @@ export default function TableColumnFilter({ label, value, onChange }: {
   const active = !!value.trim();
   const visible = editing || active;
   return (
-    <div className="inline-flex flex-col items-stretch max-w-full align-middle" onBlur={event => {
+    <div className="sig-column-filter inline-flex flex-col items-stretch max-w-full align-middle" onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
         setEditing(false);
         if (!value.trim() && value) onChange('');
       }
     }}>
       <button type="button" aria-label={`Filter ${label}`} aria-expanded={visible}
-        title={`Klik untuk filter ${label}`}
-        className="inline-flex items-center gap-1 font-inherit text-inherit uppercase tracking-inherit hover:opacity-80 focus-visible:outline focus-visible:outline-2 rounded"
+        title={`Klik untuk filter ${label}`} data-active={active}
+        className="sig-column-filter-trigger inline-flex items-center gap-1 font-inherit text-inherit uppercase tracking-inherit focus-visible:outline focus-visible:outline-2 rounded"
         onClick={() => {
           if (editing && !active) { setEditing(false); return; }
           setEditing(true);
           requestAnimationFrame(() => inputRef.current?.focus());
         }}>
         {label}
-        <Search size={11} aria-hidden="true" className={active ? 'opacity-100' : 'opacity-50'} />
+        <Search size={11} aria-hidden="true" className="shrink-0" />
       </button>
       {visible && (
         <div className="relative mt-1.5 w-full min-w-[92px] max-w-[180px]">
@@ -53,10 +53,10 @@ export default function TableColumnFilter({ label, value, onChange }: {
               if (event.key === 'Escape') { onChange(''); setEditing(false); event.currentTarget.blur(); }
               else if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); }
             }}
-            className="w-full rounded-md border border-slate-200 bg-white text-slate-800 px-2 py-1 pr-6 text-xs font-normal normal-case tracking-normal shadow-sm outline-none focus:ring-2 focus:ring-red-400/50" />
+            className="sig-column-filter-input w-full rounded-md border border-slate-200 bg-white text-slate-800 px-2 py-1 pr-6 text-xs font-normal normal-case tracking-normal shadow-sm outline-none focus:ring-2 focus:ring-red-400/50" />
           {active && (
             <button type="button" aria-label={`Hapus filter ${label}`}
-              className="absolute right-1 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-500 hover:text-red-600"
+              className="sig-column-filter-clear absolute right-1 top-1/2 -translate-y-1/2 rounded p-0.5 text-red-800 hover:text-red-900"
               onClick={() => { onChange(''); setEditing(false); }}>
               <X size={12} />
             </button>
