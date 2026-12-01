@@ -81,6 +81,15 @@ interface Prepaid {
 export default function MonitoringPrepaidPage() {
   const [columnFilters, setColumnFilters] = useState<ColumnFilters>({});
   const columnFilterActive = Object.values(columnFilters).some(value => value.trim());
+  const [detailFilters, setDetailFilters] = useState<Record<string, ColumnFilters>>({});
+  const renderDetailFilter = (scope: string, label: string) => (
+    <TableColumnFilter label={label} value={detailFilters[scope]?.[label] ?? ''}
+      onChange={value => setDetailFilters(prev => {
+        const next = { ...(prev[scope] ?? {}) };
+        if (value) next[label] = value; else delete next[label];
+        return { ...prev, [scope]: next };
+      })} />
+  );
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
@@ -694,6 +703,7 @@ export default function MonitoringPrepaidPage() {
   const handleOpenCcModal = async (prepaid: Prepaid, periode: PrepaidPeriode) => {
     setCcModalPrepaid(prepaid);
     setCcModalPeriode(periode);
+    setDetailFilters(prev => Object.fromEntries(Object.entries(prev).filter(([key]) => !key.startsWith('cc:'))));
     setShowCcModal(true);
     setLoadingCcData(true);
     setCcData([]);
@@ -854,14 +864,15 @@ export default function MonitoringPrepaidPage() {
   };
 
   const handleDeleteSelected = useCallback(async () => {
-    if (selectedIds.size === 0) return;
+    const idsToDelete = filteredData.filter(item => selectedIds.has(item.id)).map(item => item.id);
+    if (idsToDelete.length === 0) return;
     showConfirm(
-      `Hapus ${selectedIds.size} data prepaid?`,
+      `Hapus ${idsToDelete.length} data prepaid?`,
       'Data yang dihapus tidak dapat dikembalikan.',
       async () => {
         setDeletingSelected(true);
         try {
-          const ids = Array.from(selectedIds).join(',');
+          const ids = idsToDelete.join(',');
           const response = await fetch(`/api/prepaid?ids=${ids}`, { method: 'DELETE' });
           if (!response.ok) {
             const errData = await response.json().catch(() => ({}));
@@ -879,7 +890,7 @@ export default function MonitoringPrepaidPage() {
         }
       }
     );
-  }, [selectedIds, showConfirm]);
+  }, [selectedIds, filteredData, showConfirm]);
 
   const handleEdit = (item: Prepaid) => {
     setEditData(item);
@@ -1197,6 +1208,19 @@ export default function MonitoringPrepaidPage() {
                       const isPeriodeLoading = periodesLoading.has(item.id);
                       const today = new Date();
                       const todayFirst = new Date(today.getFullYear(), today.getMonth(), 1);
+                      const periodScope = `period:${item.id}`;
+                      const visiblePeriodes = periodes.filter(p => matchesColumnFilters(detailFilters[periodScope] ?? {}, column => {
+                        const parts = p.bulan.split(' ');
+                        const isPast = new Date(parseInt(parts[1]), BULAN_MAP[parts[0]] ?? 0, 1) <= todayFirst;
+                        const amount = item.pembagianType === 'otomatis' ? (isPast ? p.amountPrepaid : 0) : p.amountPrepaid;
+                        switch (column) {
+                          case 'Periode': return p.periodeKe;
+                          case 'Bulan': return p.bulan;
+                          case 'Amortisasi': return [formatCurrency(amount), String(amount)];
+                          case 'Status': return item.pembagianType === 'otomatis' ? (isPast ? 'Teramortisasi' : 'Belum') : (p.amountPrepaid > 0 ? 'Diisi' : 'Belum');
+                          default: return '';
+                        }
+                      }));
                       // Kode akun 1812xxxx adalah sisi kredit — tampilkan sebagai negatif
                       const sign = item.kdAkr?.startsWith('1812') ? -1 : 1;
 
@@ -1312,7 +1336,7 @@ export default function MonitoringPrepaidPage() {
                                     </div>
                                   ) : (
                                   <div className="overflow-x-auto custom-scrollbar rounded-lg border border-red-100">
-                                    <table className="w-full text-sm" style={{ borderCollapse: 'collapse' }}>
+                                    <table data-sig-native-filter className="w-full text-sm" style={{ borderCollapse: 'collapse' }}>
                                       <thead>
                                         <tr style={{ background: 'linear-gradient(90deg,#450a0a,#991b1b)' }}>
                                           {[
@@ -1325,13 +1349,14 @@ export default function MonitoringPrepaidPage() {
                                                 color: '#fca5a5', fontSize: 9, fontWeight: 600,
                                                 textTransform: 'uppercase', letterSpacing: 0.4,
                                               }}>
-                                              {h}
+                                              {['Aksi', 'Jurnal SAP', 'Rincian CC'].includes(h) ? h : renderDetailFilter(periodScope, h)}
                                             </th>
                                           ))}
                                         </tr>
                                       </thead>
                                       <tbody>
-                                        {periodes.map((p) => {
+                                        {visiblePeriodes.length === 0 && <tr><td colSpan={item.pembagianType === 'manual' && canEdit ? 7 : 6} className="p-4 text-center text-slate-500">Tidak ada periode sesuai filter</td></tr>}
+                                        {visiblePeriodes.map((p) => {
                                           const parts = p.bulan.split(' ');
                                           const pm = BULAN_MAP[parts[0]] ?? 0;
                                           const py = parseInt(parts[1]);
@@ -1569,7 +1594,17 @@ export default function MonitoringPrepaidPage() {
                     }, {} as Record<string, PrepaidPeriodeCostCenter[]>);
                     return (
                       <div>
-                        {Object.entries(grouped).map(([kdAkunBiaya, items]) => {
+                        {Object.entries(grouped).map(([kdAkunBiaya, groupItems]) => {
+                          const scope = `cc:${kdAkunBiaya}`;
+                          const items = groupItems.filter(entry => matchesColumnFilters(detailFilters[scope] ?? {}, column => {
+                            switch (column) {
+                              case 'Amount': return [formatCurrency(entry.amount), String(entry.amount)];
+                              case 'Cost Center': return entry.costCenter;
+                              case 'Header Text': return entry.headerText;
+                              case 'Line Text': return entry.lineText;
+                              default: return '';
+                            }
+                          }));
                           const totalGroup = items.reduce((s, e) => s + e.amount, 0);
                           return (
                             <div key={kdAkunBiaya} className="mb-3 border border-gray-100 rounded-lg overflow-hidden mx-3 my-3">
@@ -1585,7 +1620,7 @@ export default function MonitoringPrepaidPage() {
                                 <div className="flex items-center gap-3">
                                   {/* Download Jurnal dropdown */}
                                   <div className="relative">
-                                    <button
+                                    <button disabled={items.length === 0}
                                       onClick={(e) => { e.stopPropagation(); setOpenCcGroupDropdown(openCcGroupDropdown === kdAkunBiaya ? null : kdAkunBiaya); }}
                                       className="text-xs bg-green-600 hover:bg-green-700 text-white px-3 py-1.5 rounded transition-colors flex items-center gap-1 shadow-sm"
                                     >
@@ -1613,17 +1648,18 @@ export default function MonitoringPrepaidPage() {
                               </div>
                               {/* Entries table */}
                               <div className="overflow-x-auto">
-                              <table className="w-full text-xs min-w-[640px]">
+                              <table data-sig-native-filter className="w-full text-xs min-w-[640px]">
                                 <thead>
                                   <tr className="bg-gray-50 border-b border-gray-200">
-                                    <th className="px-4 py-2 text-right text-gray-600 font-semibold">Amount</th>
-                                    <th className="px-4 py-2 text-left text-gray-600 font-semibold">Cost Center</th>
-                                    <th className="px-4 py-2 text-left text-gray-600 font-semibold">Header Text</th>
-                                    <th className="px-4 py-2 text-left text-gray-600 font-semibold">Line Text</th>
+                                    <th className="px-4 py-2 text-right text-gray-600 font-semibold">{renderDetailFilter(scope, 'Amount')}</th>
+                                    <th className="px-4 py-2 text-left text-gray-600 font-semibold">{renderDetailFilter(scope, 'Cost Center')}</th>
+                                    <th className="px-4 py-2 text-left text-gray-600 font-semibold">{renderDetailFilter(scope, 'Header Text')}</th>
+                                    <th className="px-4 py-2 text-left text-gray-600 font-semibold">{renderDetailFilter(scope, 'Line Text')}</th>
                                     <th className="px-4 py-2 text-center text-gray-600 font-semibold">Aksi</th>
                                   </tr>
                                 </thead>
                                 <tbody>
+                                  {items.length === 0 && <tr><td colSpan={5} className="p-4 text-center text-slate-500">Tidak ada rincian sesuai filter</td></tr>}
                                   {items.map((entry) => (
                                     <tr key={entry.id} className="border-b border-gray-100 hover:bg-amber-50/30">
                                       <td className="px-4 py-2 text-right font-mono font-semibold text-amber-900">{formatCurrency(entry.amount)}</td>
