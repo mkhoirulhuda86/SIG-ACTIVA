@@ -63,9 +63,7 @@ export default function HppDashboard(){
   const [heatCount,setHeatCount]=useState(12),[search,setSearch]=useState(''),[state,setState]=useState('all');
   const [sort,setSort]=useState<SortKey>('dev'),[asc,setAsc]=useState(false),[page,setPage]=useState(0);
   const [registerFilters,setRegisterFilters]=useState<ColumnFilters>({});
-  const [heatFilters,setHeatFilters]=useState<ColumnFilters>({});
   const updateRegister=(column:string,value:string)=>{setPage(0);setRegisterFilters(prev=>{const next={...prev};if(value)next[column]=value;else delete next[column];return next;});};
-  const updateHeat=(column:string,value:string)=>setHeatFilters(prev=>{const next={...prev};if(value)next[column]=value;else delete next[column];return next;});
   const [columnWidths,setColumnWidths]=useState<number[]|null>(null);
   const tableRef=useRef<HTMLTableElement>(null);
   const resizeRef=useRef<{index:number;startX:number;widths:number[];pointerId:number}|null>(null);
@@ -111,10 +109,7 @@ export default function HppDashboard(){
   const codes=useMemo(()=>[...new Map(data.map(d=>[d.code,d.name])).entries()].sort((a,b)=>a[1].localeCompare(b[1])),[data]);
   const scope=useMemo(()=>data.filter(d=>(plant==='all'||d.plant===plant)&&(material==='all'||d.code===material)&&(prefix==='all'||d.code.startsWith(prefix))),[data,plant,material,prefix]);
   const summary=useMemo(()=>summarize(scope,current,base,limit),[scope,current,base,limit]);
-  const heat=useMemo(()=>scope.filter(d=>matchesColumnFilters(heatFilters,column=>{
-    if(column==='material')return [d.code,d.name,d.plant,d.name+' · '+d.plant];
-    const i=Number(column);const v=i?delta(d,i,i-1):null;return [pct(v),v];
-  })).sort((a,b)=>Math.abs(delta(b,current,base)??0)-Math.abs(delta(a,current,base)??0)),[scope,current,base,heatFilters]);
+  const heat=useMemo(()=>[...scope].sort((a,b)=>Math.abs(delta(b,current,base)??0)-Math.abs(delta(a,current,base)??0)),[scope,current,base]);
   const selected=scope.find(d=>key(d)===selection)||heat.find(d=>delta(d,current,base)!==null)||scope[0];
   const peers=selected?data.filter(d=>d.code===selected.code&&positive(d.c[current])).sort((a,b)=>dvalue(a)-dvalue(b)):[];
   function dvalue(r:HppRow){return r.c[current]??0;}
@@ -133,7 +128,7 @@ export default function HppDashboard(){
   })),sort,asc,current,base,limit),[scope,search,state,sort,asc,current,base,limit,registerFilters]);
   const shownPage=Math.max(0,Math.min(page,Math.ceil(table.length/PAGE)-1));
   function resetSelection(){setSelection('');setPage(0);}
-  const resetFilters=useCallback((period:number)=>{setCurrent(period);setBase(Math.max(0,period-1));setPlant('all');setPrefix('all');setMaterial('all');setThreshold('10');setHeatCount(12);setSearch('');setState('all');setRegisterFilters({});setHeatFilters({});setSort('dev');setAsc(false);setSelection('');setPage(0);},[]);
+  const resetFilters=useCallback((period:number)=>{setCurrent(period);setBase(Math.max(0,period-1));setPlant('all');setPrefix('all');setMaterial('all');setThreshold('10');setHeatCount(12);setSearch('');setState('all');setRegisterFilters({});setSort('dev');setAsc(false);setSelection('');setPage(0);},[]);
   function reset(period=sourceMode==='database'&&publishedPeriods.length?Math.max(...publishedPeriods.map(p=>p.period))-1:latest){resetFilters(period);}
   const loadDatabase=useCallback(async (requestedYear?:number)=>{
     const id=++requestId.current;
@@ -202,7 +197,7 @@ export default function HppDashboard(){
         <Panel><h3 className="font-semibold">Penurunan COGM terbesar</h3><p className={note}>Top 8 penurunan relatif. Bukan konfirmasi efisiensi aktual.</p><Rank rows={summary.downs.slice(0,8)} value={change} tone={()=>teal} label={rankLabel} onSelect={choose}/></Panel>
       </div>
       <Panel><div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-semibold">Heatmap perubahan bulanan</h3><p className={note}>MoM, diurutkan menurut absolut deviasi periode analisis.</p></div><Field label="Jumlah kombinasi"><select className={inputStyle} value={heatCount} onChange={e=>setHeatCount(+e.target.value)}><option value={12}>12 teratas</option><option value={25}>25 teratas</option><option value={50000}>Semua</option></select></Field></div>
-        <div className="mt-3 overflow-x-auto">{Object.values(heatFilters).some(v=>v.trim())&&<button className={buttonStyle} onClick={()=>setHeatFilters({})}>Reset filter kolom</button>}<table data-sig-native-filter className="w-full min-w-[860px] table-fixed border-separate border-spacing-[3px] text-[10px]"><thead><tr><th className="w-52 text-left"><TableColumnFilter label="Material · plant" value={heatFilters.material??''} onChange={v=>updateHeat('material',v)}/></th>{months.map((m,i)=><th key={m} className={i===current?'outline outline-1 outline-slate-600':''}><TableColumnFilter label={m} value={heatFilters[String(i)]??''} onChange={v=>updateHeat(String(i),v)}/></th>)}</tr></thead><tbody>{heat.slice(0,heatCount).map(d=><tr key={key(d)}><td className="truncate"><button title={d.code+' · '+d.name} type="button" className="block w-full truncate text-left hover:underline" onClick={()=>choose(d)}>{d.name} · {d.plant}</button></td>{months.map((m,i)=>{const v=i?delta(d,i,i-1):null,a=v===null?0:Math.min(1,Math.abs(v)/30);const bg=v===null?'#eef1f4':v>0?'rgba(194,80,66,'+(.12+.70*a)+')':v<0?'rgba(36,136,119,'+(.12+.66*a)+')':'#f5f7f9';return <td key={m} style={{background:bg,color:a>.65?'white':'#263d4e'}} className={'rounded-sm text-center tabular-nums '+(i===current?'outline outline-1 outline-slate-600':'')}><button type="button" onClick={()=>choose(d)} title={m+': '+pct(v)} className="min-h-7 w-full" ><span style={{color:a>.65?'white':'#263d4e'}}>{pct(v)}</span></button></td>;})}</tr>)}</tbody></table>{!heat.length&&<Empty>Tidak ada kombinasi sesuai filter.</Empty>}</div>
+        <div className="mt-3 overflow-x-auto"><table data-sig-no-column-filter className="w-full min-w-[860px] table-fixed border-separate border-spacing-[3px] text-[10px]"><thead><tr><th className="w-52 text-left">Material · plant</th>{months.map((m,i)=><th key={m} className={i===current?'outline outline-1 outline-slate-600':''}>{m}</th>)}</tr></thead><tbody>{heat.slice(0,heatCount).map(d=><tr key={key(d)}><td className="truncate"><button title={d.code+' · '+d.name} type="button" className="block w-full truncate text-left hover:underline" onClick={()=>choose(d)}>{d.name} · {d.plant}</button></td>{months.map((m,i)=>{const v=i?delta(d,i,i-1):null,a=v===null?0:Math.min(1,Math.abs(v)/30);const bg=v===null?'#eef1f4':v>0?'rgba(194,80,66,'+(.12+.70*a)+')':v<0?'rgba(36,136,119,'+(.12+.66*a)+')':'#f5f7f9';return <td key={m} style={{background:bg,color:a>.65?'white':'#263d4e'}} className={'rounded-sm text-center tabular-nums '+(i===current?'outline outline-1 outline-slate-600':'')}><button type="button" onClick={()=>choose(d)} title={m+': '+pct(v)} className="min-h-7 w-full" ><span style={{color:a>.65?'white':'#263d4e'}}>{pct(v)}</span></button></td>;})}</tr>)}</tbody></table>{!heat.length&&<Empty>Tidak ada kombinasi sesuai filter.</Empty>}</div>
         <p className={note+' mt-2'}><span style={{color:red}}>■ Naik</span> · <span style={{color:teal}}>■ Turun</span> · Abu-abu: tidak sebanding · Intensitas dibatasi ±30%; label menunjukkan nilai aktual.</p>
       </Panel>
       <div id="material-plant-analysis" ref={drill} className="scroll-mt-24"><Heading title="03 / Drill-down material & plant" sub="Tren tahunan dan benchmarking kode material yang sama"/></div>
