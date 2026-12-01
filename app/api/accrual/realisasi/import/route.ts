@@ -29,19 +29,20 @@ function parseSpreadsheetML(xmlText: string): any[][] {
     
     // Extract all Cell elements in this row
     // Handle both <Cell>...</Cell> and self-closing <Cell/>
-    const cellRegex = /<Cell([^>]*)>([\s\S]*?)<\/Cell>/g;
+    const cellRegex = /<Cell\b([^>]*?)(?:\/>|>([\s\S]*?)<\/Cell>)/g;
     let cellMatch;
     let currentIndex = 0;
     
     while ((cellMatch = cellRegex.exec(rowContent)) !== null) {
       const cellAttributes = cellMatch[1];
-      const cellContent = cellMatch[2];
+      const cellContent = cellMatch[2] || '';
       
       // Check for ss:Index attribute (can be ss:Index="22" or Index="22")
       const indexMatch = cellAttributes.match(/ss:Index="(\d+)"/) || 
                          cellAttributes.match(/Index="(\d+)"/);
       if (indexMatch) {
         const targetIndex = parseInt(indexMatch[1], 10) - 1;
+        if (targetIndex >= MAX_XML_CELLS) throw new Error('Index kolom XML terlalu besar');
         while (currentIndex < targetIndex) {
           row.push('');
           currentIndex++;
@@ -108,6 +109,7 @@ function bulanKeyFromDate(d: Date) {
 
 async function findAccrualAndPeriode(params: {
   poNumber: string;
+  partnerOrder?: string;
   companyCode?: string;
   costCenter?: string;
   headerText?: string;
@@ -116,9 +118,41 @@ async function findAccrualAndPeriode(params: {
   | { accrualId: number; accrualNoPo: string | null; periodeId: number; periodeBulan: string }
   | { error: string }
 > {
-  const { poNumber, companyCode, costCenter, headerText, postingDate } = params;
+  const { poNumber, partnerOrder, companyCode, costCenter, headerText, postingDate } = params;
   const expectedBulan = bulanKeyFromDate(postingDate);
   const postingYear = postingDate.getFullYear();
+
+  // A blank PO must match Assignment/Order (alokasi), never the generic text fallback.
+  if (!poNumber) {
+    if (!partnerOrder) return { error: 'Purchasing Document dan Partner order no. kosong' };
+    const periodFilter = { bulan: expectedBulan, tahun: postingYear };
+    const candidates = await prisma.accrual.findMany({
+      where: {
+        alokasi: partnerOrder,
+        ...(companyCode ? { companyCode } : {}),
+        periodes: { some: periodFilter },
+      },
+      select: {
+        id: true,
+        noPo: true,
+        periodes: { where: periodFilter, select: { id: true, bulan: true }, take: 2 },
+      },
+      take: 2,
+    });
+    if (candidates.length === 1 && candidates[0].periodes.length === 1) {
+      const candidate = candidates[0];
+      return {
+        accrualId: candidate.id,
+        accrualNoPo: candidate.noPo,
+        periodeId: candidate.periodes[0].id,
+        periodeBulan: candidate.periodes[0].bulan,
+      };
+    }
+    if (candidates.length > 1 || candidates.some(candidate => candidate.periodes.length > 1)) {
+      return { error: `Match Assignment/Order ambigu: ${partnerOrder} (periode ${expectedBulan}).` };
+    }
+    return { error: `Assignment/Order ${partnerOrder} tidak ditemukan untuk periode ${expectedBulan} (company code ${companyCode || '-'}).` };
+  }
 
   // 1) Primary match: by PO number
   if (poNumber) {
@@ -310,10 +344,16 @@ export async function POST(request: NextRequest) {
     const errors: string[] = [];
     let successCount = 0;
     let errorCount = 0;
+    let skippedCount = 0;
 
     // Process each row
     for (let i = 0; i < dataRows.length; i++) {
       const row = dataRows[i];
+      // SAP ALV total/subtotal rows contain amounts only (J/Q), not a transaction.
+      if (row.every((value, column) => column === 9 || column === 16 || !String(value ?? '').trim())) {
+        skippedCount++;
+        continue;
+      }
       
       // Extract key fields
       const amountStr = row[9]?.toString().trim(); // Value in Obj. Crcy
@@ -374,18 +414,20 @@ export async function POST(request: NextRequest) {
         accrualId = targetPeriode.accrual.id;
         periodeBulan = targetPeriode.bulan;
       } else {
-        // Original matching logic for global import
+        // Global import: PO first, otherwise Partner order no. -> Assignment/Order.
         const poNumber = row[3]?.toString().trim(); // Purchasing Document
         const companyCode = row[0]?.toString().trim(); // Company Code
+        const partnerOrder = row[14]?.toString().trim(); // Partner order no.
         
-        if (!poNumber) {
-          errors.push(`Baris ${i + 2}: Missing PO Number for global import`);
+        if (!poNumber && !partnerOrder) {
+          errors.push(`Baris ${i + 2}: Purchasing Document dan Partner order no. kosong`);
           errorCount++;
           continue;
         }
 
         const match = await findAccrualAndPeriode({
-          poNumber,
+          poNumber: poNumber || '',
+          partnerOrder: partnerOrder || undefined,
           companyCode: companyCode || undefined,
           costCenter: costCenter || undefined,
           headerText: headerText || undefined,
@@ -428,8 +470,8 @@ export async function POST(request: NextRequest) {
           },
         });
 
-        // Optional: Update PO number if not present (only for non-targetPeriode imports)
-        if (!targetPeriode) {
+        // Only a real Purchasing Document can populate noPo, never Partner order no.
+        if (!targetPeriode && row[3]?.toString().trim()) {
           const poNumber = row[3]?.toString().trim();
           const accrual = await prisma.accrual.findUnique({
             where: { id: accrualId },
@@ -465,6 +507,7 @@ export async function POST(request: NextRequest) {
       message: `Import selesai: ${successCount} berhasil, ${errorCount} error`,
       successCount,
       errorCount,
+      skippedCount,
       results,
       errors: errors.length > 0 ? errors : undefined,
     });
