@@ -433,11 +433,11 @@ input[type="password"] {
 /* Monetary/number columns: keep the displayed amount as a single line.
    Tables may grow horizontally inside their existing scroll containers.
    Do not force nowrap on descriptions, labels or other left-aligned text. */
-:where(table) :is(td, th).text-right:not(.truncate),
-:where(table) :is(td, th)[align="right"],
-:where(table) :is(td, th)[style*="text-align: right"],
-:where(table) :is(td, th)[style*="text-align:right"],
-:is([role="cell"], [role="gridcell"]).text-right:not(.truncate),
+:where(table) :is(td, tbody th, tfoot th).text-right:where(:not(.truncate)),
+:where(table) :is(td, tbody th, tfoot th)[align="right"],
+:where(table) :is(td, tbody th, tfoot th)[style*="text-align: right"],
+:where(table) :is(td, tbody th, tfoot th)[style*="text-align:right"],
+:is([role="cell"], [role="gridcell"]).text-right:where(:not(.truncate)),
 .sig-amount {
   white-space: nowrap;
   overflow-wrap: normal;
