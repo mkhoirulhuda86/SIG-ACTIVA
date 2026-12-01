@@ -11,6 +11,7 @@ import dynamic from 'next/dynamic';
 import { exportToCSV } from '../utils/exportUtils';
 import { KODE_AKUN_KLASIFIKASI } from '../utils/accrualKlasifikasi';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
+import TableColumnFilter, { matchesColumnFilters, EMPTY_COLUMN_FILTERS, type ColumnFilters } from '../components/TableColumnFilter';
 
 // Lazy load components yang tidak critical untuk initial render
 const Sidebar = dynamic(() => import('../components/Sidebar'), { 
@@ -205,6 +206,25 @@ function calculateAccrualAmount(item: Accrual): number {
 }
 
 export default function MonitoringAccrualPage() {
+  const [columnFilters, setColumnFilters] = useState<Record<string, ColumnFilters>>({});
+  const mainFilters = columnFilters.main ?? EMPTY_COLUMN_FILTERS;
+  const mainFilterActive = Object.values(mainFilters).some(value => value.trim());
+  const updateColumnFilter = useCallback((scope: string, label: string, value: string) => {
+    setColumnFilters(prev => {
+      const next = { ...(prev[scope] ?? {}) };
+      if (value) next[label] = value; else delete next[label];
+      const all = { ...prev };
+      if (Object.keys(next).length) all[scope] = next; else delete all[scope];
+      return all;
+    });
+  }, []);
+  const clearColumnFilterScope = useCallback((prefix: string) => {
+    setColumnFilters(prev => Object.fromEntries(Object.entries(prev).filter(([scope]) => !scope.startsWith(prefix))));
+  }, []);
+  const renderColumnFilter = (scope: string, label: string) => (
+    <TableColumnFilter label={label} value={columnFilters[scope]?.[label] ?? ''}
+      onChange={value => updateColumnFilter(scope, label, value)} />
+  );
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
   const [filterPeriod, setFilterPeriod] = useState('');
@@ -609,6 +629,11 @@ export default function MonitoringAccrualPage() {
     return isNegative ? `Rp -${numberPart}` : `Rp ${numberPart}`;
   }, []);
 
+  const formatDate = useCallback((dateString: string) => {
+    const date = new Date(dateString);
+    return date.toLocaleDateString('id-ID', { year: 'numeric', month: 'short', day: 'numeric' });
+  }, []);
+
   // Calculate totals (optimized with useMemo)
   const totalAccrual = useMemo(() => {
     return accrualData.reduce((sum, item) => sum + item.totalAmount, 0);
@@ -658,14 +683,76 @@ export default function MonitoringAccrualPage() {
     return cache;
   }, [accrualData, cutoff, calculateItemAccrual, calculateActualRealisasi]);
 
+  const numberSearch = useCallback((amount: number) => [formatCurrency(amount), String(amount), String(Math.round(amount))], [formatCurrency]);
   const filteredData = useMemo(() => {
     const searchLower = debouncedSearchTerm.toLowerCase();
     return accrualData.filter(item => itemTotalsCache.has(item.id) && (
       !searchLower ||
       [item.kdAkr, item.kdAkunBiaya, item.vendor, item.deskripsi, item.klasifikasi, item.noPo]
         .some(value => (value ?? '').toLowerCase().includes(searchLower))
-    ));
-  }, [accrualData, debouncedSearchTerm, itemTotalsCache]);
+    ) && matchesColumnFilters(mainFilters, column => {
+      const totals = itemTotalsCache.get(item.id)!;
+      switch (column) {
+        case 'Company Code': return item.companyCode;
+        case 'No PO': return item.noPo;
+        case 'Assignment/Order': return item.alokasi;
+        case 'Kode Akun Accrual': return item.kdAkr;
+        case 'Kode Akun Biaya': return item.kdAkunBiaya;
+        case 'Vendor': return item.vendor;
+        case 'Deskripsi': return item.deskripsi;
+        case 'Header Text': return item.headerText;
+        case 'Klasifikasi': return item.klasifikasi;
+        case 'Amount': return numberSearch(Math.abs(item.totalAmount));
+        case 'Cost Center': return item.costCenter;
+        case 'Start Date': return [formatDate(item.startDate), item.startDate];
+        case 'Periode': return [item.jumlahPeriode, `${item.jumlahPeriode} bln`];
+        case 'Saldo Awal': return numberSearch(totals.saldoAwal);
+        case 'Total Accrual': return numberSearch(totals.accrual);
+        case 'Total Realisasi': return numberSearch(totals.realisasi);
+        case 'Saldo': return numberSearch(totals.saldo);
+        default: return '';
+      }
+    }));
+  }, [accrualData, debouncedSearchTerm, itemTotalsCache, mainFilters, numberSearch, formatDate]);
+
+  // Each detail table keeps its own filters. Select-all uses only matching rows.
+  const matchesRealisasi = useCallback((row: RealisasiData) =>
+    matchesColumnFilters(columnFilters[`real:${row.kdAkunBiaya || 'N/A'}`] ?? EMPTY_COLUMN_FILTERS, column => {
+      switch (column) {
+        case 'Tanggal': return [formatDate(row.tanggalRealisasi), row.tanggalRealisasi];
+        case 'Amount': return numberSearch(Math.abs(row.amount));
+        case 'Cost Center': return row.costCenter;
+        case 'Header Text': return row.headerText;
+        case 'Line Text': return row.lineText;
+        default: return '';
+      }
+    }), [columnFilters, numberSearch, formatDate]);
+  const matchesCostCenter = useCallback((row: CostCenterEntry) =>
+    matchesColumnFilters(columnFilters[`cc:${row.kdAkunBiaya || '-'}`] ?? EMPTY_COLUMN_FILTERS, column => {
+      switch (column) {
+        case 'Amount': return numberSearch(row.amount);
+        case 'Cost Center': return row.costCenter;
+        case 'Header Text': return row.headerText;
+        case 'Line Text': return row.lineText;
+        default: return '';
+      }
+    }), [columnFilters, numberSearch]);
+  const visibleRealisasi = useMemo(() => realisasiData.filter(matchesRealisasi), [realisasiData, matchesRealisasi]);
+  const visibleCostCenters = useMemo(() => costCenterData.filter(matchesCostCenter), [costCenterData, matchesCostCenter]);
+  useEffect(() => {
+    const ids = new Set(visibleRealisasi.map(row => row.id));
+    setSelectedRealisasiIds(prev => {
+      const next = new Set([...prev].filter(id => ids.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [visibleRealisasi]);
+  useEffect(() => {
+    const ids = new Set(visibleCostCenters.map(row => row.id));
+    setSelectedCostCenterIds(prev => {
+      const next = new Set([...prev].filter(id => ids.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [visibleCostCenters]);
 
   // Changing report scope must not leave hidden items selected for bulk deletion.
   useEffect(() => {
@@ -703,11 +790,11 @@ export default function MonitoringAccrualPage() {
 
   // -- Table rows animation (placed here after useMemo) -----------------
   useEffect(() => {
-    if (!tableBodyRef.current) return;
+    if (!tableBodyRef.current || mainFilterActive) return;
     const rows = tableBodyRef.current.querySelectorAll('tr');
     if (!rows.length) return;
     gsap.fromTo(rows, { opacity: 0, x: -10 }, { opacity: 1, x: 0, duration: 0.26, ease: 'expo.out', stagger: 0.018 });
-  }, [groupedByKodeAkun]);
+  }, [groupedByKodeAkun, mainFilterActive]);
 
   const handleExport = () => {
     const headers = ['kdAkr', 'namaAkun', 'vendor', 'deskripsi', 'amount', 'accrDate', 'status'];
@@ -2542,6 +2629,8 @@ export default function MonitoringAccrualPage() {
   };
 
   const handleOpenRealisasiModal = async (periode: AccrualPeriode, viewOnly = false) => {
+    clearColumnFilterScope('real:');
+    setSelectedRealisasiIds(new Set());
     setSelectedPeriode(periode);
     setRealisasiViewOnly(viewOnly);
     setShowRealisasiModal(true);
@@ -2766,10 +2855,10 @@ export default function MonitoringAccrualPage() {
 
   // Toggle select all realisasi
   const handleToggleSelectAllRealisasi = () => {
-    if (selectedRealisasiIds.size === realisasiData.length) {
+    if (visibleRealisasi.every(row => selectedRealisasiIds.has(row.id))) {
       setSelectedRealisasiIds(new Set());
     } else {
-      setSelectedRealisasiIds(new Set(realisasiData.map(r => r.id)));
+      setSelectedRealisasiIds(new Set(visibleRealisasi.map(r => r.id)));
     }
   };
 
@@ -2902,6 +2991,7 @@ export default function MonitoringAccrualPage() {
   };
 
   const handleOpenCostCenterModal = async (accrual: Accrual, periode: AccrualPeriode) => {
+    clearColumnFilterScope('cc:');
     setCostCenterModalAccrual(accrual);
     setCostCenterModalPeriode(periode);
     setShowCostCenterModal(true);
@@ -3030,10 +3120,10 @@ export default function MonitoringAccrualPage() {
   };
 
   const handleToggleSelectAllCostCenter = () => {
-    if (selectedCostCenterIds.size === costCenterData.length) {
+    if (visibleCostCenters.every(row => selectedCostCenterIds.has(row.id))) {
       setSelectedCostCenterIds(new Set());
     } else {
-      setSelectedCostCenterIds(new Set(costCenterData.map(c => c.id)));
+      setSelectedCostCenterIds(new Set(visibleCostCenters.map(c => c.id)));
     }
   };
 
@@ -3285,11 +3375,6 @@ export default function MonitoringAccrualPage() {
     }
   };
 
-  const formatDate = useCallback((dateString: string) => {
-    const date = new Date(dateString);
-    return date.toLocaleDateString('id-ID', { year: 'numeric', month: 'short', day: 'numeric' });
-  }, []);
-
   const getStatusBadgeColor = (status: string) => {
     switch (status) {
       case 'Pending':
@@ -3515,6 +3600,7 @@ export default function MonitoringAccrualPage() {
                   {filteredData.length} item
                 </span>
               </div>
+              {mainFilterActive && <button type="button" className="text-xs text-red-700 hover:underline" onClick={() => clearColumnFilterScope('main')}>Reset filter kolom</button>}
               {debouncedSearchTerm && (
                 <span className="text-[10px] text-slate-400 italic">Filter aktif: &quot;{debouncedSearchTerm}&quot;</span>
               )}
@@ -3558,7 +3644,7 @@ export default function MonitoringAccrualPage() {
                       { label: 'Saldo',            align: 'right' },
                       { label: 'Actions',          align: 'center' },
                     ].map(h => (
-                      <th key={h.label} className="px-3 py-3 whitespace-nowrap"
+                      <th key={h.label && h.label !== 'Actions' ? renderColumnFilter('main', h.label) : h.label} className="px-3 py-3 whitespace-nowrap"
                         style={{ textAlign: h.align as any, color: '#fecaca', fontSize: 9, fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5 }}>
                         {h.label}
                       </th>
@@ -3567,7 +3653,7 @@ export default function MonitoringAccrualPage() {
                 </thead>
                 <tbody ref={tableBodyRef} className="divide-y divide-gray-100">
                   {Object.entries(groupedByKodeAkun).map(([kodeAkun, vendorGroups]) => {
-                    const isKodeAkunExpanded = expandedKodeAkun.has(kodeAkun);
+                    const isKodeAkunExpanded = mainFilterActive || expandedKodeAkun.has(kodeAkun);
                     const allItems = Object.values(vendorGroups).flat();
                     
                     // Calculate totals using cache untuk performa lebih baik; saldo = saldo awal + total accrual - realisasi
@@ -3659,7 +3745,7 @@ export default function MonitoringAccrualPage() {
 
                         {isKodeAkunExpanded && Object.entries(vendorGroups).map(([vendor, items]) => {
                           const vendorKey = `${kodeAkun}-${vendor}`;
-                          const isVendorExpanded = expandedVendor.has(vendorKey);
+                          const isVendorExpanded = mainFilterActive || expandedVendor.has(vendorKey);
                           
                           // Calculate totals using cache untuk performa
                           const totalAmountVendor = items.reduce((sum, item) => sum + Math.abs(item.totalAmount || 0), 0);
@@ -3715,9 +3801,22 @@ export default function MonitoringAccrualPage() {
 
                               {isVendorExpanded && items.map((item, idx) => {
                           const isExpanded = expandedRows.has(item.id);
+                          const periodScope = `period:${item.id}`;
                           const visiblePeriodes = (item.periodes ?? []).filter(p =>
                             cutoff === null || allocationMonthKey(p) <= cutoff ||
                             (p.realisasis ?? []).some(r => dateMonthKey(r.tanggalRealisasi) <= cutoff));
+                          const filteredPeriodes = visiblePeriodes.filter(periode => matchesColumnFilters(columnFilters[periodScope] ?? EMPTY_COLUMN_FILTERS, column => {
+                            const accrual = cutoff === null || allocationMonthKey(periode) <= cutoff ? Math.abs(periode.amountAccrual) : 0;
+                            const realisasi = cutoff === null ? (periode.totalRealisasi ?? 0) : actualRealisasiThrough(periode, cutoff);
+                            switch (column) {
+                              case 'Periode': return [periode.periodeKe, `Periode ${periode.periodeKe}`];
+                              case 'Bulan': return periode.bulan;
+                              case 'Accrual': return numberSearch(accrual);
+                              case 'Total Realisasi': return numberSearch(realisasi);
+                              case 'Saldo': return numberSearch(cutoff === null ? (periode.saldo ?? 0) : accrual - realisasi);
+                              default: return '';
+                            }
+                          }));
                           return (
                             <React.Fragment key={item.id}>
                               <tr className={`tr-item transition-colors duration-100 animate-slide-down ${idx % 2 === 0 ? 'bg-white hover:bg-red-50/20' : 'bg-slate-50/50 hover:bg-red-50/30'}`}>
@@ -3840,16 +3939,17 @@ export default function MonitoringAccrualPage() {
                                 <table className="w-full text-sm">
                                   <thead className="bg-white" style={{ position: 'sticky', top: 0, zIndex: 10, boxShadow: '0 1px 0 #e5e7eb' }}>
                                     <tr>
-                                      <th className="px-4 py-3 text-left font-semibold text-gray-700 bg-white" style={{ width: '90px' }}>Periode</th>
-                                      <th className="px-4 py-3 text-left font-semibold text-gray-700 bg-white" style={{ width: '120px' }}>Bulan</th>
-                                      <th className="px-4 py-3 text-right font-semibold text-gray-700 bg-white" style={{ maxWidth: '150px' }}>Accrual</th>
-                                      <th className="px-4 py-3 text-right font-semibold text-blue-700 bg-white" style={{ maxWidth: '150px' }}>Total Realisasi</th>
-                                      <th className="px-4 py-3 text-right font-semibold text-gray-700 bg-white" style={{ maxWidth: '150px' }}>Saldo</th>
+                                      <th className="px-4 py-3 text-left font-semibold text-gray-700 bg-white" style={{ width: '90px' }}>{renderColumnFilter(periodScope, 'Periode')}</th>
+                                      <th className="px-4 py-3 text-left font-semibold text-gray-700 bg-white" style={{ width: '120px' }}>{renderColumnFilter(periodScope, 'Bulan')}</th>
+                                      <th className="px-4 py-3 text-right font-semibold text-gray-700 bg-white" style={{ maxWidth: '150px' }}>{renderColumnFilter(periodScope, 'Accrual')}</th>
+                                      <th className="px-4 py-3 text-right font-semibold text-blue-700 bg-white" style={{ maxWidth: '150px' }}>{renderColumnFilter(periodScope, 'Total Realisasi')}</th>
+                                      <th className="px-4 py-3 text-right font-semibold text-gray-700 bg-white" style={{ maxWidth: '150px' }}>{renderColumnFilter(periodScope, 'Saldo')}</th>
                                       <th className="px-4 py-3 text-center font-semibold text-gray-700 bg-white" style={{ minWidth: '220px' }}>Action</th>
                                     </tr>
                                   </thead>
                                   <tbody className="bg-white divide-y divide-gray-200">
-                                    {visiblePeriodes.map((periode) => {
+                                    {filteredPeriodes.length === 0 && <tr><td colSpan={6} className="p-4 text-center text-gray-500">Tidak ada data yang sesuai filter</td></tr>}
+                                    {filteredPeriodes.map((periode) => {
                                       const shownAccrual = cutoff === null || allocationMonthKey(periode) <= cutoff ? Math.abs(periode.amountAccrual) : 0;
                                       const shownRealisasi = cutoff === null ? (periode.totalRealisasi ?? 0) : actualRealisasiThrough(periode, cutoff);
                                       const shownSaldo = cutoff === null ? (periode.saldo ?? 0) : shownAccrual - shownRealisasi;
@@ -4501,17 +4601,17 @@ export default function MonitoringAccrualPage() {
                   <div className="flex items-center gap-3">
                     <h3 className="text-sm font-semibold text-gray-700">History Realisasi</h3>
                     {realisasiData.length > 0 && (
-                      <span className="text-xs text-gray-500">({realisasiData.length} data)</span>
+                      <span className="text-xs text-gray-500">({visibleRealisasi.length}/{realisasiData.length} data)</span>
                     )}
                   </div>
-                  {!realisasiViewOnly && canEdit && realisasiData.length > 0 && (
+                  {!realisasiViewOnly && canEdit && visibleRealisasi.length > 0 && (
                     <div className="flex items-center gap-2">
                       <button
                         onClick={handleToggleSelectAllRealisasi}
                         className="text-xs px-3 py-1.5 bg-blue-100 hover:bg-blue-200 text-blue-700 rounded transition-colors"
-                        title={selectedRealisasiIds.size === realisasiData.length ? 'Batal Pilih Semua' : 'Pilih Semua'}
+                        title={visibleRealisasi.length > 0 && visibleRealisasi.every(row => selectedRealisasiIds.has(row.id)) ? 'Batal Pilih Semua' : 'Pilih Semua'}
                       >
-                        {selectedRealisasiIds.size === realisasiData.length ? '? Semua' : 'Pilih Semua'}
+                        {visibleRealisasi.length > 0 && visibleRealisasi.every(row => selectedRealisasiIds.has(row.id)) ? '? Semua' : 'Pilih Semua'}
                       </button>
                       {selectedRealisasiIds.size > 0 && (
                         <>
@@ -4555,8 +4655,10 @@ export default function MonitoringAccrualPage() {
                         return acc;
                       }, {} as Record<string, RealisasiData[]>);
 
-                      return Object.entries(grouped).map(([costElement, items]) => {
-                        const hasMultiple = items.length > 1;
+                      return Object.entries(grouped).map(([costElement, groupItems]) => {
+                        const items = groupItems.filter(matchesRealisasi);
+                        const scope = `real:${costElement}`;
+                        const hasMultiple = groupItems.length > 1;
                         const isExpanded = expandedCostElements.has(costElement);
                         const totalAmount = items.reduce((sum, item) => sum + Math.abs(item.amount), 0);
 
@@ -4634,7 +4736,8 @@ export default function MonitoringAccrualPage() {
                                       <th className="px-3 py-2 text-center text-xs font-semibold text-gray-700 w-10">
                                         <input
                                           type="checkbox"
-                                          checked={items.every(item => selectedRealisasiIds.has(item.id))}
+                                          checked={items.length > 0 && items.every(item => selectedRealisasiIds.has(item.id))}
+                                          disabled={items.length === 0}
                                           onChange={() => {
                                             const allSelected = items.every(item => selectedRealisasiIds.has(item.id));
                                             const newSet = new Set(selectedRealisasiIds);
@@ -4652,17 +4755,18 @@ export default function MonitoringAccrualPage() {
                                         />
                                       </th>
                                     )}
-                                    <th className="px-4 py-2 text-left text-xs font-semibold text-gray-700">Tanggal</th>
-                                    <th className="px-4 py-2 text-right text-xs font-semibold text-gray-700">Amount</th>
-                                    <th className="px-4 py-2 text-left text-xs font-semibold text-gray-700 bg-yellow-50">Cost Center</th>
-                                    <th className="px-4 py-2 text-left text-xs font-semibold text-gray-700">Header Text</th>
-                                    <th className="px-4 py-2 text-left text-xs font-semibold text-gray-700">Line Text</th>
+                                    <th className="px-4 py-2 text-left text-xs font-semibold text-gray-700">{renderColumnFilter(scope, 'Tanggal')}</th>
+                                    <th className="px-4 py-2 text-right text-xs font-semibold text-gray-700">{renderColumnFilter(scope, 'Amount')}</th>
+                                    <th className="px-4 py-2 text-left text-xs font-semibold text-gray-700 bg-yellow-50">{renderColumnFilter(scope, 'Cost Center')}</th>
+                                    <th className="px-4 py-2 text-left text-xs font-semibold text-gray-700">{renderColumnFilter(scope, 'Header Text')}</th>
+                                    <th className="px-4 py-2 text-left text-xs font-semibold text-gray-700">{renderColumnFilter(scope, 'Line Text')}</th>
                                     {!realisasiViewOnly && canEdit && (
                                       <th className="px-4 py-2 text-center text-xs font-semibold text-gray-700">Action</th>
                                     )}
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-gray-100">
+                                  {items.length === 0 && <tr><td colSpan={!realisasiViewOnly && canEdit ? 7 : 5} className="p-4 text-center text-gray-500">Tidak ada data yang sesuai filter</td></tr>}
                                   {items.map((realisasi) => (
                                     <tr key={realisasi.id} className={`hover:bg-blue-50 transition-colors ${selectedRealisasiIds.has(realisasi.id) ? 'bg-blue-50' : ''}`}>
                                       {!realisasiViewOnly && canEdit && (
@@ -4982,17 +5086,17 @@ export default function MonitoringAccrualPage() {
                   <div className="flex items-center gap-3">
                     <h3 className="text-sm font-semibold text-gray-700">Daftar Rincian</h3>
                     {costCenterData.length > 0 && (
-                      <span className="text-xs text-gray-500">({costCenterData.length} data)</span>
+                      <span className="text-xs text-gray-500">({visibleCostCenters.length}/{costCenterData.length} data)</span>
                     )}
                   </div>
                   <div className="flex items-center gap-2">
-                    {canEdit && costCenterData.length > 0 && (
+                    {canEdit && visibleCostCenters.length > 0 && (
                       <button
                         onClick={handleToggleSelectAllCostCenter}
                         className="text-xs px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-700 rounded transition-colors"
-                        title={selectedCostCenterIds.size === costCenterData.length ? 'Batal Pilih Semua' : 'Pilih Semua'}
+                        title={visibleCostCenters.length > 0 && visibleCostCenters.every(row => selectedCostCenterIds.has(row.id)) ? 'Batal Pilih Semua' : 'Pilih Semua'}
                       >
-                        {selectedCostCenterIds.size === costCenterData.length ? '? Semua' : 'Pilih Semua'}
+                        {visibleCostCenters.length > 0 && visibleCostCenters.every(row => selectedCostCenterIds.has(row.id)) ? '? Semua' : 'Pilih Semua'}
                       </button>
                     )}
                     {canEdit && selectedCostCenterIds.size > 0 && (
@@ -5040,8 +5144,10 @@ export default function MonitoringAccrualPage() {
                         return acc;
                       }, {} as Record<string, CostCenterEntry[]>);
 
-                      return Object.entries(grouped).map(([kdAkunBiaya, items]) => {
-                        const hasMultiple = items.length > 1;
+                      return Object.entries(grouped).map(([kdAkunBiaya, groupItems]) => {
+                        const items = groupItems.filter(matchesCostCenter);
+                        const scope = `cc:${kdAkunBiaya}`;
+                        const hasMultiple = groupItems.length > 1;
                         const isExpanded = expandedCostCenterGroups.has(kdAkunBiaya);
                         const totalGroupAmount = items.reduce((sum, item) => sum + item.amount, 0);
 
@@ -5118,7 +5224,8 @@ export default function MonitoringAccrualPage() {
                                     <th className="px-3 py-2 text-center text-xs font-semibold text-gray-700 w-10">
                                       <input
                                         type="checkbox"
-                                        checked={items.every(item => selectedCostCenterIds.has(item.id))}
+                                        checked={items.length > 0 && items.every(item => selectedCostCenterIds.has(item.id))}
+                                        disabled={items.length === 0}
                                         onChange={() => {
                                           const allSelected = items.every(item => selectedCostCenterIds.has(item.id));
                                           const newSet = new Set(selectedCostCenterIds);
@@ -5132,14 +5239,15 @@ export default function MonitoringAccrualPage() {
                                         title="Pilih semua dalam grup ini"
                                       />
                                     </th>
-                                    <th className="px-4 py-2 text-right text-xs font-semibold text-gray-700">Amount</th>
-                                    <th className="px-4 py-2 text-left text-xs font-semibold text-gray-700 bg-yellow-50">Cost Center</th>
-                                    <th className="px-4 py-2 text-left text-xs font-semibold text-gray-700">Header Text</th>
-                                    <th className="px-4 py-2 text-left text-xs font-semibold text-gray-700">Line Text</th>
+                                    <th className="px-4 py-2 text-right text-xs font-semibold text-gray-700">{renderColumnFilter(scope, 'Amount')}</th>
+                                    <th className="px-4 py-2 text-left text-xs font-semibold text-gray-700 bg-yellow-50">{renderColumnFilter(scope, 'Cost Center')}</th>
+                                    <th className="px-4 py-2 text-left text-xs font-semibold text-gray-700">{renderColumnFilter(scope, 'Header Text')}</th>
+                                    <th className="px-4 py-2 text-left text-xs font-semibold text-gray-700">{renderColumnFilter(scope, 'Line Text')}</th>
                                     <th className="px-4 py-2 text-center text-xs font-semibold text-gray-700">Action</th>
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-gray-100">
+                                  {items.length === 0 && <tr><td colSpan={6} className="p-4 text-center text-gray-500">Tidak ada data yang sesuai filter</td></tr>}
                                   {items.map(entry => (
                                     <tr key={entry.id} className={`hover:bg-amber-50 transition-colors ${selectedCostCenterIds.has(entry.id) ? 'bg-amber-50' : ''}`}>
                                       <td className="px-3 py-2 text-center">
