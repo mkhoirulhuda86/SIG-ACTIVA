@@ -3,19 +3,7 @@
 import React, { useState, useRef } from 'react';
 import { Search, X } from 'lucide-react';
 
-export type ColumnFilters = Readonly<Record<string, string>>;
-export const EMPTY_COLUMN_FILTERS: ColumnFilters = Object.freeze({});
-
-// Only evaluate the values for columns being filtered. Multiple columns are ANDed.
-export function matchesColumnFilters(filters: ColumnFilters, getValue: (column: string) => unknown): boolean {
-  return Object.entries(filters).every(([column, query]) => {
-    const needle = query.replace(/\s+/g, ' ').trim().toLocaleLowerCase('id-ID');
-    if (!needle) return true;
-    const value = getValue(column);
-    const alternatives = Array.isArray(value) ? value : [value];
-    return alternatives.some(v => String(v ?? '-').replace(/\s+/g, ' ').toLocaleLowerCase('id-ID').includes(needle));
-  });
-}
+export { matchesColumnFilters, EMPTY_COLUMN_FILTERS, type ColumnFilters } from '@/lib/table-column-filter';
 
 export default function TableColumnFilter({ label, value, onChange, iconOnly = false, searchLabel = label }: {
   label: string;
