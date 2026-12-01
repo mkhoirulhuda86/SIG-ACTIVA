@@ -3,7 +3,8 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { usePathname } from 'next/navigation';
-import TableColumnFilter, { matchesColumnFilters } from './TableColumnFilter';
+import TableColumnFilter from './TableColumnFilter';
+import { matchesColumnFilters, logicalHeaderGrid } from '@/lib/table-column-filter';
 
 const UI = '[data-sig-global-filter-ui]';
 const HIDDEN = 'data-sig-filter-hidden';
@@ -31,20 +32,7 @@ function normalizedLabel(cell: HTMLTableCellElement) {
 // Logical column indices for multi-row/colspan headers. Only leaf columns
 // (one physical data column) get search controls.
 function getColumns(table: HTMLTableElement): Column[] {
-  const rows = Array.from(table.tHead?.rows ?? []);
-  const grid: HTMLTableCellElement[][] = rows.map(() => []);
-  rows.forEach((row, r) => {
-    let index = 0;
-    Array.from(row.cells).forEach(cell => {
-      while (grid[r][index]) index++;
-      const span = Math.max(1, cell.colSpan);
-      const height = cell.rowSpan === 0 ? rows.length - r : Math.max(1, cell.rowSpan);
-      for (let y = r; y < Math.min(rows.length, r + height); y++) {
-        for (let x = index; x < index + span; x++) grid[y][x] = cell;
-      }
-      index += span;
-    });
-  });
+  const grid = logicalHeaderGrid(Array.from(table.tHead?.rows ?? [], row => Array.from(row.cells)));
   const width = Math.max(0, ...grid.map(row => row.length));
   const columns: Column[] = [];
   for (let index = 0; index < width; index++) {
@@ -62,8 +50,7 @@ function ownRows(table: HTMLTableElement) {
   return Array.from(table.tBodies).flatMap(body => Array.from(body.rows));
 }
 function getWidth(table: HTMLTableElement) {
-  return Math.max(0, ...Array.from(table.tHead?.rows ?? []).map(row =>
-    Array.from(row.cells).reduce((sum, cell) => sum + cell.colSpan, 0)));
+  return Math.max(0, ...logicalHeaderGrid(Array.from(table.tHead?.rows ?? [], row => Array.from(row.cells))).map(row => row.length));
 }
 function hasOwnCheckbox(table: HTMLTableElement) {
   return Array.from(table.querySelectorAll('input[type="checkbox"], [role="checkbox"]')).some(el => el.closest('table') === table);
@@ -224,8 +211,14 @@ export default function GlobalTableFilters() {
       return !!element?.closest(UI);
     };
     const observer = new MutationObserver(records => {
-      if (records.every(record => isInternal(record.target) ||
-        (record.type === 'childList' && Array.from(record.addedNodes).concat(Array.from(record.removedNodes)).every(isInternal)))) return;
+      const relevant = (node: Node) => {
+        const element = node instanceof Element ? node : node.parentElement;
+        return !!element && !isInternal(node) && (!!element.closest('table') || !!element.querySelector('table'));
+      };
+      if (!records.some(record => !isInternal(record.target) &&
+        (record.type === 'characterData' ? relevant(record.target) :
+          Array.from(record.addedNodes).concat(Array.from(record.removedNodes)).some(node => !isInternal(node)) &&
+          (relevant(record.target) || Array.from(record.addedNodes).concat(Array.from(record.removedNodes)).some(relevant))))) return;
       if (!frame) frame = requestAnimationFrame(sync);
     });
     observer.observe(document.body, { subtree: true, childList: true, characterData: true });
