@@ -178,7 +178,7 @@ export default function GlobalTableFilters() {
       }
       document.querySelectorAll<HTMLTableElement>('table').forEach(table => {
         const existing = tables.get(table);
-        const native = table.hasAttribute('data-sig-native-filter') ||
+        const native = table.hasAttribute('data-sig-no-column-filter') || table.hasAttribute('data-sig-native-filter') ||
           Array.from(table.tHead?.querySelectorAll('.sig-column-filter') ?? []).some(el => !el.closest(UI));
         if (native || !table.tHead || hasOwnCheckbox(table) || ownRows(table).some(row => Array.from(row.cells).some(cell => cell.rowSpan !== 1))) {
           if (existing) { remove(existing); changed = true; }
