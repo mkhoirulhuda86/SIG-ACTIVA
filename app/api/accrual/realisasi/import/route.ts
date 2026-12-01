@@ -102,6 +102,56 @@ function parseExcelFile(buffer: ArrayBuffer): any[][] {
   return rows;
 }
 
+// Resolve SAP headers once per upload; never infer a financial field by position.
+const SAP_HEADERS = {
+  companyCode: 'Company Code',
+  poNumber: 'Purchasing Document',
+  costElement: 'Cost Element',
+  amount: 'Value in Obj. Crcy',
+  costCenter: 'Cost Center',
+  headerText: 'Document Header Text',
+  lineText: 'Text',
+  partnerOrder: 'Partner order no.',
+  postingDate: 'Posting Date',
+  coAreaAmount: 'Val/COArea Crcy',
+  material: 'Material',
+  materialDesc: 'Material Description',
+  documentNumber: 'Document Number',
+} as const;
+type SapField = keyof typeof SAP_HEADERS;
+
+function normalizeHeader(value: unknown): string {
+  return String(value ?? '').replace(/^\uFEFF/, '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/\./g, '');
+}
+
+function resolveSapHeaders(header: unknown[], globalImport: boolean) {
+  const columns: Partial<Record<SapField, number>> = {};
+  const duplicates: string[] = [];
+  for (const [field, label] of Object.entries(SAP_HEADERS) as [SapField, string][]) {
+    const normalized = normalizeHeader(label);
+    const matches = header.flatMap((value, index) => normalizeHeader(value) === normalized ? [index] : []);
+    if (matches.length > 1) duplicates.push(label);
+    else if (matches.length === 1) columns[field] = matches[0];
+  }
+  const missing: string[] = [];
+  if (columns.amount === undefined) missing.push(SAP_HEADERS.amount);
+  if (columns.postingDate === undefined) missing.push(SAP_HEADERS.postingDate);
+  if (globalImport && columns.poNumber === undefined && columns.partnerOrder === undefined) {
+    missing.push('Purchasing Document atau Partner order no.');
+  }
+  return { columns, missing, duplicates };
+}
+
+function sapValue(row: unknown[], columns: Partial<Record<SapField, number>>, field: SapField): string {
+  const index = columns[field];
+  return index === undefined ? '' : String(row[index] ?? '').trim();
+}
+
+function isSapTotalRow(row: unknown[], columns: Partial<Record<SapField, number>>): boolean {
+  return row.every((value, index) =>
+    index === columns.amount || index === columns.coAreaAmount || !String(value ?? '').trim());
+}
+
 function bulanKeyFromDate(d: Date) {
   const bulanNames = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
   return `${bulanNames[d.getMonth()]} ${d.getFullYear()}`;
@@ -316,29 +366,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Column mapping based on XML structure:
-    // Column 0: Company Code
-    // Column 1: User Name
-    // Column 2: Ref Document Number
-    // Column 3: Purchasing Document (PO number) - untuk matching
-    // Column 4: Purchase order text
-    // Column 5: CO partner object name
-    // Column 6: Name of offsetting account
-    // Column 7: Cost element name
-    // Column 8: Cost Element
-    // Column 9: Value in Obj. Crcy (amount) - untuk realisasi
-    // Column 10: Cost Center
-    // Column 11: CO object name
-    // Column 12: Document Header Text
-    // Column 13: Text
-    // Column 14: Partner order no.
-    // Column 15: Posting Date - untuk menentukan periode
-    // Column 16: Val/COArea Crcy
-    // Column 17: Material
-    // Column 18: Material Description
-    // Column 19: Document Number
-    // Column 20: Period
-    // Column 21: Offsetting account type
+    const { columns, missing, duplicates } = resolveSapHeaders(rows[0], !targetPeriode);
+    if (missing.length || duplicates.length) {
+      const problems = [
+        ...(missing.length ? ['Header wajib tidak ditemukan: ' + missing.join(', ')] : []),
+        ...(duplicates.length ? ['Header duplikat: ' + duplicates.join(', ')] : []),
+      ];
+      return NextResponse.json({ error: problems.join('; '), missingHeaders: missing, duplicateHeaders: duplicates }, { status: 400 });
+    }
 
     const results: any[] = [];
     const errors: string[] = [];
@@ -349,24 +384,24 @@ export async function POST(request: NextRequest) {
     // Process each row
     for (let i = 0; i < dataRows.length; i++) {
       const row = dataRows[i];
-      // SAP ALV total/subtotal rows contain amounts only (J/Q), not a transaction.
-      if (row.every((value, column) => column === 9 || column === 16 || !String(value ?? '').trim())) {
+      // SAP ALV total/subtotal rows contain amounts only, regardless of column order.
+      if (isSapTotalRow(row, columns)) {
         skippedCount++;
         continue;
       }
       
       // Extract key fields
-      const amountStr = row[9]?.toString().trim(); // Value in Obj. Crcy
-      const postingDateStr = row[15]?.toString().trim(); // Posting Date
-      const costElement = row[8]?.toString().trim(); // Cost Element (Kode Akun Biaya)
-      const costCenter = row[10]?.toString().trim(); // Cost Center
+      const amountStr = sapValue(row, columns, 'amount'); // Value in Obj. Crcy
+      const postingDateStr = sapValue(row, columns, 'postingDate'); // Posting Date
+      const costElement = sapValue(row, columns, 'costElement'); // Cost Element (Kode Akun Biaya)
+      const costCenter = sapValue(row, columns, 'costCenter'); // Cost Center
       
       // Optional fields for keterangan
-      const documentNumber = row[19]?.toString().trim(); // Document Number
-      const headerText = row[12]?.toString().trim(); // Document Header Text
-      const text = row[13]?.toString().trim(); // Text
-      const material = row[17]?.toString().trim(); // Material
-      const materialDesc = row[18]?.toString().trim(); // Material Description
+      const documentNumber = sapValue(row, columns, 'documentNumber'); // Document Number
+      const headerText = sapValue(row, columns, 'headerText'); // Document Header Text
+      const text = sapValue(row, columns, 'lineText'); // Text
+      const material = sapValue(row, columns, 'material'); // Material
+      const materialDesc = sapValue(row, columns, 'materialDesc'); // Material Description
 
       // Validate required fields
       if (!amountStr || !postingDateStr) {
@@ -415,9 +450,9 @@ export async function POST(request: NextRequest) {
         periodeBulan = targetPeriode.bulan;
       } else {
         // Global import: PO first, otherwise Partner order no. -> Assignment/Order.
-        const poNumber = row[3]?.toString().trim(); // Purchasing Document
-        const companyCode = row[0]?.toString().trim(); // Company Code
-        const partnerOrder = row[14]?.toString().trim(); // Partner order no.
+        const poNumber = sapValue(row, columns, 'poNumber'); // Purchasing Document
+        const companyCode = sapValue(row, columns, 'companyCode'); // Company Code
+        const partnerOrder = sapValue(row, columns, 'partnerOrder'); // Partner order no.
         
         if (!poNumber && !partnerOrder) {
           errors.push(`Baris ${i + 2}: Purchasing Document dan Partner order no. kosong`);
@@ -471,8 +506,8 @@ export async function POST(request: NextRequest) {
         });
 
         // Only a real Purchasing Document can populate noPo, never Partner order no.
-        if (!targetPeriode && row[3]?.toString().trim()) {
-          const poNumber = row[3]?.toString().trim();
+        if (!targetPeriode && sapValue(row, columns, 'poNumber')) {
+          const poNumber = sapValue(row, columns, 'poNumber');
           const accrual = await prisma.accrual.findUnique({
             where: { id: accrualId },
             select: { noPo: true }
