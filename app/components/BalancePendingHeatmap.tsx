@@ -34,7 +34,7 @@ export default function BalancePendingHeatmap({ cells, mode, onModeChange, onSel
         <div className="ml-auto flex items-center gap-2 text-xs text-slate-500">Rendah <span className="h-2 w-24 rounded bg-gradient-to-r from-red-50 to-red-700" aria-hidden="true" /> Tinggi</div>
       </div>
       {cells.length===0?<p className="py-8 text-center text-sm text-slate-500">Tidak ada data untuk filter aktif.</p>:<div className="overflow-x-auto">
-        <table className="w-full border-separate border-spacing-1 text-xs">
+        <table data-sig-no-column-filter className="w-full border-separate border-spacing-1 text-xs">
           <thead><tr><th scope="col" className="p-2 text-left text-slate-500">Kelompok akun</th>{companies.map(cc=><th scope="col" key={cc} className="p-2 text-slate-500">{cc}</th>)}</tr></thead>
           <tbody>{groups.map(group=><tr key={group}><th scope="row" className="min-w-36 p-2 text-left font-medium text-slate-700">{group}</th>{companies.map(cc=>{
             const cell=matrix.get(JSON.stringify([cc,group])) ?? {companyCode:cc,accountGroup:group,loOpen:0,abOpen:0};
