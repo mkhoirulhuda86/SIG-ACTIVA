@@ -22,6 +22,10 @@
   --input: 214.3 31.8% 91.4%;
   --ring: 0 84.2% 60.2%;
   --radius: 0.5rem;
+  /* Shared SIG Activa table palette; opaque for sticky column headers. */
+  --sig-table-header-bg: #b91c1c;
+  --sig-table-header-fg: #ffffff;
+  --sig-table-header-border: rgba(255, 255, 255, 0.22);
   --sidebar: 0 0% 98%;
   --sidebar-foreground: 222.2 84% 4.9%;
   --sidebar-border: 214.3 31.8% 91.4%;
@@ -126,6 +130,10 @@ body {
 
 input, button, textarea, select {
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Helvetica Neue', Arial, sans-serif !important;
+}
+
+/* Keep form text readable; buttons must respect their own foreground. */
+input, textarea, select {
   color: #000000 !important;
 }
 
@@ -328,5 +336,95 @@ input[type="password"] {
   .gsap-scale {
     opacity: 1 !important;
     transform: none !important;
+  }
+}
+
+
+/* ─── SIG Activa: shared table header and filter contrast ──────────── */
+/* RootLayout imports this stylesheet for every page. Scope table styling to
+   column headers, not body rows, group totals, or status badges. Override
+   legacy per-page inline colors/backgrounds without altering table geometry. */
+:is(table > thead, table > thead > tr, table > thead > tr > th,
+    table > thead > tr > td, table > tbody > tr > th[scope="col"],
+    [role="columnheader"]) {
+  background: var(--sig-table-header-bg) !important;
+  color: var(--sig-table-header-fg) !important;
+}
+:is(table > thead > tr > th, table > thead > tr > td,
+    table > tbody > tr > th[scope="col"], [role="columnheader"]) {
+  border-color: var(--sig-table-header-border) !important;
+}
+/* Header labels, sorting and search controls often have local text utilities. */
+:is(table > thead, table > tbody > tr > th[scope="col"], [role="columnheader"])
+  :is(span, div, label, p, strong, b, small, a, button, svg) {
+  color: var(--sig-table-header-fg) !important;
+}
+/* White-background header form controls remain dark, not white on white. */
+:is(table > thead, table > tbody > tr > th[scope="col"], [role="columnheader"])
+  :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+}
+:is(table > thead, table > tbody > tr > th[scope="col"], [role="columnheader"])
+  :is(input:not([type="checkbox"]):not([type="radio"]), textarea)::placeholder {
+  color: #64748b !important;
+}
+:is(table > thead, table > tbody > tr > th[scope="col"], [role="columnheader"])
+  :is(input[type="checkbox"], input[type="radio"]) {
+  accent-color: #991b1b;
+}
+:is(table > thead, table > tbody > tr > th[scope="col"], [role="columnheader"])
+  :is(button, a):focus-visible {
+  outline-color: #ffffff;
+}
+
+/* Saturated red surfaces use white foreground, unlike pale red status chips. */
+:is(.bg-red-500, .bg-red-600, .bg-red-700, .bg-red-800, .bg-red-900,
+    .bg-rose-600, .bg-rose-700, .bg-rose-800, .bg-rose-900) {
+  color: #ffffff !important;
+}
+:is(.from-red-500, .from-red-600, .from-red-700, .from-red-800, .from-red-900):is(
+    .to-red-500, .to-red-600, .to-red-700, .to-red-800, .to-red-900,
+    .to-rose-600, .to-rose-700, .to-rose-800, .to-rose-900) {
+  color: #ffffff !important;
+}
+
+/* Shared dynamic column filter. Keep the trigger white on red, but the input,
+   placeholder and clear icon dark on the white field. The active state is
+   visible without relying solely on color. */
+:is(table > thead, table > tbody > tr > th[scope="col"], [role="columnheader"])
+  .sig-column-filter-trigger,
+:is(table > thead, table > tbody > tr > th[scope="col"], [role="columnheader"])
+  .sig-column-filter-trigger svg {
+  color: #ffffff !important;
+  opacity: 1;
+}
+.sig-column-filter-trigger[data-active="true"] {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+:is(table > thead, table > tbody > tr > th[scope="col"], [role="columnheader"])
+  .sig-column-filter-input {
+  background: #ffffff !important;
+  color: #0f172a !important;
+}
+:is(table > thead, table > tbody > tr > th[scope="col"], [role="columnheader"])
+  .sig-column-filter-clear,
+:is(table > thead, table > tbody > tr > th[scope="col"], [role="columnheader"])
+  .sig-column-filter-clear svg {
+  background: transparent;
+  color: #991b1b !important;
+}
+.sig-column-filter-clear:focus-visible {
+  outline: 2px solid #991b1b !important;
+  outline-offset: 0;
+}
+@media print {
+  :is(table > thead, table > thead > tr, table > thead > tr > th,
+      table > thead > tr > td, table > tbody > tr > th[scope="col"],
+      [role="columnheader"]) {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
   }
 }
