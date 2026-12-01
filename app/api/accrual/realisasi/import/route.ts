@@ -231,6 +231,11 @@ async function findAccrualAndPeriode(params: {
 
   // 2) Fallback: match by (companyCode + costCenter + headerText + periode bulan)
   // Tujuan: jika accrual tidak punya noPo di sistem, tapi XML punya PO, tetap bisa ketemu item accrual yang tepat.
+  // Optional headers may be absent in a custom layout. Do not broaden the
+  // legacy text match to arbitrary accruals when any of its keys is missing.
+  if (!companyCode || !costCenter || !headerText) {
+    return { error: `PO ${poNumber} tidak ditemukan untuk periode ${expectedBulan}; fallback memerlukan Company Code, Cost Center dan Document Header Text.` };
+  }
   const whereFallback: any = {
     periodes: {
       some: { bulan: expectedBulan, tahun: postingYear },
