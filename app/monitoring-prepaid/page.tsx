@@ -10,6 +10,7 @@ import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
 import { Badge } from '../components/ui/badge';
 import { Skeleton } from '../components/ui/skeleton';
 import SwiperCardCarousel from '../components/SwiperCardCarousel';
+import TableColumnFilter, { matchesColumnFilters, type ColumnFilters } from '../components/TableColumnFilter';
 
 // Lazy load components
 const Sidebar = dynamic(() => import('../components/Sidebar'), { ssr: false });
@@ -78,6 +79,8 @@ interface Prepaid {
 }
 
 export default function MonitoringPrepaidPage() {
+  const [columnFilters, setColumnFilters] = useState<ColumnFilters>({});
+  const columnFilterActive = Object.values(columnFilters).some(value => value.trim());
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
@@ -295,12 +298,49 @@ export default function MonitoringPrepaidPage() {
 
   const filteredData = useMemo(() =>
     prepaidData.filter(item =>
-      debouncedSearch === '' ||
+      (debouncedSearch === '' ||
       item.kdAkr.toLowerCase().includes(debouncedSearch.toLowerCase()) ||
       item.namaAkun.toLowerCase().includes(debouncedSearch.toLowerCase()) ||
-      item.vendor.toLowerCase().includes(debouncedSearch.toLowerCase())
+      item.vendor.toLowerCase().includes(debouncedSearch.toLowerCase())) &&
+      matchesColumnFilters(columnFilters, column => {
+        const sign = item.kdAkr?.startsWith('1812') ? -1 : 1;
+        const amortisasi = item.totalAmortisasi ?? (item.totalAmount - item.remaining);
+        const number = (value: number) => [formatCurrency(value), String(value), String(Math.round(value))];
+        const date = (value: Date) => value.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+        switch (column) {
+          case 'Company': return item.companyCode;
+          case 'No PO': return item.noPo;
+          case 'Assignment/Order': return item.alokasi;
+          case 'Cost Center': return item.costCenter;
+          case 'Kd Akun Prepaid': return item.kdAkr;
+          case 'Kd Akun Biaya': return item.namaAkun;
+          case 'Deskripsi': return item.deskripsi;
+          case 'Header Text': return item.headerText;
+          case 'Klasifikasi': return item.klasifikasi;
+          case 'Amount': return number(Math.abs(item.totalAmount) * sign);
+          case 'Start': return [date(new Date(item.startDate)), item.startDate];
+          case 'Finish': {
+            const finish = new Date(item.startDate);
+            finish.setMonth(finish.getMonth() + item.period - 1);
+            return date(finish);
+          }
+          case 'Periode': return `${item.period} ${item.periodUnit}`;
+          case 'Total Amortisasi': return number(amortisasi * sign);
+          case 'Saldo': return number((item.totalAmount - amortisasi) * sign);
+          default: return '';
+        }
+      })
     ),
-  [prepaidData, debouncedSearch]);
+  [prepaidData, debouncedSearch, columnFilters]);
+
+  // A filtered-out record must never remain selected for bulk deletion.
+  useEffect(() => {
+    const visibleIds = new Set(filteredData.map(item => item.id));
+    setSelectedIds(prev => {
+      const next = new Set([...prev].filter(id => visibleIds.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [filteredData]);
 
   const handleDownloadGlobalReport = async () => {
     try {
@@ -1099,6 +1139,7 @@ export default function MonitoringPrepaidPage() {
                     <p className="text-[10px] font-bold text-slate-600 uppercase tracking-wide">DATA PREPAID</p>
                   </div>
                   <p className="text-[9px] text-slate-400 mt-0.5">{filteredData.length.toLocaleString('id-ID')} entri ditemukan</p>
+                  {columnFilterActive && <button type="button" className="text-xs text-red-700 hover:underline" onClick={() => setColumnFilters({})}>Reset filter kolom</button>}
                 </div>
                 {filteredData.length > 0 && (
                   <Badge variant="outline" className="text-[9px] text-slate-500 font-mono">{filteredData.length}</Badge>
@@ -1108,7 +1149,7 @@ export default function MonitoringPrepaidPage() {
               <div className="relative overflow-x-auto overflow-y-auto max-w-full custom-scrollbar max-h-[58vh] sm:max-h-[calc(100vh-380px)]">
                 <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-4 bg-gradient-to-r from-white to-transparent md:hidden" />
                 <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-4 bg-gradient-to-l from-white to-transparent md:hidden" />
-                <table className="w-full text-sm min-w-max" style={{ borderCollapse: 'collapse' }}>
+                <table data-sig-native-filter className="w-full text-sm min-w-max" style={{ borderCollapse: 'collapse' }}>
                   <thead style={{ background: 'linear-gradient(90deg,#7f1d1d,#dc2626)', position: 'sticky', top: 0, zIndex: 10 }}>
                     <tr>
                       <th className="px-3 py-3 text-center w-10">
@@ -1139,7 +1180,7 @@ export default function MonitoringPrepaidPage() {
                             color: '#fecaca', fontSize: 9, fontWeight: 600,
                             textTransform: 'uppercase', letterSpacing: 0.5,
                           }}>
-                          {h}
+                          {h === 'Aksi' ? h : <TableColumnFilter label={h} value={columnFilters[h] ?? ''} onChange={value => setColumnFilters(prev => { const next = { ...prev }; if (value) next[h] = value; else delete next[h]; return next; })} />}
                         </th>
                       ))}
                     </tr>
