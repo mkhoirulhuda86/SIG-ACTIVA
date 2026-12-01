@@ -633,7 +633,7 @@ export default function MonitoringAccrualPage() {
       minimumFractionDigits: 0,
       maximumFractionDigits: 0,
     }).format(absAmount);
-    return isNegative ? `Rp -${numberPart}` : `Rp ${numberPart}`;
+    return isNegative ? `Rp\u00a0-${numberPart}` : `Rp\u00a0${numberPart}`;
   }, []);
 
   const formatDate = useCallback((dateString: string) => {
