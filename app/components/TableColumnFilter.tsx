@@ -9,11 +9,11 @@ export const EMPTY_COLUMN_FILTERS: ColumnFilters = Object.freeze({});
 // Only evaluate the values for columns being filtered. Multiple columns are ANDed.
 export function matchesColumnFilters(filters: ColumnFilters, getValue: (column: string) => unknown): boolean {
   return Object.entries(filters).every(([column, query]) => {
-    const needle = query.trim().toLocaleLowerCase('id-ID');
+    const needle = query.replace(/\s+/g, ' ').trim().toLocaleLowerCase('id-ID');
     if (!needle) return true;
     const value = getValue(column);
     const alternatives = Array.isArray(value) ? value : [value];
-    return alternatives.some(v => String(v ?? '-').toLocaleLowerCase('id-ID').includes(needle));
+    return alternatives.some(v => String(v ?? '-').replace(/\s+/g, ' ').toLocaleLowerCase('id-ID').includes(needle));
   });
 }
 
