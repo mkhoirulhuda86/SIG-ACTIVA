@@ -29,7 +29,10 @@ interface SubMenuItem {
   children?: SubMenuItem[];
 }
 
+type MenuGroup = 'General' | 'Financial Accounting' | 'Cost Accounting' | 'Administration';
+
 interface MenuItem {
+  group: MenuGroup;
   icon: React.ElementType;
   label: string;
   href: string;
@@ -38,10 +41,13 @@ interface MenuItem {
   children?: SubMenuItem[];
 }
 
+const MENU_GROUPS: readonly MenuGroup[] = ['General', 'Financial Accounting', 'Cost Accounting', 'Administration'];
+
 const menuItems: MenuItem[] = [
-  { icon: LayoutDashboard, label: 'Dashboard', href: '/', requireAdmin: false, badge: null },
-  { icon: FileText, label: 'Laporan Material', href: '/laporan-material', requireAdmin: false, badge: null },
+  { group: 'General', icon: LayoutDashboard, label: 'Dashboard', href: '/', requireAdmin: false, badge: null },
+  { group: 'Cost Accounting', icon: FileText, label: 'Laporan Material', href: '/laporan-material', requireAdmin: false, badge: null },
   {
+    group: 'Financial Accounting',
     icon: FileText,
     label: 'Fluktuasi OI/EXP',
     href: '/fluktuasi-oi',
@@ -54,6 +60,7 @@ const menuItems: MenuItem[] = [
     ],
   },
   {
+    group: 'Cost Accounting',
     icon: Layers3,
     label: 'Cost Structure & Fluktuasi',
     href: '/cost-structure',
@@ -61,11 +68,12 @@ const menuItems: MenuItem[] = [
     badge: null,
     children: costStructureNavigation,
   },
-  { icon: ChartNoAxesCombined, label: 'HPP – Cost Intelligence', href: HPP_ROUTE, requireAdmin: false, badge: null },
-  { icon: TrendingUp, label: 'Monitoring Prepaid', href: '/monitoring-prepaid', requireAdmin: false, badge: null },
-  { icon: Clock, label: 'Monitoring Accrual', href: '/monitoring-accrual', requireAdmin: false, badge: null },
-  { icon: ChartNoAxesCombined, label: 'Balance Monitoring', href: '/balance-monitoring/dashboard', requireAdmin: false, badge: null },
+  { group: 'Cost Accounting', icon: ChartNoAxesCombined, label: 'HPP – Cost Intelligence', href: HPP_ROUTE, requireAdmin: false, badge: null },
+  { group: 'Financial Accounting', icon: TrendingUp, label: 'Monitoring Prepaid', href: '/monitoring-prepaid', requireAdmin: false, badge: null },
+  { group: 'Financial Accounting', icon: Clock, label: 'Monitoring Accrual', href: '/monitoring-accrual', requireAdmin: false, badge: null },
+  { group: 'Financial Accounting', icon: ChartNoAxesCombined, label: 'Balance Monitoring', href: '/balance-monitoring/dashboard', requireAdmin: false, badge: null },
   ...costStructureAdminNavigation.map((item) => ({
+    group: 'Administration' as const,
     icon: Settings,
     label: item.label,
     href: item.children?.[0]?.href ?? '/cost-structure',
@@ -73,8 +81,8 @@ const menuItems: MenuItem[] = [
     badge: 'Admin',
     children: item.children,
   })),
-  { icon: Users, label: 'User Management', href: '/user-management', requireAdmin: true, badge: 'Admin' },
-  { icon: ShieldCheck, label: 'Security Status', href: '/security-status', requireAdmin: true, badge: 'Admin' },
+  { group: 'Administration', icon: Users, label: 'User Management', href: '/user-management', requireAdmin: true, badge: 'Admin' },
+  { group: 'Administration', icon: ShieldCheck, label: 'Security Status', href: '/security-status', requireAdmin: true, badge: 'Admin' },
 ];
 
 interface SidebarProps {
@@ -87,7 +95,7 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
   const [userRole, setUserRole] = useState<UserRole | null>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);
   const logoRef = useRef<HTMLDivElement>(null);
-  const navRef = useRef<HTMLUListElement>(null);
+  const navRef = useRef<HTMLElement>(null);
   const footerRef = useRef<HTMLDivElement>(null);
 
   const menuKeysForPath = (path: string) => menuItems.flatMap((item) => {
@@ -143,6 +151,14 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
   const filteredMenuItems = menuItems
     .filter(item => (!item.requireAdmin || admin) && (item.href !== HPP_ROUTE || canReadHpp(userRole)) && (item.href !== '/balance-monitoring/dashboard' || (process.env.NEXT_PUBLIC_BALANCE_MONITORING_ENABLED === 'true' && ['ADMIN_SYSTEM','STAFF_ACCOUNTING'].includes(userRole ?? ''))))
     .map(item => ({ ...item, children: item.children ? visibleNavigationItems(item.children as CostNavigationItem[], admin) : undefined }));
+  const menuGroups = MENU_GROUPS.map(label => ({
+    label,
+    items: filteredMenuItems.filter(item => item.group === label).sort((a, b) => {
+      if (label !== 'Financial Accounting') return 0;
+      const order = ['Fluktuasi OI/EXP', 'Balance Monitoring', 'Monitoring Prepaid', 'Monitoring Accrual'];
+      return order.indexOf(a.label) - order.indexOf(b.label);
+    }),
+  })).filter(group => group.items.length > 0);
   const handleLinkClick = () => { if (onClose) onClose(); };
 
   const renderChildren = (children: SubMenuItem[], depth = 0): React.ReactNode => (
@@ -180,10 +196,14 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
         </div>
 
         <ScrollArea className="flex-1">
-          <nav className="px-3 py-4">
-            <p className="text-[10px] uppercase tracking-widest text-muted-foreground font-semibold px-3 mb-3">Menu Utama</p>
-            <ul ref={navRef} className="space-y-0.5">
-              {filteredMenuItems.map((item) => {
+          <nav ref={navRef} className="px-3 py-4 space-y-4" aria-label="Menu utama">
+            {menuGroups.map((group, groupIndex) => (
+              <section key={group.label} aria-label={group.label} className={cn('space-y-1', groupIndex > 0 && 'pt-3 border-t border-sidebar-border')}>
+                <h3 className="px-3 pb-1 text-[10px] uppercase tracking-wider font-bold text-sidebar-accent-foreground">
+                  {group.label}
+                </h3>
+                <ul className="space-y-0.5">
+              {group.items.map((item) => {
                 const Icon = item.icon;
                 const isActive = item.href === HPP_ROUTE ? isHppPath(pathname) : pathname === item.href;
                 const hasChildren = !!item.children?.length;
@@ -207,7 +227,9 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
                   {hasChildren && menuOpen && renderChildren(item.children!)}
                 </li>;
               })}
-            </ul>
+                </ul>
+              </section>
+            ))}
           </nav>
         </ScrollArea>
 
