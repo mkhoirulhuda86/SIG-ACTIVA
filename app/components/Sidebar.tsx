@@ -29,7 +29,7 @@ interface SubMenuItem {
   children?: SubMenuItem[];
 }
 
-type MenuGroup = 'General' | 'Financial Accounting' | 'Cost Accounting' | 'Administration';
+type MenuGroup = 'General' | 'Financial Accounting' | 'Cost Accounting' | 'Admin';
 
 interface MenuItem {
   group: MenuGroup;
@@ -41,11 +41,11 @@ interface MenuItem {
   children?: SubMenuItem[];
 }
 
-const MENU_GROUPS: readonly MenuGroup[] = ['General', 'Financial Accounting', 'Cost Accounting', 'Administration'];
+const MENU_GROUPS: readonly MenuGroup[] = ['General', 'Financial Accounting', 'Cost Accounting', 'Admin'];
 
 const menuItems: MenuItem[] = [
   { group: 'General', icon: LayoutDashboard, label: 'Dashboard', href: '/', requireAdmin: false, badge: null },
-  { group: 'Cost Accounting', icon: FileText, label: 'Laporan Material', href: '/laporan-material', requireAdmin: false, badge: null },
+  { group: 'General', icon: FileText, label: 'Laporan Material', href: '/laporan-material', requireAdmin: false, badge: null },
   {
     group: 'Financial Accounting',
     icon: FileText,
@@ -69,11 +69,11 @@ const menuItems: MenuItem[] = [
     children: costStructureNavigation,
   },
   { group: 'Cost Accounting', icon: ChartNoAxesCombined, label: 'HPP – Cost Intelligence', href: HPP_ROUTE, requireAdmin: false, badge: null },
-  { group: 'Financial Accounting', icon: TrendingUp, label: 'Monitoring Prepaid', href: '/monitoring-prepaid', requireAdmin: false, badge: null },
-  { group: 'Financial Accounting', icon: Clock, label: 'Monitoring Accrual', href: '/monitoring-accrual', requireAdmin: false, badge: null },
+  { group: 'Cost Accounting', icon: TrendingUp, label: 'Monitoring Prepaid', href: '/monitoring-prepaid', requireAdmin: false, badge: null },
+  { group: 'Cost Accounting', icon: Clock, label: 'Monitoring Accrual', href: '/monitoring-accrual', requireAdmin: false, badge: null },
   { group: 'Financial Accounting', icon: ChartNoAxesCombined, label: 'Balance Monitoring', href: '/balance-monitoring/dashboard', requireAdmin: false, badge: null },
   ...costStructureAdminNavigation.map((item) => ({
-    group: 'Administration' as const,
+    group: 'Admin' as const,
     icon: Settings,
     label: item.label,
     href: item.children?.[0]?.href ?? '/cost-structure',
@@ -81,8 +81,8 @@ const menuItems: MenuItem[] = [
     badge: 'Admin',
     children: item.children,
   })),
-  { group: 'Administration', icon: Users, label: 'User Management', href: '/user-management', requireAdmin: true, badge: 'Admin' },
-  { group: 'Administration', icon: ShieldCheck, label: 'Security Status', href: '/security-status', requireAdmin: true, badge: 'Admin' },
+  { group: 'Admin', icon: Users, label: 'User Management', href: '/user-management', requireAdmin: true, badge: 'Admin' },
+  { group: 'Admin', icon: ShieldCheck, label: 'Security Status', href: '/security-status', requireAdmin: true, badge: 'Admin' },
 ];
 
 interface SidebarProps {
@@ -155,7 +155,7 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
     label,
     items: filteredMenuItems.filter(item => item.group === label).sort((a, b) => {
       if (label !== 'Financial Accounting') return 0;
-      const order = ['Fluktuasi OI/EXP', 'Balance Monitoring', 'Monitoring Prepaid', 'Monitoring Accrual'];
+      const order = ['Fluktuasi OI/EXP', 'Balance Monitoring'];
       return order.indexOf(a.label) - order.indexOf(b.label);
     }),
   })).filter(group => group.items.length > 0);
