@@ -207,8 +207,15 @@ function calculateAccrualAmount(item: Accrual): number {
 
 export default function MonitoringAccrualPage() {
   const [columnFilters, setColumnFilters] = useState<Record<string, ColumnFilters>>({});
+  const [filterCollapsedGroups, setFilterCollapsedGroups] = useState<Set<string>>(new Set());
+  const toggleFilteredGroup = (key: string) => setFilterCollapsedGroups(prev => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return next;
+  });
   const mainFilters = columnFilters.main ?? EMPTY_COLUMN_FILTERS;
   const mainFilterActive = Object.values(mainFilters).some(value => value.trim());
+  useEffect(() => { setFilterCollapsedGroups(new Set()); }, [mainFilters]);
   const updateColumnFilter = useCallback((scope: string, label: string, value: string) => {
     setColumnFilters(prev => {
       const next = { ...(prev[scope] ?? {}) };
@@ -3653,7 +3660,7 @@ export default function MonitoringAccrualPage() {
                 </thead>
                 <tbody ref={tableBodyRef} className="divide-y divide-gray-100">
                   {Object.entries(groupedByKodeAkun).map(([kodeAkun, vendorGroups]) => {
-                    const isKodeAkunExpanded = mainFilterActive || expandedKodeAkun.has(kodeAkun);
+                    const isKodeAkunExpanded = mainFilterActive ? !filterCollapsedGroups.has(`account:${kodeAkun}`) : expandedKodeAkun.has(kodeAkun);
                     const allItems = Object.values(vendorGroups).flat();
                     
                     // Calculate totals using cache untuk performa lebih baik; saldo = saldo awal + total accrual - realisasi
@@ -3680,7 +3687,8 @@ export default function MonitoringAccrualPage() {
                           <td className="px-3 py-3.5 text-center">
                             <button
                               onClick={() => {
-                                const newExpanded = new Set(expandedKodeAkun);
+                                if (mainFilterActive) { toggleFilteredGroup(`account:${kodeAkun}`); return; }
+                                    const newExpanded = new Set(expandedKodeAkun);
                                 if (isKodeAkunExpanded) {
                                   newExpanded.delete(kodeAkun);
 
@@ -3745,7 +3753,7 @@ export default function MonitoringAccrualPage() {
 
                         {isKodeAkunExpanded && Object.entries(vendorGroups).map(([vendor, items]) => {
                           const vendorKey = `${kodeAkun}-${vendor}`;
-                          const isVendorExpanded = mainFilterActive || expandedVendor.has(vendorKey);
+                          const isVendorExpanded = mainFilterActive ? !filterCollapsedGroups.has(`vendor:${vendorKey}`) : expandedVendor.has(vendorKey);
                           
                           // Calculate totals using cache untuk performa
                           const totalAmountVendor = items.reduce((sum, item) => sum + Math.abs(item.totalAmount || 0), 0);
@@ -3770,6 +3778,7 @@ export default function MonitoringAccrualPage() {
                                 <td className="px-3 py-3 text-center">
                                   <button
                                     onClick={() => {
+                                      if (mainFilterActive) { toggleFilteredGroup(`vendor:${vendorKey}`); return; }
                                       const newExpanded = new Set(expandedVendor);
                                       if (isVendorExpanded) {
                                         newExpanded.delete(vendorKey);
@@ -3819,7 +3828,7 @@ export default function MonitoringAccrualPage() {
                           }));
                           return (
                             <React.Fragment key={item.id}>
-                              <tr className={`tr-item transition-colors duration-100 animate-slide-down ${idx % 2 === 0 ? 'bg-white hover:bg-red-50/20' : 'bg-slate-50/50 hover:bg-red-50/30'}`}>
+                              <tr className={`tr-item transition-colors duration-100 ${mainFilterActive ? '' : 'animate-slide-down'} ${idx % 2 === 0 ? 'bg-white hover:bg-red-50/20' : 'bg-slate-50/50 hover:bg-red-50/30'}`}>
                                 {canEdit && (
                                   <td className="px-2 py-3.5 text-center">
                                     <input
@@ -4600,6 +4609,7 @@ export default function MonitoringAccrualPage() {
                 <div className="px-5 py-3 bg-gray-50 border-b border-gray-200 flex items-center justify-between">
                   <div className="flex items-center gap-3">
                     <h3 className="text-sm font-semibold text-gray-700">History Realisasi</h3>
+                    {Object.keys(columnFilters).some(key => key.startsWith('real:')) && <button type="button" className="text-xs text-blue-700 hover:underline" onClick={() => clearColumnFilterScope('real:')}>Reset filter</button>}
                     {realisasiData.length > 0 && (
                       <span className="text-xs text-gray-500">({visibleRealisasi.length}{visibleRealisasi.length !== realisasiData.length ? `/${realisasiData.length}` : ''} data)</span>
                     )}
@@ -4659,7 +4669,7 @@ export default function MonitoringAccrualPage() {
                         const items = groupItems.filter(matchesRealisasi);
                         const scope = `real:${costElement}`;
                         const hasMultiple = groupItems.length > 1;
-                        const isExpanded = expandedCostElements.has(costElement) || Object.values(columnFilters[scope] ?? EMPTY_COLUMN_FILTERS).some(value => value.trim());
+                        const isExpanded = expandedCostElements.has(costElement);
                         const totalAmount = items.reduce((sum, item) => sum + Math.abs(item.amount), 0);
 
                         return (
@@ -5085,6 +5095,7 @@ export default function MonitoringAccrualPage() {
                 <div className="px-5 py-3 bg-gray-50 border-b border-gray-200 flex items-center justify-between">
                   <div className="flex items-center gap-3">
                     <h3 className="text-sm font-semibold text-gray-700">Daftar Rincian</h3>
+                    {Object.keys(columnFilters).some(key => key.startsWith('cc:')) && <button type="button" className="text-xs text-amber-700 hover:underline" onClick={() => clearColumnFilterScope('cc:')}>Reset filter</button>}
                     {costCenterData.length > 0 && (
                       <span className="text-xs text-gray-500">({visibleCostCenters.length}{visibleCostCenters.length !== costCenterData.length ? `/${costCenterData.length}` : ''} data)</span>
                     )}
@@ -5148,7 +5159,7 @@ export default function MonitoringAccrualPage() {
                         const items = groupItems.filter(matchesCostCenter);
                         const scope = `cc:${kdAkunBiaya}`;
                         const hasMultiple = groupItems.length > 1;
-                        const isExpanded = expandedCostCenterGroups.has(kdAkunBiaya) || Object.values(columnFilters[scope] ?? EMPTY_COLUMN_FILTERS).some(value => value.trim());
+                        undefined
                         const totalGroupAmount = items.reduce((sum, item) => sum + item.amount, 0);
 
                         return (
