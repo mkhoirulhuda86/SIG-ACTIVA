@@ -3644,9 +3644,9 @@ export default function MonitoringAccrualPage() {
                       { label: 'Saldo',            align: 'right' },
                       { label: 'Actions',          align: 'center' },
                     ].map(h => (
-                      <th key={h.label && h.label !== 'Actions' ? renderColumnFilter('main', h.label) : h.label} className="px-3 py-3 whitespace-nowrap"
+                      <th key={h.label} className="px-3 py-3 whitespace-nowrap"
                         style={{ textAlign: h.align as any, color: '#fecaca', fontSize: 9, fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5 }}>
-                        {h.label}
+                        {h.label && h.label !== 'Actions' ? renderColumnFilter('main', h.label) : h.label}
                       </th>
                     ))}
                   </tr>
@@ -4601,7 +4601,7 @@ export default function MonitoringAccrualPage() {
                   <div className="flex items-center gap-3">
                     <h3 className="text-sm font-semibold text-gray-700">History Realisasi</h3>
                     {realisasiData.length > 0 && (
-                      <span className="text-xs text-gray-500">({visibleRealisasi.length}/{realisasiData.length} data)</span>
+                      <span className="text-xs text-gray-500">({visibleRealisasi.length}{visibleRealisasi.length !== realisasiData.length ? `/${realisasiData.length}` : ''} data)</span>
                     )}
                   </div>
                   {!realisasiViewOnly && canEdit && visibleRealisasi.length > 0 && (
@@ -4659,7 +4659,7 @@ export default function MonitoringAccrualPage() {
                         const items = groupItems.filter(matchesRealisasi);
                         const scope = `real:${costElement}`;
                         const hasMultiple = groupItems.length > 1;
-                        const isExpanded = expandedCostElements.has(costElement);
+                        const isExpanded = expandedCostElements.has(costElement) || Object.values(columnFilters[scope] ?? EMPTY_COLUMN_FILTERS).some(value => value.trim());
                         const totalAmount = items.reduce((sum, item) => sum + Math.abs(item.amount), 0);
 
                         return (
@@ -4700,7 +4700,7 @@ export default function MonitoringAccrualPage() {
                               </div>
                               <div className="flex items-center gap-3">
                                 {/* Download Button untuk semua transaksi dalam group */}
-                                {!realisasiViewOnly && canEdit && (
+                                {!realisasiViewOnly && canEdit && items.length > 0 && (
                                   <div className="relative">
                                     <button
                                       onClick={(e) => {
@@ -5086,7 +5086,7 @@ export default function MonitoringAccrualPage() {
                   <div className="flex items-center gap-3">
                     <h3 className="text-sm font-semibold text-gray-700">Daftar Rincian</h3>
                     {costCenterData.length > 0 && (
-                      <span className="text-xs text-gray-500">({visibleCostCenters.length}/{costCenterData.length} data)</span>
+                      <span className="text-xs text-gray-500">({visibleCostCenters.length}{visibleCostCenters.length !== costCenterData.length ? `/${costCenterData.length}` : ''} data)</span>
                     )}
                   </div>
                   <div className="flex items-center gap-2">
@@ -5148,7 +5148,7 @@ export default function MonitoringAccrualPage() {
                         const items = groupItems.filter(matchesCostCenter);
                         const scope = `cc:${kdAkunBiaya}`;
                         const hasMultiple = groupItems.length > 1;
-                        const isExpanded = expandedCostCenterGroups.has(kdAkunBiaya);
+                        const isExpanded = expandedCostCenterGroups.has(kdAkunBiaya) || Object.values(columnFilters[scope] ?? EMPTY_COLUMN_FILTERS).some(value => value.trim());
                         const totalGroupAmount = items.reduce((sum, item) => sum + item.amount, 0);
 
                         return (
