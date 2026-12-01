@@ -31,7 +31,7 @@ const BULAN_MAP: Record<string, number> = {
   'Jul': 6, 'Agu': 7, 'Sep': 8, 'Okt': 9, 'Nov': 10, 'Des': 11,
 };
 const formatCurrency = (amount: number) =>
-  `Rp ${Math.round(amount).toLocaleString('id-ID')}`;
+  `Rp\u00a0${Math.round(amount).toLocaleString('id-ID')}`;
 
 interface PrepaidPeriodeCostCenter {
   id: number;
