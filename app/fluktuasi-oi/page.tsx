@@ -3625,9 +3625,7 @@ export default function FluktuasiOIPage() {
   }, [rekapDisplayRows, acctReasonMapLive, rekapSheetData, sheetDataList, momSel, yoySel, ytdSel]);
 
   const rekapTotalPages = Math.ceil(rekapDisplayRowsLive.length / REKAP_PAGE_SIZE);
-  const rekapPageRows   = useMemo(() =>
-    rekapDisplayRowsLive.slice(rekapPage * REKAP_PAGE_SIZE, (rekapPage + 1) * REKAP_PAGE_SIZE),
-  [rekapDisplayRowsLive, rekapPage]);
+
 
   // Keep rekap pagination valid when a new upload changes filtered row counts.
   useEffect(() => {
@@ -4651,6 +4649,42 @@ export default function FluktuasiOIPage() {
             const prevLabel  = prevAmt?.dateLabel  || prevAmt?.label  || '';
             const yoyLabel   = yoyPrev?.dateLabel  || yoyPrev?.label  || '';
             const hasData    = (row: RekapSheetRow) => row.values.some(v => v !== '' && v !== null);
+            const rekapFilterControl=(id:string,label:string)=>columnControl(label,id,rekapColumnFilters,setRekapColumnFilters,()=>setRekapPage(0));
+            const validRekapKeys=new Set(['account',...descColIdxList.map(i=>'desc:'+i),...visibleAmountCols.map(ac=>'amount:'+ac.colIdx),...(hasYtdData?['ytdCurrent','ytdPrevious']:[]),'gapMoM','pctMoM','reasonMoM','gapYoY','pctYoY','reasonYoY','gapYtD','pctYtD','reasonYtD']);
+            const activeRekapFilters=Object.fromEntries(Object.entries(rekapColumnFilters).filter(([key])=>validRekapKeys.has(key)));
+            const rekapFilterActive=Object.values(activeRekapFilters).some(value=>value.trim());
+            const rekapMatches=rekapDisplayRowsLive.map((row,index)=>({row,index})).filter(({row,index})=>{
+              if(!rekapFilterActive)return true;
+              const acct=String(row.values[accountColIdx]??'');
+              const category=row.type==='category',accountSubtotal=row.type==='subtotal'&&/^\d{5,}$/.test(acct);
+              const hideMovement=category||accountSubtotal,hideReason=category||row.type==='subtotal';
+              const rowHasData=hasData(row);
+              const amount=(v:number)=>[fmtRp(v),String(v)];
+              const pct=(v:number)=>[fmtPct(v),String(v)];
+              const reason=(side:'mom'|'yoy'|'ytd')=>hideReason||side==='ytd'&&!hasYtdData?'':side in (aiReasons[index]??{})?(aiReasons[index]?.[side]??''):(rekapTemplateReasons.get(index)?.[side]??'');
+              return matchesColumnFilters(activeRekapFilters,key=>{
+                if(key==='account')return acct;
+                if(key.startsWith('desc:'))return row.values[Number(key.slice(5))];
+                if(key.startsWith('amount:')){const v=row.values[Number(key.slice(7))];return accountSubtotal||v===''||v===null||v===undefined?'':amount(parseNum(v));}
+                switch(key){
+                  case 'ytdCurrent':return rowHasData?amount(row.ytdCurrV):'';
+                  case 'ytdPrevious':return rowHasData?amount(row.ytdPrevV):'';
+                  case 'gapMoM':return !hideMovement&&rowHasData?amount(row.gapMoM):'';
+                  case 'pctMoM':return !hideMovement&&rowHasData?pct(row.pctMoM):'';
+                  case 'reasonMoM':return reason('mom');
+                  case 'gapYoY':return !hideMovement&&rowHasData?amount(row.gapYoY):'';
+                  case 'pctYoY':return !hideMovement&&rowHasData?pct(row.pctYoY):'';
+                  case 'reasonYoY':return reason('yoy');
+                  case 'gapYtD':return !hideMovement&&rowHasData&&hasYtdData?amount(row.gapYtD):'';
+                  case 'pctYtD':return !hideMovement&&rowHasData&&hasYtdData?pct(row.pctYtD):'';
+                  case 'reasonYtD':return reason('ytd');
+                  default:return '';
+                }
+              });
+            });
+            const rekapTotalPages=Math.ceil(rekapMatches.length/REKAP_PAGE_SIZE);
+            const shownRekapPage=Math.max(0,Math.min(rekapPage,rekapTotalPages-1));
+            const rekapPageRows=rekapMatches.slice(shownRekapPage*REKAP_PAGE_SIZE,(shownRekapPage+1)*REKAP_PAGE_SIZE);
 
             // -- AI reason cell renderer --------------------------------------
             const ReasonCell = ({
@@ -4935,14 +4969,15 @@ export default function FluktuasiOIPage() {
                   );
                 })()}
 
+                {rekapFilterActive&&<div className="px-4 py-2 text-xs text-gray-600 flex flex-wrap items-center justify-between gap-2"><span>{rekapMatches.length} baris sesuai filter · subtotal dan export tetap menggunakan data laporan asli.</span><button type="button" className="text-red-700 underline" onClick={()=>{setRekapColumnFilters({});setRekapPage(0);}}>Reset filter kolom</button></div>}
                 {rekapTotalPages > 1 && (
                   <div className="flex-shrink-0 px-4 py-2 border-b border-gray-100 flex items-center justify-between text-xs text-gray-500">
-                    <span><span className="font-semibold text-gray-800">{rekapDisplayRowsLive.length}</span> baris</span>
+                    <span><span className="font-semibold text-gray-800">{rekapMatches.length}</span> baris</span>
                     <span className="flex items-center gap-1">
-                      <button onClick={() => setRekapPage((p) => Math.max(0, p - 1))} disabled={rekapPage === 0}
+                      <button onClick={() => setRekapPage(Math.max(0, shownRekapPage - 1))} disabled={shownRekapPage === 0}
                         className="px-2 py-0.5 rounded border text-gray-600 hover:bg-gray-100 disabled:opacity-30">‹</button>
-                      <span>Hal {rekapPage + 1}/{rekapTotalPages}</span>
-                      <button onClick={() => setRekapPage((p) => Math.min(rekapTotalPages - 1, p + 1))} disabled={rekapPage === rekapTotalPages - 1}
+                      <span>Hal {shownRekapPage + 1}/{rekapTotalPages}</span>
+                      <button onClick={() => setRekapPage(Math.min(rekapTotalPages - 1, shownRekapPage + 1))} disabled={shownRekapPage === rekapTotalPages - 1}
                         className="px-2 py-0.5 rounded border text-gray-600 hover:bg-gray-100 disabled:opacity-30">›</button>
                     </span>
                   </div>
@@ -4950,7 +4985,7 @@ export default function FluktuasiOIPage() {
 
                 <div style={{ display: 'flex', flexDirection: 'column', flex: 1, position: 'relative', height: '80vh' }}>
                   <div style={{ flex: 1, overflow: 'auto', position: 'relative' }}>
-                    <table className="w-full text-[11px]" style={{ borderCollapse: 'collapse', tableLayout: 'auto', minWidth: '1000px' }}>
+                    <table data-sig-native-filter className="w-full text-[11px]" style={{ borderCollapse: 'collapse', tableLayout: 'auto', minWidth: '1000px' }}>
                     <thead>
                       {/* -- Row 1: year group labels -- */}
                       <tr style={{ position: 'sticky', top: 0, zIndex: 10, height: '18px' }}>
@@ -5006,20 +5041,20 @@ export default function FluktuasiOIPage() {
                       {/* -- Row 2: date labels -- */}
                       <tr style={{ position: 'sticky', top: '18px', zIndex: 10, height: '18px' }}>
                         <th className="px-3 py-0.5 text-white text-[10px] font-semibold text-center whitespace-nowrap"
-                          style={{ backgroundColor: '#244185', border: '1px solid rgba(255,255,255,0.15)', position: 'sticky', left: 0, zIndex: 11, minWidth: '80px', height: '18px' }}>Account</th>
+                          style={{ backgroundColor: '#244185', border: '1px solid rgba(255,255,255,0.15)', position: 'sticky', left: 0, zIndex: 11, minWidth: '80px', height: '18px' }}>{rekapFilterControl('account','Account')}</th>
                         {descColIdxList.map((ci, descIdx) => {
                           const leftPos = 80 + (descIdx * 200);
                           return (
                             <th key={ci} className="px-3 py-0.5 text-white text-[10px] font-semibold italic text-center"
                               style={{ backgroundColor: '#244185', border: '1px solid rgba(255,255,255,0.15)', minWidth: '180px', position: 'sticky', left: `${leftPos}px`, zIndex: 11 }}>
-                              {rekapSheetData.originalHeaders?.[ci] || rekapSheetData.headers[ci]}
+                              {rekapFilterControl('desc:'+ci,rekapSheetData.originalHeaders?.[ci] || rekapSheetData.headers[ci])}
                             </th>
                           );
                         })}
                         {visibleAmountCols.map((ac) => (
                           <th key={ac.colIdx} className="px-3 py-0.5 text-white text-[10px] font-semibold text-center whitespace-nowrap"
                             style={{ backgroundColor: ac.isCumulative ? '#E36C09' : '#244185', border: '1px solid rgba(255,255,255,0.2)', minWidth: '90px' }}>
-                            {ac.dateLabel || ac.label}
+                            {rekapFilterControl('amount:'+ac.colIdx,ac.dateLabel || ac.label)}
                           </th>
                         ))}
                         {/* Dynamic YtD value column headers */}
@@ -5027,48 +5062,45 @@ export default function FluktuasiOIPage() {
                           <>
                             <th className="px-3 py-0.5 text-black text-[10px] font-semibold text-center whitespace-nowrap"
                               style={{ backgroundColor: '#FFC000', border: '1px solid #cc9a00', minWidth: '100px' }}>
-                              YtD {ytdCLabel}
+                              {rekapFilterControl('ytdCurrent','YtD '+ytdCLabel)}
                             </th>
                             <th className="px-3 py-0.5 text-black text-[10px] font-semibold text-center whitespace-nowrap"
                               style={{ backgroundColor: '#FFC000', border: '1px solid #cc9a00', minWidth: '100px' }}>
-                              YtD {ytdPLabel}
+                              {rekapFilterControl('ytdPrevious','YtD '+ytdPLabel)}
                             </th>
                           </>
                         )}
                         <th className="px-3 py-0.5 text-black text-[10px] font-semibold text-center whitespace-nowrap"
-                          style={{ backgroundColor: '#FFC000', border: '1px solid #cc9a00' }}>GAP<br/>MoM</th>
+                          style={{ backgroundColor: '#FFC000', border: '1px solid #cc9a00' }}>{rekapFilterControl('gapMoM','GAP MoM')}</th>
                         <th className="px-3 py-0.5 text-black text-[10px] font-semibold text-center whitespace-nowrap"
-                          style={{ backgroundColor: '#FFC000', border: '1px solid #cc9a00' }}>MoM<br/>%</th>
+                          style={{ backgroundColor: '#FFC000', border: '1px solid #cc9a00' }}>{rekapFilterControl('pctMoM','MoM %')}</th>
                         <th className="px-3 py-0.5 text-white text-[10px] font-semibold text-center"
                           style={{ backgroundColor: '#244185', border: '1px solid rgba(255,255,255,0.15)', minWidth: '300px' }}>
-                          vs {prevLabel}
+                          {rekapFilterControl('reasonMoM','vs '+prevLabel)}
                         </th>
                         <th className="px-3 py-0.5 text-black text-[10px] font-semibold text-center whitespace-nowrap"
-                          style={{ backgroundColor: '#FFC000', border: '1px solid #cc9a00' }}>GAP<br/>YoY</th>
+                          style={{ backgroundColor: '#FFC000', border: '1px solid #cc9a00' }}>{rekapFilterControl('gapYoY','GAP YoY')}</th>
                         <th className="px-3 py-0.5 text-black text-[10px] font-semibold text-center whitespace-nowrap"
-                          style={{ backgroundColor: '#FFC000', border: '1px solid #cc9a00' }}>YoY<br/>%</th>
+                          style={{ backgroundColor: '#FFC000', border: '1px solid #cc9a00' }}>{rekapFilterControl('pctYoY','YoY %')}</th>
                         <th className="px-3 py-0.5 text-white text-[10px] font-semibold text-center"
                           style={{ backgroundColor: '#244185', border: '1px solid rgba(255,255,255,0.15)', minWidth: '300px' }}>
-                          vs {yoyLabel}
+                          {rekapFilterControl('reasonYoY','vs '+yoyLabel)}
                         </th>
                         <th className="px-3 py-0.5 text-black text-[10px] font-semibold text-center whitespace-nowrap"
-                          style={{ backgroundColor: '#FFC000', border: '1px solid #cc9a00' }}>GAP<br/>YtD</th>
+                          style={{ backgroundColor: '#FFC000', border: '1px solid #cc9a00' }}>{rekapFilterControl('gapYtD','GAP YtD')}</th>
                         <th className="px-3 py-0.5 text-black text-[10px] font-semibold text-center"
                           style={{ backgroundColor: '#FFC000', border: '1px solid #cc9a00', minWidth: '120px' }}>
-                          {hasYtdData && ytdCLabel && ytdPLabel
-                            ? `${ytdCLabel} vs ${ytdPLabel}`
-                            : (rekapSheetData.ytdLabel || 'YtD %')}
+                          {rekapFilterControl('pctYtD',hasYtdData && ytdCLabel && ytdPLabel ? `${ytdCLabel} vs ${ytdPLabel}` : (rekapSheetData.ytdLabel || 'YtD %'))}
                         </th>
                         <th className="px-3 py-0.5 text-white text-[10px] font-semibold text-center"
                           style={{ backgroundColor: '#244185', border: '1px solid rgba(255,255,255,0.15)', minWidth: '300px' }}>
-                          vs {ytdPLabel || ytdCLabel || 'YtD'}
+                          {rekapFilterControl('reasonYtD','vs '+(ytdPLabel || ytdCLabel || 'YtD'))}
                         </th>
                       </tr>
                     </thead>
                     <tbody ref={rekapBodyRef as React.Ref<HTMLTableSectionElement>}>
                       {rekapPageRows.length > 0 ? (
-                        rekapPageRows.map((row, ri) => {
-                        const globalRi  = rekapPage * REKAP_PAGE_SIZE + ri;
+                        rekapPageRows.map(({row,index:globalRi}, ri) => {
                         const s         = rekapRowStyle(row.type, globalRi);
                         const acctVal    = String(row.values[accountColIdx] ?? '');
                         const descVal    = descColIdx >= 0 ? String(row.values[descColIdx] ?? '') : '';
@@ -5089,7 +5121,7 @@ export default function FluktuasiOIPage() {
                         };
                         const rowHasData = hasData(row);
                         return (
-                          <tr key={ri} className="js-rekap-row">
+                          <tr key={globalRi} className="js-rekap-row">
                             {/* Account */}
                             <td className="px-3 py-1.5 whitespace-nowrap font-mono text-[10px]"
                               style={{ backgroundColor: s.bg, color: s.text, fontWeight: s.weight, border: `1px solid ${s.border}`, minWidth: '80px', position: 'sticky', left: 0, zIndex: 3 }}>
