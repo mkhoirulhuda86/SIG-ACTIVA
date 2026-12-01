@@ -5252,12 +5252,13 @@ export default function MonitoringAccrualPage() {
                 <h3 className="text-sm font-semibold text-gray-700 mb-3">Instruksi Import</h3>
                 <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 text-sm text-gray-700">
                   <ul className="list-disc list-inside space-y-2">
-                    <li>File Excel harus memiliki format yang sesuai</li>
-                    <li><strong>Kolom C (index 2):</strong> Nomor PO/PR</li>
-                    <li><strong>Kolom J (index 9):</strong> Amount Realisasi</li>
-                    <li>Sistem akan mencocokkan data berdasarkan <strong>Nomor PO</strong></li>
-                    <li>Realisasi akan ditambahkan ke periode yang aktif atau periode dengan saldo tersisa</li>
-                    <li>Baris dengan PO yang tidak ditemukan akan dilewati dan dilaporkan</li>
+                    <li>Gunakan layout export SAP dengan 22 kolom (A–V), tanpa menggeser kolom.</li>
+                    <li><strong>Kolom D:</strong> Purchasing Document (Nomor PO)</li>
+                    <li><strong>Kolom O:</strong> Partner order no. (Assignment/Order jika PO kosong)</li>
+                    <li><strong>Kolom J:</strong> Value in Obj. Crcy (Amount Realisasi)</li>
+                    <li><strong>Kolom P:</strong> Posting Date (bulan dan tahun realisasi)</li>
+                    <li>Nomor PO diprioritaskan. Jika kosong, sistem mencocokkan Assignment/Order berdasarkan company code (jika tersedia) dan periode Posting Date.</li>
+                    <li>Order tidak ditemukan atau ambigu dilaporkan; baris total/subtotal SAP tanpa identitas transaksi diabaikan.</li>
                   </ul>
                 </div>
               </div>
