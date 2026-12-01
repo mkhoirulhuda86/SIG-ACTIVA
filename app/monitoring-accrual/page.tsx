@@ -2612,7 +2612,7 @@ export default function MonitoringAccrualPage() {
 
       // Tampilkan hasil langsung tanpa menunggu refresh
       const isXml = file.name.toLowerCase().endsWith('.xml');
-      let message = `Import ${isXml ? 'XML' : 'Excel'} selesai!\nBerhasil: ${result.successCount} data\nGagal: ${result.errorCount} data`;
+      let message = `Import ${isXml ? 'XML' : 'Excel'} selesai!\nBerhasil: ${result.successCount} data\nGagal: ${result.errorCount} data\nDiabaikan (total/kosong): ${result.skippedCount ?? 0} baris`;
       if (result.errors && result.errors.length > 0) {
         message += '\n\nDetail Error:\n' + result.errors.slice(0, 10).join('\n');
         if (result.errors.length > 10) {
@@ -3157,7 +3157,7 @@ export default function MonitoringAccrualPage() {
       }
 
       // Tampilkan hasil langsung, lalu refresh di background
-      let message = `Import selesai!\nBerhasil: ${result.successCount} data\nGagal: ${result.errorCount} data`;
+      let message = `Import selesai!\nBerhasil: ${result.successCount} data\nGagal: ${result.errorCount} data\nDiabaikan (total/kosong): ${result.skippedCount ?? 0} baris`;
       if (result.errors && result.errors.length > 0) {
         message += '\n\nDetail Error:\n' + result.errors.slice(0, 10).join('\n');
         if (result.errors.length > 10) {
@@ -4371,7 +4371,7 @@ export default function MonitoringAccrualPage() {
                   </label>
                 </div>
                 <p className="text-xs text-gray-500 mt-2">
-                  * Support: Excel (.xlsx, .xls) dan XML SAP report
+                  * Excel (.xlsx, .xls) dan XML SAP: header Value in Obj. Crcy serta Posting Date wajib; urutan kolom bebas.
                 </p>
               </div>
               )}
@@ -5252,12 +5252,11 @@ export default function MonitoringAccrualPage() {
                 <h3 className="text-sm font-semibold text-gray-700 mb-3">Instruksi Import</h3>
                 <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 text-sm text-gray-700">
                   <ul className="list-disc list-inside space-y-2">
-                    <li>Gunakan layout export SAP dengan 22 kolom (A–V), tanpa menggeser kolom.</li>
-                    <li><strong>Kolom D:</strong> Purchasing Document (Nomor PO)</li>
-                    <li><strong>Kolom O:</strong> Partner order no. (Assignment/Order jika PO kosong)</li>
-                    <li><strong>Kolom J:</strong> Value in Obj. Crcy (Amount Realisasi)</li>
-                    <li><strong>Kolom P:</strong> Posting Date (bulan dan tahun realisasi)</li>
-                    <li>Nomor PO diprioritaskan. Jika kosong, sistem mencocokkan Assignment/Order berdasarkan company code (jika tersedia) dan periode Posting Date.</li>
+                    <li>Header SAP dibaca berdasarkan nama pada baris pertama; urutan dan jumlah kolom bebas.</li>
+                    <li><strong>Header wajib:</strong> Value in Obj. Crcy dan Posting Date.</li>
+                    <li><strong>Referensi:</strong> Purchasing Document (Nomor PO) atau Partner order no. (Assignment/Order). Minimal salah satu header harus tersedia.</li>
+                    <li>Nomor PO diprioritaskan. Jika kosong atau header PO tidak tersedia, sistem mencocokkan Assignment/Order berdasarkan company code (jika tersedia) dan periode Posting Date.</li>
+                    <li>Header wajib yang hilang atau header relevan yang duplikat akan ditolak. Kolom tambahan diabaikan.</li>
                     <li>Order tidak ditemukan atau ambigu dilaporkan; baris total/subtotal SAP tanpa identitas transaksi diabaikan.</li>
                   </ul>
                 </div>
