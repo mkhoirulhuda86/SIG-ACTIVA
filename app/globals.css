@@ -443,3 +443,13 @@ input[type="password"] {
   overflow-wrap: normal;
   word-break: normal;
 }
+
+/* Global display-table filter, only mounted on tables without native filters. */
+tr[data-sig-filter-hidden="true"] { display: none !important; }
+.sig-global-filter-host { display: inline-block; margin-inline-start: 4px; vertical-align: middle; }
+.sig-global-filter-host .sig-column-filter-trigger { min-height: 18px; min-width: 18px; justify-content: center; }
+.sig-global-filter-host .sig-column-filter-input { min-width: 80px; }
+.sig-global-filter-host .sig-column-filter-clear { min-width: 18px; min-height: 18px; }
+.sig-global-filter-status { position: sticky; left: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 10px; font-size: 11px; color: #475569; background: #fff7ed; border-bottom: 1px solid #fed7aa; }
+.sig-global-filter-status[hidden] { display: none; }
+.sig-global-filter-reset { color: #991b1b; font-weight: 600; text-decoration: underline; }
