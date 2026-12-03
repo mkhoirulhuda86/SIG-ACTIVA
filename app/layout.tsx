@@ -39,3 +39,6 @@ export default function RootLayout({
     </html>
   );
 }
+
+// The isolated HPP pilot must not connect to any database at build time.
+export const dynamic = 'force-dynamic';
