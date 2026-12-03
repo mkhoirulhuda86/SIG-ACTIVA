@@ -24,8 +24,25 @@ const poolMax = process.env.NODE_ENV === 'production'
 const poolIdleTimeout = toPositiveInt(process.env.DB_POOL_IDLE_TIMEOUT_MS, 30_000);
 const poolConnectionTimeout = toPositiveInt(process.env.DB_POOL_CONNECTION_TIMEOUT_MS, 5_000);
 
+const pilotCA = process.env.HPP_STAGING_DB_CA;
+if (!pilotCA) throw new Error('HPP pilot CA is required.');
+const stageSsl = pilotCA ? { ca: pilotCA, rejectUnauthorized: true } : undefined;
+let poolUrl = process.env.DATABASE_URL;
+if (stageSsl) {
+  const url = new URL(poolUrl);
+  if (process.env.VERCEL_ENV !== 'preview' ||
+      !/^aws-[0-9]+-ap-southeast-1\.pooler\.supabase\.com$/.test(url.hostname) ||
+      url.username !== 'sig_hpp_preview_runtime.hrphqahroytajufkfkxg' ||
+      process.env.HPP_AGENT_SAP_PUBLISH_ENABLED !== 'false') {
+    throw new Error('Refusing to start: HPP pilot must use its isolated staging database and keep publishing disabled.');
+  }
+  url.searchParams.delete('sslmode');
+  poolUrl = url.toString();
+}
+
 const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
+  connectionString: poolUrl,
+  ...(stageSsl ? { ssl: stageSsl } : {}),
   max: poolMax,
   idleTimeoutMillis: poolIdleTimeout,
   connectionTimeoutMillis: poolConnectionTimeout,

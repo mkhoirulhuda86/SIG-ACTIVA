@@ -2,6 +2,9 @@ import MonthlyPeriodExplorer from '@/components/cost-structure/monthly/monthly-p
 import type { MonthlyPeriod } from '@/components/cost-structure/monthly/types';
 import { prisma } from '@/lib/prisma';
 
+// The HPP-only staging database does not contain Cost Structure tables.
+export const dynamic = 'force-dynamic';
+
 export default async function MonthlyCostStructurePage() {
   const periods = await prisma.costPeriod.findMany({
     include: {
