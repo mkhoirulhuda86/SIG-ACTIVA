@@ -1,0 +1,7 @@
+{
+  "connection": "Nama koneksi yang disetujui",
+  "system": "TST",
+  "client": "100",
+  "sapUser": "USER_READ_ONLY",
+  "openOnDemand": false
+}

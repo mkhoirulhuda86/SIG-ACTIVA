@@ -1486,6 +1486,7 @@ model DesktopAgentDevice {
   createdById Int
   createdAt   DateTime @default(now())
   lastSeenAt  DateTime?
+  runtimeState String? @db.VarChar(24)
   revokedAt   DateTime?
   jobs HppSyncJob[]
 

@@ -3,6 +3,7 @@ param(
  [Parameter(Mandatory=$true)][string]$BaseUrl,
  [Parameter(Mandatory=$true)][string]$CatalogPath,
  [string]$TokenFile,
+ [string]$SapProfilePath,
  [string]$PreviewBypassFile,
  [switch]$SaveToken,
  [switch]$Once
@@ -38,7 +39,7 @@ if($PreviewBypassFile){
 function Send-Request($payload){
  $payload.protocol=1
  $json=ConvertTo-Json -InputObject $payload -Depth 15 -Compress
- Invoke-RestMethod -Method Post -Uri $endpoint -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 45 -MaximumRedirection 0
+ Invoke-RestMethod -Method Post -Uri $endpoint -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 15 -MaximumRedirection 0
 }
 function Send-Result($payload){
  for($i=0;$i -lt 3;$i++){
@@ -46,58 +47,147 @@ function Send-Result($payload){
   catch{if($i -eq 2){throw};Start-Sleep -Seconds (2+3*$i)}
  }
 }
+
 $workRoot=Join-Path $env:LOCALAPPDATA 'SIGActiva\DesktopAgent'
-New-Item -Path $workRoot -ItemType Directory -Force | Out-Null
-Write-Host "SIG Activa Desktop Agent. Local allowlist only. Press Ctrl+C to stop."
-do{
- $job=$null
+$null=New-Item -Path $workRoot -ItemType Directory -Force
+$statusPath=Join-Path $workRoot 'status.json'
+$mutex=[Threading.Mutex]::new($false,'Local\SIGActiva-DesktopAgent-Worker')
+$owns=$false
+$lastContact=$null
+$profile=$null
+$hpp=$catalog.handlers.PSObject.Properties['HPP_EXTRACT']
+$requiresSap=$null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter'
+if($requiresSap){
+ if(-not $SapProfilePath){throw 'Provide -SapProfilePath for SAP extraction.'}
+ $profile=Get-Content -LiteralPath $SapProfilePath -Raw | ConvertFrom-Json
+ foreach($key in @('connection','system','client','sapUser','openOnDemand')){
+  if($null -eq $profile.PSObject.Properties[$key]){throw 'Incomplete local SAP profile.'}
+ }
+ if($profile.openOnDemand -isnot [bool]){throw 'Invalid local SAP profile.'}
+}
+function Write-Status([string]$state){
+ $status=@{state=$state;updatedUtc=[DateTime]::UtcNow.ToString('o');lastContactUtc=$script:lastContact}
+ $swap=$statusPath+'.tmp'
+ [IO.File]::WriteAllText($swap,(ConvertTo-Json $status -Compress))
+ for($try=0;$try -lt 4;$try++){
+  try{
+   if([IO.File]::Exists($statusPath)){[IO.File]::Replace($swap,$statusPath,$statusPath+'.bak');[IO.File]::Delete($statusPath+'.bak')}else{[IO.File]::Move($swap,$statusPath)}
+   return
+  }catch [IO.IOException]{Start-Sleep -Milliseconds 30}
+ }
+}
+function Heartbeat([string]$state){
+ $reply=Send-Request @{action='heartbeat';state=$state}
+ if($reply.ok -ne $true){throw 'HEARTBEAT_REJECTED'}
+ $script:lastContact=[DateTime]::UtcNow.ToString('o')
+ Write-Status $state
+ return $reply
+}
+function Get-SapReadiness([switch]$Open){
+ if(-not $requiresSap){return 'READY'}
  try{
-  $poll=Send-Request @{action='poll'}
-  $job=$poll.job
-  if($null -ne $job){
-   if([string]$job.id -notmatch '^[a-f0-9-]{36}$'){throw 'Invalid job ID'}
-   $jobDir=Join-Path $workRoot ([string]$job.id)
-   New-Item -Path $jobDir -ItemType Directory -Force | Out-Null
-   $requestPath=Join-Path $jobDir 'request.json'
-   $resultPath=Join-Path $jobDir 'result.json'
-   try{
-    # The server supplies a registered job type and data, never executable commands.
-    $entry=$catalog.handlers.PSObject.Properties[[string]$job.kind]
-    if($null -eq $entry){throw 'INVALID_OUTPUT'}
-    $handler=$entry.Value
-    $params=$job.parameters
-    if($job.kind -eq 'HPP_EXTRACT' -and ([int]$params.year -lt 2000 -or [int]$params.year -gt 2100 -or [int]$params.period -lt 1 -or [int]$params.period -gt 12)){throw 'INVALID_OUTPUT'}
-    if($handler.mode -eq 'Synthetic' -and $job.kind -eq 'HPP_EXTRACT'){
-     # Deterministic mock values; server permanently blocks synthetic publishing.
-     $rows=@($params.scope | ForEach-Object {@{code=[string]$_.code;name=[string]$_.name;plant=[string]$_.plant;cogm='1000.125';deliveryQty='10'}})
-     $result=@{year=[int]$params.year;period=[int]$params.period;mode='SYNTHETIC';rows=$rows}
-    }elseif($handler.mode -eq 'LocalAdapter'){
-     # Local wrapper launches the existing extraction engine; no remote commands.
-     $AdapterPath=(Resolve-Path -LiteralPath ([string]$handler.adapterPath)).Path
-     if([IO.Path]::GetExtension($AdapterPath) -ne '.ps1'){throw 'INVALID_OUTPUT'}
-     $params | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $requestPath -Encoding UTF8
-     if(Test-Path -LiteralPath $resultPath){Remove-Item -LiteralPath $resultPath -Force}
-     $argsList=@('-NoProfile','-NonInteractive','-File',('"'+$AdapterPath+'"'),'-RequestPath',('"'+$requestPath+'"'),'-ResultPath',('"'+$resultPath+'"'))
-     $p=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $argsList -PassThru -WindowStyle Hidden
-     if(-not $p.WaitForExit(25*60*1000)){try{$p.Kill()}catch{};throw 'SCRIPT_TIMEOUT'}
-     if($p.ExitCode -ne 0){throw 'SCRIPT_FAILED'}
-     if(-not (Test-Path -LiteralPath $resultPath) -or (Get-Item -LiteralPath $resultPath).Length -gt 3MB){throw 'INVALID_OUTPUT'}
-     $result=Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
-     if($job.kind -eq 'HPP_EXTRACT' -and ($result.mode -ne 'SAP_SCRIPT' -or $result.year -ne $params.year -or $result.period -ne $params.period)){throw 'INVALID_OUTPUT'}
-    }else{throw 'INVALID_OUTPUT'}
-   }catch{
-    $code='LOCAL_ERROR'
-    if($_.Exception.Message -in @('SCRIPT_TIMEOUT','SCRIPT_FAILED','INVALID_OUTPUT')){$code=$_.Exception.Message}
-    try{Send-Request @{action='fail';kind=$job.kind;jobId=$job.id;lease=$job.lease;code=$code}|Out-Null}catch{Write-Warning 'Failure status not delivered; lease will expire.'}
-    Write-Warning "Extraction failed: $code"
+  $status=& (Join-Path $PSScriptRoot 'Ensure-SapSession.ps1') -Connection $profile.connection -System $profile.system -Client $profile.client -SapUser $profile.sapUser -Open:$Open -TimeoutSeconds 8
+  if($status -eq 'SAP_READY'){return 'READY'}
+ }catch{
+  if($_.Exception.Message -in @('SAP_NO_SESSION','SAP_LOGIN_REQUIRED','SAP_LOGON_UNAVAILABLE')){return 'WAITING_LOGIN'}
+ }
+ return 'SAP_BLOCKED'
+}
+try{
+ try{$owns=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$owns=$true}
+ if(-not $owns){throw 'SIG Activa Desktop Agent is already running in this Windows session.'}
+ Write-Status 'STARTING'
+ $opened=$false
+ Write-Host 'SIG Activa Desktop Agent. Press Ctrl+C to stop.'
+ do{
+  $job=$null
+  try{
+   $state=Get-SapReadiness
+   $ping=Heartbeat $state
+   if($state -eq 'READY'){
+    $opened=$false
+    $poll=Send-Request @{action='poll'}
+    $job=$poll.job
+   }elseif($state -eq 'WAITING_LOGIN' -and $ping.hasQueued -eq $true -and $requiresSap -and $profile.openOnDemand -and -not $opened){
+    $opened=$true
+    $state=Get-SapReadiness -Open
+    $null=Heartbeat $state
+   }
+   if($null -ne $job){
+    if([string]$job.id -notmatch '^[a-f0-9-]{36}$'){throw 'Invalid job ID'}
+    $jobDir=Join-Path $workRoot ([string]$job.id)
+    $null=New-Item -Path $jobDir -ItemType Directory -Force
+    $requestPath=Join-Path $jobDir 'request.json'
+    $resultPath=Join-Path $jobDir 'result.json'
     $result=$null
+    $null=Heartbeat 'RUNNING'
+    try{
+     $entry=$catalog.handlers.PSObject.Properties[[string]$job.kind]
+     if($null -eq $entry -or $job.kind -ne 'HPP_EXTRACT'){throw 'INVALID_OUTPUT'}
+     $handler=$entry.Value
+     $params=$job.parameters
+     if([int]$params.year -lt 2000 -or [int]$params.year -gt 2100 -or [int]$params.period -lt 1 -or [int]$params.period -gt 12){throw 'INVALID_OUTPUT'}
+     if($handler.mode -eq 'Synthetic'){
+      $rows=@($params.scope | ForEach-Object {@{code=[string]$_.code;name=[string]$_.name;plant=[string]$_.plant;cogm='1000.125';deliveryQty='10'}})
+      $result=@{year=[int]$params.year;period=[int]$params.period;mode='SYNTHETIC';rows=$rows}
+     }elseif($handler.mode -eq 'LocalAdapter'){
+      $state=Get-SapReadiness
+      if($state -ne 'READY'){throw 'SAP_DEFER'}
+      $AdapterPath=(Resolve-Path -LiteralPath ([string]$handler.adapterPath)).Path
+      if([IO.Path]::GetExtension($AdapterPath) -ne '.ps1'){throw 'INVALID_OUTPUT'}
+      $params | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $requestPath -Encoding UTF8
+      if(Test-Path -LiteralPath $resultPath){Remove-Item -LiteralPath $resultPath -Force}
+      $argList=@('-NoProfile','-NonInteractive','-File',('"'+$AdapterPath+'"'),'-RequestPath',('"'+$requestPath+'"'),'-ResultPath',('"'+$resultPath+'"'))
+      $exe=if($PSVersionTable.PSEdition -eq 'Core'){'pwsh.exe'}else{'powershell.exe'}
+      $priorProfile=$env:SIG_ACTIVA_HPP_SAP_PROFILE
+      try{
+       $env:SIG_ACTIVA_HPP_SAP_PROFILE=(Resolve-Path -LiteralPath $SapProfilePath).Path
+       $p=Start-Process -FilePath (Join-Path $PSHOME $exe) -ArgumentList $argList -PassThru -WindowStyle Hidden
+      }finally{$env:SIG_ACTIVA_HPP_SAP_PROFILE=$priorProfile}
+      if($null -eq $p){throw 'SCRIPT_FAILED'}
+      $deadline=[Diagnostics.Stopwatch]::StartNew()
+      try{
+       while(-not $p.WaitForExit(12000)){
+        if($deadline.Elapsed.TotalMinutes -ge 25){throw 'SCRIPT_TIMEOUT'}
+        try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}
+       }
+       if($p.ExitCode -ne 0){
+        $state=Get-SapReadiness
+        if($state -eq 'WAITING_LOGIN'){throw 'SAP_DEFER'}
+        throw 'SCRIPT_FAILED'
+       }
+      }finally{
+       if(-not $p.HasExited){try{$p.Kill()}catch{}}
+       $p.Dispose()
+      }
+      if(-not (Test-Path -LiteralPath $resultPath) -or (Get-Item -LiteralPath $resultPath).Length -gt 3MB){throw 'INVALID_OUTPUT'}
+      $result=Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
+      if($result.mode -ne 'SAP_SCRIPT' -or $result.year -ne $params.year -or $result.period -ne $params.period){throw 'INVALID_OUTPUT'}
+     }else{throw 'INVALID_OUTPUT'}
+    }catch{
+     $result=$null
+     if($_.Exception.Message -eq 'SAP_DEFER'){
+      $null=Send-Request @{action='defer';kind=$job.kind;jobId=$job.id;lease=$job.lease;state=$state}
+      $null=Heartbeat $state
+     }else{
+      $code='LOCAL_ERROR'
+      if($_.Exception.Message -in @('SCRIPT_TIMEOUT','SCRIPT_FAILED','INVALID_OUTPUT')){$code=$_.Exception.Message}
+      $null=Send-Request @{action='fail';kind=$job.kind;jobId=$job.id;lease=$job.lease;code=$code}
+      Write-Warning "Extraction failed: $code"
+     }
+    }
+    if($null -ne $result){
+     $ack=Send-Result @{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;result=$result}
+     Write-Host "Job $($job.id): $($ack.status)"
+     $null=Heartbeat (Get-SapReadiness)
+    }
    }
-   if($null -ne $result){
-    # Do not turn a network ambiguity into a failed job; retry exact result.
-    try{$ack=Send-Result @{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;result=$result};Write-Host "Job $($job.id): $($ack.status)"}
-    catch{Write-Warning 'Result delivery not confirmed; review server status or wait for lease expiry.'}
-   }
+  }catch{
+   Write-Status 'DISCONNECTED'
+   Write-Warning 'Request not confirmed. Check SIG Activa connection, token and deployment protection.'
   }
- }catch{Write-Warning 'Polling or job setup failed. Check connection, token and deployment protection.'}
- if(-not $Once){Start-Sleep -Seconds 15}
-}while(-not $Once)
+  if(-not $Once){Start-Sleep -Seconds 15}
+ }while(-not $Once)
+}finally{
+ try{if($owns){Write-Status 'STOPPED'}}finally{if($owns){$mutex.ReleaseMutex()};$mutex.Dispose()}
+}

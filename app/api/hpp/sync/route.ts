@@ -7,7 +7,7 @@ import { decimal, planPeriod } from '@/lib/hpp/import-model';
 import type { Prisma } from '@prisma/client';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
-const deviceSelect={id:true,name:true,createdAt:true,lastSeenAt:true,revokedAt:true} as const;
+const deviceSelect={id:true,name:true,createdAt:true,lastSeenAt:true,runtimeState:true,revokedAt:true} as const;
 const jobSelect={id:true,fiscalYear:true,fiscalPeriod:true,baselineId:true,deviceId:true,status:true,sourceMode:true,createdAt:true,startedAt:true,completedAt:true,reviewedAt:true,reviewedById:true,publishedId:true,errorCode:true,leaseUntil:true,requestedById:true} as const;
 async function review(tx:Prisma.TransactionClient,id:string){
  const j=await tx.hppSyncJob.findUnique({where:{id}});
