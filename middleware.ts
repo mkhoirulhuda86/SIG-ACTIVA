@@ -109,7 +109,7 @@ export async function middleware(request: NextRequest) {
   }
 
   // This exact machine endpoint performs its own bearer authentication; all other APIs retain session checks.
-  if (pathname === '/api/desktop-agent' && method === 'POST') {
+  if ((pathname === '/api/desktop-agent' || (pathname === '/api/desktop-agent/oi-exp' && process.env.VERCEL_ENV === 'preview' && process.env.OI_EXP_AGENT_STAGING === 'true')) && method === 'POST') {
     return applySecurityHeaders(NextResponse.next());
   }
 

@@ -1,0 +1,68 @@
+{
+  "transaction": "FAGLL03",
+  "program": "FAGL_ACCOUNT_ITEMS_GL",
+  "screen": "1000",
+  "evidence": "Observed selection screen. Result columns and production variant not verified.",
+  "fields": {
+    "accountFrom": {
+      "type": "GuiCTextField",
+      "id": "wnd[0]/usr/ctxtSD_SAKNR-LOW"
+    },
+    "accountTo": {
+      "type": "GuiCTextField",
+      "id": "wnd[0]/usr/ctxtSD_SAKNR-HIGH"
+    },
+    "accountMultiple": {
+      "type": "GuiButton",
+      "id": "wnd[0]/usr/btn%_SD_SAKNR_%_APP_%-VALU_PUSH"
+    },
+    "companyFrom": {
+      "type": "GuiCTextField",
+      "id": "wnd[0]/usr/ctxtSD_BUKRS-LOW"
+    },
+    "companyTo": {
+      "type": "GuiCTextField",
+      "id": "wnd[0]/usr/ctxtSD_BUKRS-HIGH"
+    },
+    "companyMultiple": {
+      "type": "GuiButton",
+      "id": "wnd[0]/usr/btn%_SD_BUKRS_%_APP_%-VALU_PUSH"
+    },
+    "openItems": {
+      "type": "GuiRadioButton",
+      "id": "wnd[0]/usr/radX_OPSEL"
+    },
+    "openAt": {
+      "type": "GuiCTextField",
+      "id": "wnd[0]/usr/ctxtPA_STIDA"
+    },
+    "clearedItems": {
+      "type": "GuiRadioButton",
+      "id": "wnd[0]/usr/radX_CLSEL"
+    },
+    "clearingFrom": {
+      "type": "GuiCTextField",
+      "id": "wnd[0]/usr/ctxtSO_AUGDT-LOW"
+    },
+    "clearingTo": {
+      "type": "GuiCTextField",
+      "id": "wnd[0]/usr/ctxtSO_AUGDT-HIGH"
+    },
+    "allItems": {
+      "type": "GuiRadioButton",
+      "id": "wnd[0]/usr/radX_AISEL"
+    },
+    "postingFrom": {
+      "type": "GuiCTextField",
+      "id": "wnd[0]/usr/ctxtSO_BUDAT-LOW"
+    },
+    "postingTo": {
+      "type": "GuiCTextField",
+      "id": "wnd[0]/usr/ctxtSO_BUDAT-HIGH"
+    },
+    "postingMultiple": {
+      "type": "GuiButton",
+      "id": "wnd[0]/usr/btn%_SO_BUDAT_%_APP_%-VALU_PUSH"
+    }
+  }
+}
