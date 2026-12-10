@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import ExcelJS from 'exceljs';
-import { buildReport, readFilters, periodRange } from './report';
+import { buildReport, readFilters, periodRange, summarizeGroups } from './report';
 import { readPlantGrid, parseClosing } from './workbook';
 import { createPlantExport } from './export';
 
@@ -67,4 +67,22 @@ test('historical sheet is selected exactly, standalone report must attest period
  await assert.rejects(()=>workbookBytes(book).then(bytes=>parseClosing(bytes,'2026-11')),/belum lengkap/);
  closing.getCell('A3').value='INPUT LENGKAP';
  assert.equal((await parseClosing(await workbookBytes(book),'2026-11')).totalCents,601111111);
+});
+test('GHOPO group totals use source sections and preserve gross activity when net is zero',()=>{
+ const header=grid.slice(0,4);
+ const sample=[...header,['VAR'],['Bahan Bakar',null,0,0],
+ ['62110005','Batu bara',2,-2,0,0],['TOTAL',null,2,-2,0,0],['FIXED'],['Tenaga kerja'],
+ ['63110001','Gaji',3,0,3,3],['TOTAL',null,3,0,3,3],['62110004','Belum ada jenis',1,0,1,1]];
+ const period='2026-11';
+ const parsed=readPlantGrid(sample);
+ assert.equal(parsed.rows.find(x=>x.account==='63110001')?.costType,'FIXED');
+ const full=buildReport({periods:[],lines:parsed.rows.map(x=>({...x,period}))},readFilters(new URLSearchParams('from=2026-10&to=2026-11')));
+ const grouped=summarizeGroups(full.rows);
+ const fuel=grouped.find(x=>x.name==='Bahan Bakar')!;
+ assert.equal(fuel.total,0);
+ assert.equal(fuel.monthly['2026-10'],undefined);
+ assert.equal(fuel.accounts[0].hasActivity,true);
+ assert.equal(fuel.accounts[0].plants.length,2);
+ assert.equal(grouped.reduce((n,g)=>n+g.total,0),full.total);
+ assert(grouped.some(x=>x.name==='Belum dikelompokkan'&&x.total===100000000));
 });

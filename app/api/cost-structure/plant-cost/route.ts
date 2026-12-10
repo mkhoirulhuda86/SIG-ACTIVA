@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireCostStructureRead } from '@/lib/cost-structure/auth';
 import { readFilters } from '@/lib/cost-structure/plant-cost/report';
-import { readPlantReport } from '@/lib/cost-structure/plant-cost/storage';
+import { readPlantReport, readGhopoSnapshots } from '@/lib/cost-structure/plant-cost/storage';
 import { createPlantExport } from '@/lib/cost-structure/plant-cost/export';
-import { demoPeriods, plantDemoReport, isPlantDemo } from '@/lib/cost-structure/plant-cost/demo';
+import { ghopoWorkbook } from '@/lib/cost-structure/plant-cost/snapshot';
+import { demoPeriods, demoSnapshots, plantDemoReport, isPlantDemo } from '@/lib/cost-structure/plant-cost/demo';
 import { prisma } from '@/lib/prisma';
 
 export const runtime = 'nodejs';
@@ -23,6 +24,19 @@ export async function GET(request: NextRequest) {
     let filters;
     try { filters = readFilters(params); }
     catch (e) { return NextResponse.json({error:(e as Error).message}, {status:400,headers}); }
+    if (params.get('format') === 'ghopo') {
+      const sources = isPlantDemo() ? demoSnapshots(filters.from,filters.to) : await readGhopoSnapshots(filters);
+      const available = sources.flatMap(({period,snapshot})=>snapshot ? [{period,snapshot}] : []);
+      if (!available.length || available.length !== sources.length) return NextResponse.json(
+        {error:'Sheet GHOPO asli belum tersedia untuk seluruh closing dalam rentang ini.'},{status:404,headers});
+      const bytes = await ghopoWorkbook(available);
+      if (bytes.byteLength > 4_000_000) return NextResponse.json({error:'File GHOPO terlalu besar. Pilih rentang bulan yang lebih pendek.'},{status:413,headers});
+      return new NextResponse(new Uint8Array(bytes), {headers:{
+        ...headers,
+        'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'content-disposition':'attachment; filename="GHOPO_'+filters.from+'_'+filters.to+'.xlsx"',
+      }});
+    }
     const report = isPlantDemo() ? plantDemoReport(filters) : await readPlantReport(filters);
     if (params.get('format') !== 'xlsx') return NextResponse.json(report, {headers});
     const bytes = await createPlantExport(report, filters);

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireCostStructureReview } from '@/lib/cost-structure/auth';
 import { periodValid } from '@/lib/cost-structure/plant-cost/report';
+import { packSnapshot } from '@/lib/cost-structure/plant-cost/snapshot';
 import { parseClosing } from '@/lib/cost-structure/plant-cost/workbook';
 import { isPlantDemo } from '@/lib/cost-structure/plant-cost/demo';
 import { prisma } from '@/lib/prisma';
@@ -38,8 +39,8 @@ export async function POST(request: NextRequest) {
     if (hash == null) return json({status:'preview',hash:digest,period,source,sheet:result.sheet,
       totalCents:result.totalCents, plantCount:result.plantCount, accountCount:result.accountCount, blankCells:result.blankCells});
     if (hash !== digest || form.get('final') !== 'yes') return json({error:'File berubah atau closing belum dikonfirmasi.'},409);
-    await prisma.costPlantClosing.create({data:{period,source,sheet:result.sheet,sha256:digest,publishedBy:auth.user.uid,
-      lines:{createMany:{data:result.rows.map(({cents,...row}) => ({...row,amountIdr:(cents / 100).toFixed(2)}))}},
+    await prisma.costPlantClosing.create({data:{period,source,sheet:result.sheet,sha256:digest,publishedBy:auth.user.uid,ghopoSheet:packSnapshot(result.snapshot),
+      lines:{createMany:{data:result.rows.map(({cents,costType,group,...row}) => ({...row,costType,costGroup:group,amountIdr:(cents / 100).toFixed(2)}))}},
     }});
     return json({status:'published',period},201);
   } catch (e) {

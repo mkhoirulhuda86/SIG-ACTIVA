@@ -1709,6 +1709,7 @@ model CostPlantClosing {
   sha256      String                 @db.VarChar(64)
   publishedBy Int                    @map("published_by")
   publishedAt DateTime               @default(now()) @map("published_at")
+  ghopoSheet  Bytes?                 @map("ghopo_sheet")
   lines       CostPlantClosingLine[]
   @@map("cost_plant_closings")
 }
@@ -1719,6 +1720,8 @@ model CostPlantClosingLine {
   plantName   String           @map("plant_name") @db.VarChar(120)
   account     String           @db.VarChar(8)
   accountName String           @map("account_name") @db.VarChar(180)
+  costType    String?          @map("cost_type") @db.VarChar(8)
+  costGroup   String?          @map("cost_group") @db.VarChar(100)
   amountIdr   Decimal          @map("amount_idr") @db.Decimal(20, 2)
   @@id([closingId, plant, account])
   @@map("cost_plant_closing_lines")

@@ -1,6 +1,9 @@
 import * as XLSX from 'xlsx';
 import { periodValid, type CostLine } from './report';
 
+import { heading, unclassified } from './groups';
+import type { Snapshot } from './snapshot';
+
 type Grid = unknown[][];
 const label = (x: unknown) => typeof x === 'string' ? x.trim().replace(/\s+/g, ' ') : '';
 const norm = (x: unknown) => label(x).toUpperCase();
@@ -24,9 +27,19 @@ export function readPlantGrid(grid: Grid) {
   if (plants.length < 2 || new Set(plants.map(x => x.code)).size !== plants.length) throw new Error('Header plant tidak lengkap atau duplikat.');
   const rows: CostLine[] = [], accounts = new Set<string>();
   let totalCents = 0, blankCells = 0;
+  let group = unclassified, costType = '';
   for (let i = h + 2; i < grid.length; i++) {
     const gl = code(grid[i][glCol]);
-    if (!/^\d{8}$/.test(gl)) continue;
+    if (!/^\d{8}$/.test(gl)) {
+      if (/^(VAR|FIXED)$/i.test(gl)) { group=unclassified; costType=''; }
+      else if (/^TOTAL$/i.test(gl)) { group=unclassified; costType=''; }
+      else {
+        const section = heading(label(grid[i][glCol]) || label(grid[i][nameCol]));
+        if (section) { group=section.name; costType=section.type; }
+        else if (label(grid[i][glCol]) || label(grid[i][nameCol])) { group=unclassified; costType=''; }
+      }
+      continue;
+    }
     const name = label(grid[i][nameCol]);
     if (!name || accounts.has(gl)) throw new Error(`Nama akun kosong atau G/L duplikat pada baris ${i + 1}.`);
     accounts.add(gl);
@@ -38,7 +51,7 @@ export function readPlantGrid(grid: Grid) {
         throw new Error(`Nilai tidak valid atau rumus belum dihitung: akun ${gl}, plant ${plant.code}.`);
       }
       const cents = toCents(raw);
-      rows.push({ account: gl, accountName: name, plant: plant.code, plantName: plant.name, cents });
+      rows.push({ account: gl, accountName: name, plant: plant.code, plantName: plant.name, cents, group, costType });
       sourceSum += raw; totalCents += cents;
     }
     const total = grid[i][totals[0]];
@@ -48,7 +61,7 @@ export function readPlantGrid(grid: Grid) {
     }
   }
   if (!rows.length || rows.length > 10000 || !Number.isSafeInteger(totalCents) || !rows.some(x => x.cents !== 0)) throw new Error('Rincian GHOPO kosong, tidak wajar, atau belum dihitung.');
-  return { rows, totalCents, blankCells, plantCount: plants.length, accountCount: accounts.size };
+  return { rows, totalCents, blankCells, plantCount: plants.length, accountCount: accounts.size, header:h, glColumn:glCol, nameColumn:nameCol };
 }
 
 function boundZip(bytes: ArrayBuffer) {
@@ -102,5 +115,12 @@ export async function parseClosing(bytes: ArrayBuffer, period: string) {
     if (match?.[0] !== period) throw new Error('Periode dalam judul GHOPO berbeda dengan periode pilihan.');
     if (closing && norm(read(selected.Sheets[closing]?.A3)) !== 'INPUT LENGKAP') throw new Error('INPUT_CLOSING belum lengkap. Hitung ulang dan simpan Excel sebelum unggah.');
   }
-  return { ...readPlantGrid(grid), sheet };
+  const parsed = readPlantGrid(grid);
+  const snapshot: Snapshot = {
+    grid:grid.map(row=>row.map(value=>typeof value==='string'||typeof value==='number'||typeof value==='boolean' ? value : null)),
+    merges:(current['!merges']??[]).filter(({s,e})=>s.r>=0&&s.c>=0&&e.r<=limits.e.r&&e.c<=limits.e.c)
+      .map(({s,e})=>[s.r+1,s.c+1,e.r+1,e.c+1]),
+    header:parsed.header, glColumn:parsed.glColumn, nameColumn:parsed.nameColumn,
+  };
+  return { ...parsed, sheet, snapshot };
 }

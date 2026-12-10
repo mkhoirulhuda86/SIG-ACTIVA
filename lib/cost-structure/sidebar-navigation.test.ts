@@ -12,6 +12,7 @@ import {
 const expectedRoutes = [
   '/cost-structure',
   '/cost-structure/upload',
+  '/cost-structure/plant-cost',
   '/cost-structure/monthly',
   '/cost-structure/raw-v2',
   '/cost-structure/raw-v2/upload',
