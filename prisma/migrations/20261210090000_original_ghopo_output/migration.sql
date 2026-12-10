@@ -1,0 +1,2 @@
+-- Preserve the approved automation workbook byte-for-byte. Existing RLS and grants remain unchanged.
+ALTER TABLE "cost_plant_closings" ADD COLUMN "original_workbook" BYTEA CHECK (octet_length("original_workbook") BETWEEN 4 AND 3500000);

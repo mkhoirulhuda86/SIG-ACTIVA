@@ -37,7 +37,7 @@ export function CostBreakdown({report}: {report:PlantReport}) {
           <h3 className="font-bold">{sectionName(type)}</h3>
           <span className="whitespace-nowrap text-sm font-semibold tabular-nums">{totalLabel(subset.reduce((n,g)=>n+g.total,0))}</span>
         </div>
-        <div className="hidden grid-cols-[minmax(15rem,1fr)_8rem_9rem_8rem] gap-3 bg-primary px-3 py-2 text-right text-xs font-bold text-primary-foreground sm:grid sm:rounded-t-lg">
+        <div className="hidden grid-cols-[minmax(0,1fr)_6rem_8rem_7rem] gap-3 bg-primary px-3 py-2 text-right text-xs font-bold text-primary-foreground sm:grid sm:rounded-t-lg">
           <span className="text-left">Jenis biaya</span><span>{latest?label(latest):'Bulan terakhir'}</span><span>Perubahan bulanan</span><span>Total periode</span>
         </div>
         {subset.map(group=>{
@@ -46,7 +46,7 @@ export function CostBreakdown({report}: {report:PlantReport}) {
           const diff=last!==undefined&&prior!==undefined ? last-prior : undefined;
           const visible=group.accounts.filter(a=>showZero||a.hasActivity);
           return <div key={group.key} className="border-b border-border">
-            <button type="button" aria-expanded={expanded} onClick={()=>{setOpen(expanded?'':group.key);setAccount('');setShowZero(false);}} className={'grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-md px-3 py-3 text-left hover:bg-muted sm:grid-cols-[minmax(15rem,1fr)_8rem_9rem_8rem] sm:gap-3 '+(expanded?'bg-sky-50 dark:bg-sky-950/40':'')}>
+            <button type="button" aria-expanded={expanded} onClick={()=>{setOpen(expanded?'':group.key);setAccount('');setShowZero(false);}} className={'grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-md px-3 py-3 text-left hover:bg-muted sm:grid-cols-[minmax(0,1fr)_6rem_8rem_7rem] sm:gap-3 '+(expanded?'bg-sky-50 dark:bg-sky-950/40':'')}>
               <span className="flex min-w-0 items-start gap-2">{expanded?<ChevronDown size={16} className="mt-0.5 shrink-0"/>:<ChevronRight size={16} className="mt-0.5 shrink-0"/>}<span className="min-w-0 flex-1">
                 <span className="block text-sm font-semibold">{group.name}</span>
                 <span className="mt-1 block h-1 max-w-40 rounded-full bg-muted"><span className={'block h-full rounded-full '+(group.total<0?'bg-amber-500':'bg-sky-600')} style={{width:Math.abs(group.total)/peak*100+'%'}} /></span>

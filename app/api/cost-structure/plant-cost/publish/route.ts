@@ -1,14 +1,13 @@
-import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireCostStructureReview } from '@/lib/cost-structure/auth';
 import { periodValid } from '@/lib/cost-structure/plant-cost/report';
-import { packSnapshot } from '@/lib/cost-structure/plant-cost/snapshot';
+import { ghopoFilename, ghopoHash, maxGhopoBytes } from '@/lib/cost-structure/plant-cost/original';
 import { parseClosing } from '@/lib/cost-structure/plant-cost/workbook';
 import { isPlantDemo } from '@/lib/cost-structure/plant-cost/demo';
 import { prisma } from '@/lib/prisma';
 
 export const runtime = 'nodejs';
-const maxBytes = 3_500_000;
+const maxBytes = maxGhopoBytes;
 const json = (data: object, status = 200) => NextResponse.json(data,{status,headers:{'cache-control':'private, no-store'}});
 
 export async function POST(request: NextRequest) {
@@ -26,20 +25,26 @@ export async function POST(request: NextRequest) {
       return json({error:'Pilih periode dan file Excel .xlsx dengan ukuran maksimal 3,5 MB.'},400);
     }
     const bytes = await file.arrayBuffer();
-    const digest = createHash('sha256').update(new Uint8Array(bytes)).digest('hex');
-    const source = file.name.replace(/^.*[\\/]/,'').slice(0,180);
+    const originalWorkbook = new Uint8Array(bytes);
+    const digest = ghopoHash(originalWorkbook);
+    const source = ghopoFilename(file.name);
     const existing = await prisma.costPlantClosing.findUnique({where:{period},select:{sha256:true}});
-    if (existing) {
-      if (existing.sha256 === digest) return json({status:'existing',period});
-      return json({error:'Periode sudah diterbitkan. Data lama tidak ditimpa.'},409);
-    }
+    if (existing && existing.sha256 !== digest) return json({error:'Periode sudah diterbitkan. Data lama tidak ditimpa.'},409);
+    if (existing && await prisma.costPlantClosing.count({where:{period,originalWorkbook:{not:null}}})) return json({status:'existing',period});
     let result: Awaited<ReturnType<typeof parseClosing>>;
-    try { result = await parseClosing(bytes, period); }
+    try { result = await parseClosing(bytes, period, true); }
     catch (e) { return json({error:(e as Error).message},422); }
     if (hash == null) return json({status:'preview',hash:digest,period,source,sheet:result.sheet,
       totalCents:result.totalCents, plantCount:result.plantCount, accountCount:result.accountCount, blankCells:result.blankCells});
     if (hash !== digest || form.get('final') !== 'yes') return json({error:'File berubah atau closing belum dikonfirmasi.'},409);
-    await prisma.costPlantClosing.create({data:{period,source,sheet:result.sheet,sha256:digest,publishedBy:auth.user.uid,ghopoSheet:packSnapshot(result.snapshot),
+    if (existing) {
+      const linked=await prisma.costPlantClosing.updateMany({
+        where:{period,sha256:digest,originalWorkbook:null},
+        data:{originalWorkbook},
+      });
+      return json({status:linked.count?'linked':'existing',period});
+    }
+    await prisma.costPlantClosing.create({data:{period,source,sheet:result.sheet,sha256:digest,publishedBy:auth.user.uid,originalWorkbook,
       lines:{createMany:{data:result.rows.map(({cents,costType,group,...row}) => ({...row,costType,costGroup:group,amountIdr:(cents / 100).toFixed(2)}))}},
     }});
     return json({status:'published',period},201);

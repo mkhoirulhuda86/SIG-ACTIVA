@@ -3,7 +3,6 @@ import test from 'node:test';
 import ExcelJS from 'exceljs';
 import { buildReport, readFilters, periodRange, summarizeGroups } from './report';
 import { readPlantGrid, parseClosing } from './workbook';
-import { createPlantExport } from './export';
 
 const grid = [
  ['RINCIAN HPP (Rp Juta)'],
@@ -37,24 +36,14 @@ test('fails closed for mismatched totals, duplicate account, invalid units and u
  assert.throws(()=>readPlantGrid([['Rp Ribu'],...grid.slice(1)]),/Rp Juta/);
  assert.throws(()=>readPlantGrid(grid.map((r,i)=>i===4?r.map((x,j)=>j===2?'#REF!':x):r)),/tidak valid/);
 });
-test('filter, chart, and Excel use one dataset; exported cents and missing periods agree',async()=>{
- const monthly=readPlantGrid(grid);
- const filters = readFilters(new URLSearchParams('from=2026-01&to=2026-03&plant=7303&account=62110004'));
- const period='2026-02';
- const report=buildReport({
-   periods:[{period,source:'Example.xlsx',sheet:'GHOPO 02.26',publishedAt:'2026-03-01'}],
-   lines:monthly.rows.map(x=>({...x,period})),
- },filters);
+test('Plant and account filters preserve explicit zero and missing periods',()=>{
+ const monthly=readPlantGrid(grid), period='2026-02';
+ const filters=readFilters(new URLSearchParams('from=2026-01&to=2026-03&plant=7303&account=62110004'));
+ const report=buildReport({periods:[],lines:monthly.rows.map(x=>({...x,period}))},filters);
  assert.equal(report.monthly[period],0);
  assert.equal(report.monthly['2026-01'],undefined);
  assert.equal(report.rows.length,1);
- const book=new ExcelJS.Workbook();
- await book.xlsx.load(await createPlantExport(report,filters));
- const ws=book.getWorksheet('Tren Akun dan Plant')!;
- assert.equal(ws.getCell('A2').value,'62110004');
- assert.equal(ws.getCell('E2').value,null);
- assert.equal(ws.getCell('F2').value,0);
- assert.equal(ws.getCell('H2').value,0);
+ assert.equal(report.rows[0].account,'62110004');
 });
 test('historical sheet is selected exactly, standalone report must attest period and input readiness',async()=>{
  const book=new ExcelJS.Workbook();

@@ -1710,6 +1710,7 @@ model CostPlantClosing {
   publishedBy Int                    @map("published_by")
   publishedAt DateTime               @default(now()) @map("published_at")
   ghopoSheet  Bytes?                 @map("ghopo_sheet")
+  originalWorkbook Bytes?            @map("original_workbook")
   lines       CostPlantClosingLine[]
   @@map("cost_plant_closings")
 }

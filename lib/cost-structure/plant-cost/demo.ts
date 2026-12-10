@@ -4,7 +4,7 @@ import type { Snapshot } from './snapshot';
 
 export const isPlantDemo = () => process.env.VERCEL_ENV === 'preview' ||
   (process.env.NODE_ENV !== 'production' && process.env.PLANT_COST_DEMO === '1');
-export const demoPeriods = Array.from({length:11}, (_,i) => '2026-'+String(i+1).padStart(2,'0'));
+export const demoPeriods = [...Array.from({length:11}, (_,i) => '2026-'+String(i+1).padStart(2,'0')),'2025-11'];
 const plants = [
   ['7301','Gresik'],['7302','Tuban 1'],['7303','Tuban 2'],['7304','Tuban 3'],
   ['7305','Tuban 4'],['7403','Tuban Packer'],['7405','Ciwandan'],

@@ -64,7 +64,7 @@ export function readPlantGrid(grid: Grid) {
   return { rows, totalCents, blankCells, plantCount: plants.length, accountCount: accounts.size, header:h, glColumn:glCol, nameColumn:nameCol };
 }
 
-function boundZip(bytes: ArrayBuffer) {
+function boundZip(bytes: ArrayBuffer, original: boolean) {
   const v = new DataView(bytes);
   const fail = () => {throw new Error('Struktur atau ukuran isi workbook tidak didukung.');};
   if (v.byteLength < 22 || v.getUint32(0,true) !== 0x04034b50) fail();
@@ -81,16 +81,31 @@ function boundZip(bytes: ArrayBuffer) {
     if(v.getUint16(pointer+8,true)&1) fail();
     expanded+=v.getUint32(pointer+24,true);
     if(expanded>100_000_000) fail();
-    pointer+=46+v.getUint16(pointer+28,true)+v.getUint16(pointer+30,true)+v.getUint16(pointer+32,true);
+    const nameLength=v.getUint16(pointer+28,true);
+    const next=pointer+46+nameLength+v.getUint16(pointer+30,true)+v.getUint16(pointer+32,true);
+    if(next>footer) fail();
+    if (original) {
+      const path=new TextDecoder().decode(new Uint8Array(bytes,pointer+46,nameLength)).toLowerCase();
+      if (/^xl\/(vbaproject|activex\/|embeddings\/|externallinks\/|connections\.xml|querytables\/|macrosheets\/)/.test(path)) {
+        throw new Error('File memiliki komponen aktif atau tautan eksternal. Gunakan hasil otomasi GHOPO mandiri.');
+      }
+    }
+    pointer=next;
   }
   if(pointer!==footer) fail();
 }
-export async function parseClosing(bytes: ArrayBuffer, period: string) {
+export async function parseClosing(bytes: ArrayBuffer, period: string, original = false) {
   if (!periodValid(period)) throw new Error('Periode harus YYYY-MM.');
-  boundZip(bytes);
+  boundZip(bytes, original);
   let names: string[];
   try { names = XLSX.read(bytes, {type:'array',bookSheets:true,bookProps:true}).SheetNames; }
   catch { throw new Error('File Excel .xlsx tidak dapat dibaca.'); }
+  if (original) {
+    const actual=new Set(names.map(norm));
+    if (!['GHOPO','COOIS','KOB1','KSB1','INPUT_CLOSING','STATUS_RUN'].every(name=>actual.has(name))) {
+      throw new Error('Gunakan workbook asli dari otomasi GHOPO, bukan template atau rekap yang dibuat ulang.');
+    }
+  }
   const alias = `GHOPO ${period.slice(5)}.${period.slice(2,4)}`;
   const historical = names.find(s => norm(s) === alias);
   const sheet = historical ?? names.find(s => norm(s) === 'GHOPO');

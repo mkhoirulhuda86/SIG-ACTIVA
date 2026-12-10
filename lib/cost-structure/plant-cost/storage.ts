@@ -1,4 +1,3 @@
-import { unpackSnapshot } from './snapshot';
 import { prisma } from '@/lib/prisma';
 import { buildReport, type PlantFilters } from './report';
 
@@ -14,10 +13,9 @@ export async function readPlantReport(filters: PlantFilters) {
     lines: records.flatMap(({period, lines}) => lines.map(({amountIdr, costType, costGroup, ...line}) => ({...line, period, costType:costType??undefined, group:costGroup??undefined, cents: amountIdr.mul(100).toNumber()}))),
   }, filters);
 }
-export async function readGhopoSnapshots(filters: PlantFilters) {
-  const records = await prisma.costPlantClosing.findMany({
-    where:{period:{gte:filters.from,lte:filters.to}},
-    orderBy:{period:'asc'}, select:{period:true,ghopoSheet:true},
+export async function readOriginalGhopo(period:string) {
+  const record=await prisma.costPlantClosing.findUnique({
+    where:{period},select:{source:true,sha256:true,originalWorkbook:true},
   });
-  return records.map(({period,ghopoSheet})=>({period,snapshot:ghopoSheet?unpackSnapshot(ghopoSheet):null}));
+  return record?.originalWorkbook?{name:record.source,hash:record.sha256,bytes:record.originalWorkbook}:null;
 }

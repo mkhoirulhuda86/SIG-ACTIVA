@@ -1,10 +1,10 @@
 'use client';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Activity, ArrowDownToLine, CalendarDays, ChartNoAxesCombined, Factory, FileCheck2, Layers3, UploadCloud } from 'lucide-react';
-import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { periodRange, type PlantReport } from '@/lib/cost-structure/plant-cost/report';
 
 import { CostBreakdown } from './cost-breakdown';
+import { PlantAnalysis, type AnalysisTab } from './plant-analysis';
 
 const endpoint = '/api/cost-structure/plant-cost';
 const money = (cents?: number) => cents == null ? '—' : 'Rp ' + new Intl.NumberFormat('id-ID',{maximumFractionDigits:2}).format(cents/100);
@@ -38,13 +38,13 @@ function Publish({onDone}: {onDone:(period:string)=>void}) {
     try {
       const result = await responseJson(await fetch(endpoint+'/publish',{method:'POST',body:form}));
       if(result.status === 'preview') setPreview(result);
-      else {setPreview(null); setConfirmed(false); setMessage(result.status === 'existing' ? 'File ini sudah diterbitkan untuk periode tersebut.' : 'Closing berhasil diterbitkan.'); onDone(period);}
+      else {setPreview(null); setConfirmed(false); setMessage(result.status === 'existing' ? 'File ini sudah diterbitkan untuk periode tersebut.' : result.status === 'linked' ? 'File asli sudah tersedia untuk diunduh.' : 'Closing berhasil diterbitkan.'); onDone(period);}
     } catch(error) {setMessage(error instanceof Error ? error.message : 'Unggah gagal.');}
     finally {setBusy(false);}
   }
   return <details className={panel}>
     <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-semibold"><UploadCloud size={18}/> Tambahkan data closing</summary>
-    <p className="mt-2 text-sm text-muted-foreground">Gunakan kertas kerja GHOPO final yang sudah dihitung dan disimpan. Pilih satu bulan. Data yang sudah terbit tidak ditimpa.</p>
+    <p className="mt-2 text-sm text-muted-foreground">Gunakan file asli hasil otomasi GHOPO yang sudah dihitung dan disimpan, bukan file rekap. File utuh dapat diunduh oleh supervisor Accounting dan admin. Data yang sudah terbit tidak ditimpa.</p>
     <form onSubmit={e=>void submit(e)} className="mt-3 grid items-end gap-3 sm:grid-cols-[10rem_1fr_auto]">
       <label className="space-y-1 text-xs font-medium">Bulan closing<input aria-label="Bulan closing" className={textInput} type="month" required value={period} disabled={busy} onChange={e=>{setPeriod(e.target.value);setPreview(null);setConfirmed(false);setMessage('');}} /></label>
       <label className="space-y-1 text-xs font-medium">Workbook .xlsx<input aria-label="Workbook closing" className={textInput+' py-2'} type="file" accept=".xlsx" required disabled={busy} onChange={e=>{setFile(e.target.files?.[0]??null);setPreview(null);setConfirmed(false);setMessage('');}} /></label>
@@ -68,7 +68,9 @@ export default function PlantCostDashboard({canPublish,demo}: {canPublish:boolea
   const [plant,setPlant] = useState(''), [account,setAccount] = useState('');
   const [report,setReport] = useState<PlantReport | null>(null);
   const [error,setError] = useState(''), [loading,setLoading] = useState(true);
-  const [downloadState,setDownloadState] = useState<'ghopo'|'xlsx'|null>(null);
+  const [downloadState,setDownloadState] = useState(false)
+  const [downloadMonth,setDownloadMonth]=useState('');
+  const [analysisTab,setAnalysisTab]=useState<AnalysisTab>('trend');;
   const [revision,setRevision] = useState(0);
   const [downloadError,setDownloadError] = useState('');
   const from=mode==='year'?year+'-01':start, to=mode==='year'?year+'-12':end;
@@ -94,8 +96,8 @@ export default function PlantCostDashboard({canPublish,demo}: {canPublish:boolea
   },[query,rangeError,revision]);
   const ready=report && applied===query && !rangeError && !error && !loading ? report : null;
   const years=[...new Set([...periods.map(x=>x.slice(0,4)),year])].sort().reverse();
-  const chart=ready?.months.map(month=>({month, label:monthName(month, mode==='custom'), amount:ready.monthly[month] ?? null})) ?? [];
   const last=ready?.periods.at(-1)?.period;
+  const chosenDownload=ready?.periods.some(p=>p.period===downloadMonth)?downloadMonth:(last??'');
   const lastIx=last ? (ready?.months.indexOf(last) ?? -1) : -1;
   const latest=last ? ready?.monthly[last] : undefined;
   const prior=lastIx>0 ? ready?.monthly[ready.months[lastIx-1]] : undefined;
@@ -103,17 +105,20 @@ export default function PlantCostDashboard({canPublish,demo}: {canPublish:boolea
   const strength = Math.max(1,...(ready?.byPlant.flatMap(x=>Object.values(x.monthly).map(Math.abs)) ?? []));
   function selectPlant(v:string) {setPlant(v);}
   function clearFilters() {setPlant('');setAccount('');}
-  async function download(format:'ghopo'|'xlsx') {
-    setDownloadState(format); setDownloadError('');
+  async function download() {
+    if(!chosenDownload)return;
+    setDownloadState(true); setDownloadError('');
     try {
-      const response=await fetch(endpoint+'?'+query+'&format='+format);
+      const response=await fetch(endpoint+'?'+new URLSearchParams({period:chosenDownload,format:'ghopo'}));
       if(!response.ok) await responseJson(response);
+      const name=response.headers.get('content-disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
       const link=document.createElement('a');
       const url=URL.createObjectURL(await response.blob());
-      link.href=url;link.download=(format==='ghopo'?'GHOPO_':'Biaya_Per_Plant_7000_')+from+'_'+to+'.xlsx';link.click();
+      link.href=url;link.download=name?decodeURIComponent(name):'GHOPO_'+chosenDownload+'.xlsx';
+      document.body.appendChild(link);link.click();link.remove();
       setTimeout(()=>URL.revokeObjectURL(url),1000);
     } catch(e) {setDownloadError(e instanceof Error ? e.message : 'Unduhan gagal.');}
-    finally {setDownloadState(null);}
+    finally {setDownloadState(false);}
   }
   return <div className="mx-auto max-w-[1520px] space-y-5">
     {demo && <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"><strong>Preview · Data simulasi.</strong> Data closing dan database production tidak digunakan pada halaman ini.</p>}
@@ -122,12 +127,14 @@ export default function PlantCostDashboard({canPublish,demo}: {canPublish:boolea
       <div className="flex flex-wrap items-end justify-between gap-4"><div>
         <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">Biaya per Plant</h1>
         <p className="mt-2 max-w-xl text-sm text-slate-200">Pantau tren bulanan, bandingkan plant, dan telusuri akun pembentuk biaya dari hasil closing GHOPO.</p>
-      </div><div className="flex flex-wrap items-center gap-2">
-        <button onClick={()=>void download('ghopo')} disabled={!ready?.periods.length || !!downloadState} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-white px-4 text-sm font-bold text-slate-900 disabled:opacity-50"><ArrowDownToLine size={17}/>{downloadState==='ghopo'?'Menyiapkan GHOPO…':'Unduh GHOPO'}</button>
-        <button onClick={()=>void download('xlsx')} disabled={!ready?.rows.length || !!downloadState} className="min-h-10 rounded-lg border border-white/50 px-3 text-sm font-semibold text-white disabled:opacity-50">{downloadState==='xlsx'?'Menyiapkan tren…':'Unduh tren terfilter'}</button>
-      </div></div>
-      <p className="mt-2 text-xs text-slate-200">GHOPO: satu sheet per bulan tersedia, semua plant dan akun. Laporan tren mengikuti filter.</p>
-      {downloadError&&<p role="alert" className="mt-2 text-sm text-amber-200">{downloadError}</p>}
+      </div>{(canPublish||demo)&&<div className="flex min-w-0 flex-wrap items-end gap-2">
+        <label className="block space-y-1 text-xs font-semibold">Bulan file GHOPO<select aria-label="Bulan file GHOPO" value={chosenDownload} disabled={!chosenDownload||downloadState} onChange={e=>{setDownloadMonth(e.target.value);setDownloadError('');}} className="block h-10 rounded-lg border border-white/50 bg-slate-900 px-2 text-sm text-white">
+          {!chosenDownload&&<option value="">Belum tersedia</option>}{ready?.periods.map(p=><option key={p.period} value={p.period}>{monthName(p.period,true)}</option>)}
+        </select></label>
+        <button onClick={()=>void download()} disabled={!chosenDownload||downloadState} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-white px-4 text-sm font-bold text-slate-900 disabled:opacity-50"><ArrowDownToLine size={17}/>{downloadState?'Menyiapkan file…':demo?'Unduh contoh GHOPO':'Unduh file asli GHOPO'}</button>
+      </div>}</div>
+      <p className="mt-2 text-xs text-slate-200">{demo?'Preview hanya menyediakan contoh simulasi, bukan file SAP aktual.':canPublish?'File hasil otomasi diunduh utuh, tanpa mengikuti filter akun atau plant.':'Unduhan workbook sumber tersedia untuk supervisor Accounting dan admin.'}</p>
+       {downloadError&&<p role="alert" className="mt-2 text-sm text-amber-200">{downloadError}</p>}
     </div>
     <div data-cost-motion className={panel}>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h2 className="flex items-center gap-2 font-semibold"><CalendarDays size={16}/> Periode & filter</h2><button onClick={clearFilters} className="text-sm font-semibold text-primary">Reset plant & akun</button></div>
@@ -147,16 +154,8 @@ export default function PlantCostDashboard({canPublish,demo}: {canPublish:boolea
           {label:'Cakupan closing',value:ready.periods.length+' / '+ready.months.length,hint:ready.byPlant.length+' plant pada filter aktif',Icon:Factory},
         ].map(({label,value,hint,Icon})=><div key={label} className={panel}><p className="flex items-center gap-2 text-sm text-muted-foreground"><Icon size={17} className="text-sky-600"/>{label}</p><p className="mt-2 text-2xl font-bold tabular-nums text-foreground">{value}</p><p className="mt-1 text-xs text-muted-foreground">{hint}</p></div>)}
       </div>
+      <PlantAnalysis report={ready} catalog={periods} plant={plant} account={account} tab={analysisTab} setTab={setAnalysisTab} onResetPlant={()=>selectPlant('')}/>
       <CostBreakdown key={query} report={ready}/>
-      <div className="grid min-w-0 gap-4 xl:grid-cols-[1.85fr_1fr]">
-        <section className={panel}><h2 className="font-bold">Tren biaya bulanan</h2><p className="text-sm text-muted-foreground">Biaya aktual berdasarkan filter aktif · Rp miliar</p>
-          <div className="mt-4 h-64 w-full min-w-0" aria-label="Grafik tren biaya bulanan"><ResponsiveContainer width="100%" height="100%"><LineChart data={chart} margin={{left:0,right:20,top:10,bottom:0}}>
-            <CartesianGrid strokeDasharray="3 4" vertical={false} stroke="currentColor" className="text-slate-300/50"/><XAxis dataKey="label" fontSize={11} axisLine={false} tickLine={false}/><YAxis fontSize={11} axisLine={false} tickLine={false} tickFormatter={(n:number)=>String(Math.round(n/1e11*10)/10)}/>
-            <Tooltip labelStyle={{color:'#0f172a'}} formatter={(value)=>[money(typeof value==='number'?value:undefined),'Biaya']}/><Line dataKey="amount" type="linear" stroke="#1484a1" strokeWidth={3} dot={{r:3}} activeDot={{r:6}} connectNulls={false} isAnimationActive={false}/>
-          </LineChart></ResponsiveContainer></div>
-        </section>
-        <section className={panel}><h2 className="font-bold">Plant dengan biaya terbesar</h2><p className="mb-4 text-sm text-muted-foreground">Klik plant untuk memfokuskan laporan.</p><ul className="space-y-3">{ready.byPlant.slice(0,6).map(p=><li key={p.plant}><button className="block w-full rounded-lg text-left hover:bg-muted/60" onClick={()=>selectPlant(plant===p.plant?'':p.plant)}><span className="flex justify-between gap-2 text-xs"><span className="truncate font-medium">{p.plant} · {p.plantName}</span><span className="shrink-0 tabular-nums">{compact(p.total)}</span></span><span className="mt-1 block h-2 rounded-full bg-muted"><span className={'block h-full rounded-full '+(p.total<0?'bg-amber-500':'bg-sky-600')} style={{width:Math.max(0,Math.abs(p.total)/Math.max(1,...ready.byPlant.map(x=>Math.abs(x.total)))*100)+'%'}}/></span></button></li>)}</ul></section>
-      </div>
       <section className={panel}><h2 className="font-bold">Peta biaya per plant</h2><p className="text-sm text-muted-foreground">Semakin pekat, semakin besar nominal. Oranye menandai nilai negatif. Pilih sel untuk melihat rinciannya.</p><div className="mt-3 overflow-x-auto"><table className="w-full whitespace-nowrap text-xs"><thead className="bg-primary text-primary-foreground"><tr><th className="px-2 py-2 text-left">Plant</th>{ready.months.map(m=><th key={m} className="px-2 py-2 text-center">{monthName(m,mode==='custom')}</th>)}</tr></thead><tbody>{ready.byPlant.map(p=><tr key={p.plant} className="border-b border-border"><th scope="row" className="px-2 py-2 text-left font-medium">{p.plant} · {p.plantName}</th>{ready.months.map(m=>{const value=p.monthly[m];return <td key={m} className="px-1 py-1 text-center">{value===undefined?'—':<button className={'w-full rounded px-2 py-1 font-medium '+(value===0?'bg-muted text-foreground':'text-slate-950')} title={money(value)} aria-label={p.plant+' '+monthName(m,true)+' '+money(value)} style={value===0?undefined:{backgroundColor:'rgba('+(value<0?'251, 146, 60':'56, 189, 248')+', '+(0.18+Math.abs(value)/strength*0.65)+')'}} onClick={()=>{setMode('custom');setStart(m);setEnd(m);selectPlant(p.plant);}}>{compact(value)}</button>}</td>;})}</tr>)}</tbody></table></div></section>
     </>}
     {canPublish && !demo && <Publish onDone={p=>{setPeriods(previous=>[...new Set([...previous,p])]);setYear(p.slice(0,4));setMode('year');setRevision(x=>x+1);clearFilters();}}/>}
