@@ -1700,3 +1700,26 @@ model BalanceFollowUp {
   updatedAt DateTime @default(now())
   @@map("balance_follow_up")
 }
+
+model CostPlantClosing {
+  id          Int                    @id @default(autoincrement())
+  period      String                 @unique @db.VarChar(7)
+  source      String                 @db.VarChar(180)
+  sheet       String                 @db.VarChar(40)
+  sha256      String                 @db.VarChar(64)
+  publishedBy Int                    @map("published_by")
+  publishedAt DateTime               @default(now()) @map("published_at")
+  lines       CostPlantClosingLine[]
+  @@map("cost_plant_closings")
+}
+model CostPlantClosingLine {
+  closingId   Int              @map("closing_id")
+  closing     CostPlantClosing @relation(fields: [closingId], references: [id], onDelete: Restrict)
+  plant       String           @db.VarChar(4)
+  plantName   String           @map("plant_name") @db.VarChar(120)
+  account     String           @db.VarChar(8)
+  accountName String           @map("account_name") @db.VarChar(180)
+  amountIdr   Decimal          @map("amount_idr") @db.Decimal(20, 2)
+  @@id([closingId, plant, account])
+  @@map("cost_plant_closing_lines")
+}

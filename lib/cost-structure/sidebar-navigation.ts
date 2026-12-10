@@ -8,6 +8,7 @@ export type CostNavigationItem = {
 
 export const costStructureNavigation: CostNavigationItem[] = [
   { id: 'cost-dashboard', label: 'Dashboard', href: '/cost-structure' },
+  { id: 'cost-plant-dashboard', label: 'Biaya per Plant', href: '/cost-structure/plant-cost' },
   { id: 'cost-upload', label: 'Upload & Proses', href: '/cost-structure/upload' },
   { id: 'cost-monthly', label: 'Cost Structure Bulanan', href: '/cost-structure/monthly' },
   {
