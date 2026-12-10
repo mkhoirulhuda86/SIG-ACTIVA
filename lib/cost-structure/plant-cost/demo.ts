@@ -7,7 +7,10 @@ export const isPlantDemo = () => process.env.VERCEL_ENV === 'preview' ||
 export const demoPeriods = [...Array.from({length:11}, (_,i) => '2026-'+String(i+1).padStart(2,'0')),'2025-11'];
 const plants = [
   ['7301','Gresik'],['7302','Tuban 1'],['7303','Tuban 2'],['7304','Tuban 3'],
-  ['7305','Tuban 4'],['7403','Tuban Packer'],['7405','Ciwandan'],
+  ['7305','Tuban 4'],['7308','Cigading'],['7401','Gresik Packer'],['7403','Tuban Packer'],
+  ['7405','PP Ciwandan'],['7406','PP Cel. Bawang'],['7408','PP Banyuwangi'],
+  ['7412','PP Pontianak'],['7415','Cigading Packer'],['7608','GP Pel Gresik'],
+  ['7609','PP Tj. Priok'],['7611','DC Ciwandan'],['7642','VP Pelsus Tuban'],
 ] as const;
 const sections = [
   ['VAR','Bahan Baku & Penolong', [['61110002','Beban batu kapur'],['61130007','Pemakaian gypsum']]],

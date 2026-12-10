@@ -3,8 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Activity, ArrowDownToLine, CalendarDays, ChartNoAxesCombined, Factory, FileCheck2, Layers3, UploadCloud } from 'lucide-react';
 import { periodRange, type PlantReport } from '@/lib/cost-structure/plant-cost/report';
 
-import { CostBreakdown } from './cost-breakdown';
-import { PlantAnalysis, type AnalysisTab } from './plant-analysis';
+import { PlantAnalysis } from './plant-analysis';
 
 const endpoint = '/api/cost-structure/plant-cost';
 const money = (cents?: number) => cents == null ? '—' : 'Rp ' + new Intl.NumberFormat('id-ID',{maximumFractionDigits:2}).format(cents/100);
@@ -65,16 +64,14 @@ export default function PlantCostDashboard({canPublish,demo}: {canPublish:boolea
   const [periods,setPeriods] = useState<string[]>([]);
   const [mode,setMode] = useState<'year'|'custom'>('year');
   const [start,setStart] = useState(year+'-01'), [end,setEnd] = useState(year+'-12');
-  const [plant,setPlant] = useState(''), [account,setAccount] = useState('');
   const [report,setReport] = useState<PlantReport | null>(null);
   const [error,setError] = useState(''), [loading,setLoading] = useState(true);
   const [downloadState,setDownloadState] = useState(false)
   const [downloadMonth,setDownloadMonth]=useState('');
-  const [analysisTab,setAnalysisTab]=useState<AnalysisTab>('trend');;
   const [revision,setRevision] = useState(0);
   const [downloadError,setDownloadError] = useState('');
   const from=mode==='year'?year+'-01':start, to=mode==='year'?year+'-12':end;
-  const query = new URLSearchParams({from,to,...(plant?{plant}:{}),...(account?{account}:{})}).toString();
+  const query = new URLSearchParams({from,to}).toString();
   const [applied,setApplied] = useState('');
   let rangeError = '';
   try {periodRange(from,to);} catch(error) {rangeError=(error as Error).message;}
@@ -102,9 +99,6 @@ export default function PlantCostDashboard({canPublish,demo}: {canPublish:boolea
   const latest=last ? ready?.monthly[last] : undefined;
   const prior=lastIx>0 ? ready?.monthly[ready.months[lastIx-1]] : undefined;
   const delta=latest!=null && prior!=null ? latest-prior : undefined;
-  const strength = Math.max(1,...(ready?.byPlant.flatMap(x=>Object.values(x.monthly).map(Math.abs)) ?? []));
-  function selectPlant(v:string) {setPlant(v);}
-  function clearFilters() {setPlant('');setAccount('');}
   async function download() {
     if(!chosenDownload)return;
     setDownloadState(true); setDownloadError('');
@@ -137,12 +131,10 @@ export default function PlantCostDashboard({canPublish,demo}: {canPublish:boolea
        {downloadError&&<p role="alert" className="mt-2 text-sm text-amber-200">{downloadError}</p>}
     </div>
     <div data-cost-motion className={panel}>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h2 className="flex items-center gap-2 font-semibold"><CalendarDays size={16}/> Periode & filter</h2><button onClick={clearFilters} className="text-sm font-semibold text-primary">Reset plant & akun</button></div>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[.9fr_1.4fr_1fr_1.5fr]">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h2 className="flex items-center gap-2 font-semibold"><CalendarDays size={16}/> Periode analisis</h2></div>
+      <div className="grid gap-3 sm:grid-cols-[12rem_minmax(0,24rem)]">
         <label className="space-y-1 text-xs font-medium">Tampilan<select value={mode} onChange={e=>{const next=e.target.value as typeof mode;setStart(from);setEnd(to);setMode(next);}} className={textInput}><option value="year">Satu tahun</option><option value="custom">Pilih periode</option></select></label>
         {mode==='year' ? <label className="space-y-1 text-xs font-medium">Tahun<select value={year} onChange={e=>{setYear(e.target.value);}} className={textInput}>{years.map(y=><option key={y}>{y}</option>)}</select></label> : <div className="grid grid-cols-2 gap-2"><label className="space-y-1 text-xs font-medium">Mulai<input value={start} onChange={e=>{setStart(e.target.value);}} type="month" className={textInput} /></label><label className="space-y-1 text-xs font-medium">Sampai<input value={end} onChange={e=>{setEnd(e.target.value);}} type="month" className={textInput}/></label></div>}
-        <label className="space-y-1 text-xs font-medium">Plant<select value={plant} onChange={e=>selectPlant(e.target.value)} className={textInput}><option value="">Semua plant</option>{plant&&!report?.plants.some(x=>x.code===plant)&&<option>{plant}</option>}{report?.plants.map(x=><option key={x.code} value={x.code}>{x.code} · {x.name}</option>)}</select></label>
-        <label className="space-y-1 text-xs font-medium">Akun G/L<select value={account} onChange={e=>{setAccount(e.target.value);}} className={textInput}><option value="">Semua akun</option>{account&&!report?.accounts.some(x=>x.code===account)&&<option>{account}</option>}{report?.accounts.map(x=><option key={x.code} value={x.code}>{x.code} · {x.name}</option>)}</select></label>
       </div>
     </div>
     {rangeError || (applied===query && error) ? <div role="alert" className={panel}>{rangeError || error}{!rangeError && <button className="ml-3 text-sm font-semibold text-primary" onClick={()=>{setError('');setApplied('');setRevision(x=>x+1);}}>Coba lagi</button>}</div> : !ready ? <div role="status" className={panel}>Memuat biaya per plant…</div> : !ready.rows.length ? <div className={panel}><h2 className="font-semibold">{ready.periods.length?'Tidak ada rincian untuk filter ini':'Belum ada closing yang diterbitkan'}</h2><p className="mt-1 text-sm text-muted-foreground">Periode tanpa data tidak dianggap nol. {ready.periods.length?'Coba filter yang berbeda.':'Dashboard akan terisi setelah data closing final diterbitkan.'}</p></div> : <>
@@ -151,13 +143,11 @@ export default function PlantCostDashboard({canPublish,demo}: {canPublish:boolea
           {label:'Total periode terpilih',value:compact(ready.total),hint:money(ready.total),Icon:ChartNoAxesCombined},
           {label:'Bulan terakhir terbit',value:compact(latest),hint:last?monthName(last,true):'Belum tersedia',Icon:CalendarDays},
           {label:'Perubahan bulanan',value:delta==null?'—':(delta>0?'+':'')+compact(delta),hint:typeof prior==='number'&&prior>0&&delta!=null ? new Intl.NumberFormat('id-ID',{style:'percent',maximumFractionDigits:1,signDisplay:'exceptZero'}).format(delta/prior)+' vs bulan sebelumnya':'Persentase tidak tersedia',Icon:Activity},
-          {label:'Cakupan closing',value:ready.periods.length+' / '+ready.months.length,hint:ready.byPlant.length+' plant pada filter aktif',Icon:Factory},
+          {label:'Cakupan closing',value:ready.periods.length+' / '+ready.months.length,hint:ready.plants.length+' plant dalam data closing',Icon:Factory},
         ].map(({label,value,hint,Icon})=><div key={label} className={panel}><p className="flex items-center gap-2 text-sm text-muted-foreground"><Icon size={17} className="text-sky-600"/>{label}</p><p className="mt-2 text-2xl font-bold tabular-nums text-foreground">{value}</p><p className="mt-1 text-xs text-muted-foreground">{hint}</p></div>)}
       </div>
-      <PlantAnalysis report={ready} catalog={periods} plant={plant} account={account} tab={analysisTab} setTab={setAnalysisTab} onResetPlant={()=>selectPlant('')}/>
-      <CostBreakdown key={query} report={ready}/>
-      <section className={panel}><h2 className="font-bold">Peta biaya per plant</h2><p className="text-sm text-muted-foreground">Semakin pekat, semakin besar nominal. Oranye menandai nilai negatif. Pilih sel untuk melihat rinciannya.</p><div className="mt-3 overflow-x-auto"><table className="w-full whitespace-nowrap text-xs"><thead className="bg-primary text-primary-foreground"><tr><th className="px-2 py-2 text-left">Plant</th>{ready.months.map(m=><th key={m} className="px-2 py-2 text-center">{monthName(m,mode==='custom')}</th>)}</tr></thead><tbody>{ready.byPlant.map(p=><tr key={p.plant} className="border-b border-border"><th scope="row" className="px-2 py-2 text-left font-medium">{p.plant} · {p.plantName}</th>{ready.months.map(m=>{const value=p.monthly[m];return <td key={m} className="px-1 py-1 text-center">{value===undefined?'—':<button className={'w-full rounded px-2 py-1 font-medium '+(value===0?'bg-muted text-foreground':'text-slate-950')} title={money(value)} aria-label={p.plant+' '+monthName(m,true)+' '+money(value)} style={value===0?undefined:{backgroundColor:'rgba('+(value<0?'251, 146, 60':'56, 189, 248')+', '+(0.18+Math.abs(value)/strength*0.65)+')'}} onClick={()=>{setMode('custom');setStart(m);setEnd(m);selectPlant(p.plant);}}>{compact(value)}</button>}</td>;})}</tr>)}</tbody></table></div></section>
+      <PlantAnalysis report={ready} catalog={periods}/>
     </>}
-    {canPublish && !demo && <Publish onDone={p=>{setPeriods(previous=>[...new Set([...previous,p])]);setYear(p.slice(0,4));setMode('year');setRevision(x=>x+1);clearFilters();}}/>}
+    {canPublish && !demo && <Publish onDone={p=>{setPeriods(previous=>[...new Set([...previous,p])]);setYear(p.slice(0,4));setMode('year');setRevision(x=>x+1);}}/>}
   </div>;
 }

@@ -39,5 +39,5 @@ test('preview uses the same GHOPO sheet and excludes unpublished December',async
  assert.equal(report.monthly['2026-11'],selected?.cents);
  assert.equal(report.monthly['2026-12'],undefined);
  assert.equal(summarizeGroups(report.rows)[0].name,'Bahan Bakar');
- assert.equal(parsed.plantCount,7);
+ assert.equal(parsed.plantCount,17);
 });
