@@ -25,32 +25,51 @@ const mapKinds:MapMetric[]=['total','fixed','variable'];
 type Drill={report:PlantReport;scope:DrillScope;metricName:string};
 type Tab='trend'|'compare';
 
-function TrendPlot({series,months,onDrill}: {series:CostSeries[];months:string[];onDrill:(plant:string,period?:string)=>void}) {
+type TrendVisibility={hiddenPlants:ReadonlySet<string>;onVisibility:(change:'show-all'|'hide-all'|string)=>void};
+
+function TrendPlot({series,months,onDrill,hiddenPlants,onVisibility}: {series:CostSeries[];months:string[];onDrill:(plant:string,period?:string)=>void}&TrendVisibility) {
   const [focus,setFocus]=useState('');
-  const values=months.map(m=>({period:m,month:month(m),...Object.fromEntries(series.map(s=>['p'+s.id,s.monthly[m]??null]))}));
-  const available=series.filter(p=>Object.keys(p.monthly).length>0).length;
+  const shown=series.flatMap((item,index)=>hiddenPlants.has(item.id)?[]:[{item,index}]);
+  const values=months.map(m=>({period:m,month:month(m),...Object.fromEntries(shown.map(({item})=>['p'+item.id,item.monthly[m]??null]))}));
+  const available=shown.filter(({item})=>Object.keys(item.monthly).length>0).length;
+  const emphasize=hiddenPlants.has(focus)?'':focus;
   return <>
-    <div className="mt-4 flex flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground">
-      <span>Semua {series.length} plant · {available} memiliki data untuk pilihan ini · Rp miliar</span>
-      <span>Klik titik untuk detail bulanan atau nama plant untuk detail rentang.</span>
-    </div>
-    {available>0?<div className="mt-3 h-[22rem] min-w-0 sm:h-[26rem]" aria-label="Grafik tren semua plant">
+    <fieldset className="mt-4 min-w-0 rounded-xl border border-border px-3 pb-3">
+      <legend className="px-1 text-xs font-bold">Plant yang ditampilkan</legend>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span aria-live="polite" className="text-muted-foreground">{shown.length} dari {series.length} plant tampil</span>
+        <div className="flex flex-wrap gap-1">
+          <button type="button" onClick={()=>onVisibility('show-all')} disabled={shown.length===series.length} className="rounded-md px-2 py-1.5 font-semibold text-primary hover:bg-muted disabled:opacity-50">Tampilkan semua</button>
+          <button type="button" onClick={()=>onVisibility('hide-all')} disabled={!shown.length} className="rounded-md px-2 py-1.5 font-semibold text-muted-foreground hover:bg-muted disabled:opacity-50">Sembunyikan semua</button>
+        </div>
+      </div>
+      <div aria-label="Daftar plant pada grafik" className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 xl:grid-cols-5">
+        {series.map((s,i)=>{
+          const visible=!hiddenPlants.has(s.id);
+          return <div key={s.id} className={'flex min-w-0 items-stretch rounded-lg border border-border '+(visible?'bg-card':'bg-muted/50 text-muted-foreground')}>
+            <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-2 py-2 text-xs hover:bg-muted" onMouseEnter={()=>{if(visible)setFocus(s.id);}} onMouseLeave={()=>setFocus('')}>
+              <input type="checkbox" aria-label={'Tampilkan '+s.label} data-plant-toggle={s.id} checked={visible} onChange={()=>onVisibility(s.id)} className="h-4 w-4 shrink-0 accent-primary"/>
+              <span aria-hidden="true" className="hidden h-2 w-2 shrink-0 rounded-full sm:block" style={{background:palette[i%palette.length]}}/>
+              <span className="min-w-0 break-words">{s.label}{!Object.keys(s.monthly).length&&<span className="block text-[10px] text-muted-foreground">Tidak ada data</span>}</span>
+            </label>
+            <button type="button" data-plant-legend={s.id} aria-label={'Buka rincian '+s.label} title="Buka rincian plant" className="shrink-0 rounded-r-lg border-l border-border px-1.5 hover:bg-muted focus-visible:outline-primary" onClick={()=>onDrill(s.id)}><ChevronRight size={14}/></button>
+          </div>;
+        })}
+      </div>
+    </fieldset>
+    <p className="mt-3 text-xs text-muted-foreground">{available} plant memiliki data untuk pilihan ini · Rp miliar. Klik titik untuk rincian bulanan atau panah di samping nama plant untuk rincian rentang.</p>
+    {available>0?<div className="mt-3 h-[22rem] min-w-0 sm:h-[26rem]" aria-label="Grafik tren plant terpilih">
       <ResponsiveContainer width="100%" height="100%"><LineChart data={values} margin={{top:12,right:14,bottom:5,left:0}}>
         <CartesianGrid stroke="#cbd5e1" strokeOpacity={.5} strokeDasharray="3 4" vertical={false}/>
         <XAxis dataKey="month" fontSize={11} minTickGap={20}/><YAxis width={50} fontSize={11} tickFormatter={v=>compact(v)}/>
         <Tooltip contentStyle={{color:'#172539',backgroundColor:'#fff',maxHeight:'45vh',overflowY:'auto'}} formatter={value=>exact(typeof value==='number'?value:undefined)}/>
-        {series.map((s,i)=><Line key={s.id} dataKey={'p'+s.id} name={s.label} stroke={palette[i%palette.length]} strokeDasharray={pattern[Math.floor(i/5)%pattern.length]} strokeWidth={focus===s.id?3:1.9} strokeOpacity={focus && focus!==s.id ? .28 : 1} connectNulls={false} isAnimationActive={false} activeDot={false} dot={(point)=>{
+        {shown.map(({item:s,index:i})=><Line key={s.id} dataKey={'p'+s.id} name={s.label} stroke={palette[i%palette.length]} strokeDasharray={pattern[Math.floor(i/5)%pattern.length]} strokeWidth={emphasize===s.id?3:1.9} strokeOpacity={emphasize && emphasize!==s.id ? .28 : 1} connectNulls={false} isAnimationActive={false} activeDot={false} dot={(point)=>{
           const p=point as {cx?:number;cy?:number;payload?:{period?:string};value?:number|null};
           if(p.value==null||p.cx===undefined||p.cy===undefined)return <g/>;
-          return <circle key={s.id+':'+p.payload?.period} data-plant-point={s.id} data-period={p.payload?.period} cx={p.cx} cy={p.cy} r={focus===s.id?4:3.2} stroke={palette[i%palette.length]} fill="var(--card)" strokeWidth={1.7} opacity={focus && focus!==s.id ? .28 : 1} className="cursor-pointer" onClick={()=>onDrill(s.id,p.payload?.period)}><title>{s.label} · {month(p.payload?.period??'')} · {exact(p.value)}</title></circle>;
+          return <circle key={s.id+':'+p.payload?.period} data-plant-point={s.id} data-period={p.payload?.period} cx={p.cx} cy={p.cy} r={emphasize===s.id?4:3.2} stroke={palette[i%palette.length]} fill="var(--card)" strokeWidth={1.7} opacity={emphasize && emphasize!==s.id ? .28 : 1} className="cursor-pointer" onClick={()=>onDrill(s.id,p.payload?.period)}><title>{s.label} · {month(p.payload?.period??'')} · {exact(p.value)}</title></circle>;
         }}/>)}
       </LineChart></ResponsiveContainer>
-    </div>:<p className="mt-4 rounded-lg bg-muted p-4 text-sm">Tidak ada nilai untuk jenis biaya ini pada rentang terpilih.</p>}
-    <div aria-label="Daftar semua plant" className="mt-3 grid grid-cols-2 gap-1.5 sm:grid-cols-3 xl:grid-cols-5">
-      {series.map((s,i)=><button key={s.id} type="button" data-plant-legend={s.id} title="Buka detail plant" className="flex min-w-0 items-center gap-2 rounded-lg border border-border px-2 py-2 text-left text-xs hover:bg-muted focus-visible:outline-primary" onMouseEnter={()=>setFocus(s.id)} onMouseLeave={()=>setFocus('')} onFocus={()=>setFocus(s.id)} onBlur={()=>setFocus('')} onClick={()=>onDrill(s.id)}>
-        <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{background:palette[i%palette.length]}}/><span className="min-w-0 flex-1 break-words">{s.label}{!Object.keys(s.monthly).length&&<span className="block text-[10px] text-muted-foreground">Tidak ada data</span>}</span><ChevronRight size={12} className="shrink-0"/>
-      </button>)}
-    </div>
+    </div>:<p role="status" className="mt-4 rounded-lg bg-muted p-4 text-sm">{!shown.length?'Belum ada plant yang dipilih. Centang plant di atas untuk menampilkan grafik.':'Tidak ada nilai untuk plant dan jenis biaya yang dipilih.'}</p>}
   </>;
 }
 
@@ -154,7 +173,7 @@ function Comparison({report,catalog,metric,metricName,onOpen}: {report:PlantRepo
   </>;
 }
 
-export function PlantAnalysis({report,catalog}: {report:PlantReport;catalog:string[]}) {
+export function PlantAnalysis({report,catalog,hiddenPlants,onVisibility}: {report:PlantReport;catalog:string[]}&TrendVisibility) {
   const [tab,setTab]=useState<Tab>('trend'),[kind,setKind]=useState<MetricKind>('total'),[chosen,setChosen]=useState('');
   const [drill,setDrill]=useState<Drill|null>(null);
   const byGroup=useMemo(()=>costSeries(report.rows,'group').sort((a,b)=>a.label.localeCompare(b.label,'id')),[report.rows]);
@@ -174,7 +193,7 @@ export function PlantAnalysis({report,catalog}: {report:PlantReport;catalog:stri
         <label className="space-y-1 text-xs font-semibold">Jenis biaya<select aria-label="Jenis biaya" className={select} value={kind} onChange={e=>{setKind(e.target.value as MetricKind);setChosen('');}}>{Object.entries(metricLabels).map(([k,v])=><option value={k} key={k}>{v}</option>)}</select></label>
         {options.length>0&&<label className="space-y-1 text-xs font-semibold">{kind==='group'?'Pilih grup akun':'Pilih akun G/L'}<select aria-label={kind==='group'?'Pilih grup akun':'Pilih akun G/L'} className={select} value={id??''} onChange={e=>setChosen(e.target.value)}>{options.map(o=><option key={o.id} value={o.id}>{o.label}</option>)}</select></label>}
       </div>
-      {tab==='trend'?<TrendPlot series={series} months={report.months} onDrill={(plant,period)=>setDrill({report,scope:{plant,period,metric},metricName})}/>:<Comparison report={report} catalog={catalog} metric={metric} metricName={metricName} onOpen={setDrill}/>}
+      {tab==='trend'?<TrendPlot series={series} months={report.months} hiddenPlants={hiddenPlants} onVisibility={onVisibility} onDrill={(plant,period)=>setDrill({report,scope:{plant,period,metric},metricName})}/>:<Comparison report={report} catalog={catalog} metric={metric} metricName={metricName} onOpen={setDrill}/>}
       <p className="mt-3 text-xs text-muted-foreground">Tanda — berarti nilai tidak tersedia, bukan nol.</p>
     </section>
     <Heatmap report={report} onOpen={setDrill}/>

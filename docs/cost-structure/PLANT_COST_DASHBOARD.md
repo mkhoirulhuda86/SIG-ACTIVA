@@ -1,6 +1,6 @@
 # Biaya per Plant | Company 7000
 
-In **Cost Structure & Fluktuasi → Biaya per Plant**, each trend series represents one plant, with no top-N limit. Select total, fixed, variable, a GHOPO account group, or a specific G/L account. All plants in scope remain in the legend even if the selected metric has no values for one of them. Click a plant legend item for the active range, or a chart point for one month. The heatmap has an independent total/fixed/variable selector; each populated cell opens the same plant/account drill-down.
+In **Cost Structure & Fluktuasi → Biaya per Plant**, each trend series represents one plant, with no top-N limit. All plants are selected by default. Uncheck individual plants, or use Show All or Hide All; these controls affect only the chart and leave the heatmap and comparisons unchanged. Select total, fixed, variable, a GHOPO account group, or a specific G/L account. All plants in scope remain in the legend even if the selected metric has no values for one of them. Click a plant legend item for the active range, or a chart point for one month. The heatmap has an independent total/fixed/variable selector; each populated cell opens the same plant/account drill-down.
 
 **Bandingkan plant & periode** accepts two independent plant/month pairs, including the same plant across months, different plants in the same month, and different plants across years. Both sides use the same selected metric. Variance is B minus A; blank is not zero and percentages require a positive base.
 

@@ -69,6 +69,7 @@ export default function PlantCostDashboard({canPublish,demo}: {canPublish:boolea
   const [downloadState,setDownloadState] = useState(false)
   const [downloadMonth,setDownloadMonth]=useState('');
   const [revision,setRevision] = useState(0);
+  const [hiddenPlants,setHiddenPlants]=useState<ReadonlySet<string>>(()=>new Set());
   const [downloadError,setDownloadError] = useState('');
   const from=mode==='year'?year+'-01':start, to=mode==='year'?year+'-12':end;
   const query = new URLSearchParams({from,to}).toString();
@@ -99,6 +100,20 @@ export default function PlantCostDashboard({canPublish,demo}: {canPublish:boolea
   const latest=last ? ready?.monthly[last] : undefined;
   const prior=lastIx>0 ? ready?.monthly[ready.months[lastIx-1]] : undefined;
   const delta=latest!=null && prior!=null ? latest-prior : undefined;
+  function changeVisibility(action:string) {
+    setHiddenPlants(previous=>{
+      if(action==='show-all')return new Set();
+      const next=new Set(previous);
+      if(action==='hide-all') {
+        ready?.plants.forEach(p=>next.add(p.code));
+      } else if(next.has(action)) {
+        next.delete(action);
+      } else {
+        next.add(action);
+      }
+      return next;
+    });
+  }
   async function download() {
     if(!chosenDownload)return;
     setDownloadState(true); setDownloadError('');
@@ -146,7 +161,7 @@ export default function PlantCostDashboard({canPublish,demo}: {canPublish:boolea
           {label:'Cakupan closing',value:ready.periods.length+' / '+ready.months.length,hint:ready.plants.length+' plant dalam data closing',Icon:Factory},
         ].map(({label,value,hint,Icon})=><div key={label} className={panel}><p className="flex items-center gap-2 text-sm text-muted-foreground"><Icon size={17} className="text-sky-600"/>{label}</p><p className="mt-2 text-2xl font-bold tabular-nums text-foreground">{value}</p><p className="mt-1 text-xs text-muted-foreground">{hint}</p></div>)}
       </div>
-      <PlantAnalysis report={ready} catalog={periods}/>
+      <PlantAnalysis report={ready} catalog={periods} hiddenPlants={hiddenPlants} onVisibility={changeVisibility}/>
     </>}
     {canPublish && !demo && <Publish onDone={p=>{setPeriods(previous=>[...new Set([...previous,p])]);setYear(p.slice(0,4));setMode('year');setRevision(x=>x+1);}}/>}
   </div>;
