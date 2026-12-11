@@ -50,7 +50,7 @@ export function parseCompany2000Rincian(rows: PersistedSupportRow[]): { ADUM: Si
     const entries = Object.entries(raw).map(([key, value]) => ({ column: Number(key.replace('COLUMN_', '')), label: normalized(value) }));
     const coa = entries.find((entry) => ['G/L ACC', 'G/L ACCOUNT', 'GL ACCOUNT', 'ACCOUNT', 'COA'].includes(entry.label));
     const adum = entries.find((entry) => ['ADM', 'ADUM'].includes(entry.label));
-    const pasar = entries.find((entry) => entry.label === 'PASAR');
+    const pasar = entries.find((entry) => ['PASAR', 'PSR'].includes(entry.label));
     if (coa && adum && pasar) { columns = { coa: coa.column, adum: adum.column, pasar: pasar.column }; continue; }
     if (!columns) continue;
     const coaCode = normalized(cell(row, columns.coa)).match(/^(\d{8})(?:\s|$)/)?.[1];
@@ -83,9 +83,10 @@ export function parseCompany2000SiTotals(rows: PersistedSupportRow[]): Company20
   };
 
   for (const row of ordered) {
-    const label = normalized(cell(row, 1));
+    const raw = rawRecord(row.rawData);
+    const label = normalized(raw.AUDIT_LABEL ?? cell(row, 1));
     if (label !== 'TOTAL ADUM' && label !== 'TOTAL PERNIAGAAN' && label !== 'TOTAL PASAR') continue;
-    const rupiah = decimal(cell(row, 2), `AUDIT_SI row ${row.sourceRowNumber}`).mul(1000).toDecimalPlaces(2);
+    const rupiah = decimal('AUDIT_VALUE' in raw ? raw.AUDIT_VALUE : cell(row, 2), `AUDIT_SI row ${row.sourceRowNumber}`).mul(1000).toDecimalPlaces(2);
     if (label === 'TOTAL ADUM') adumTotal = assignUnique(adumTotal, rupiah, 'ADUM');
     else pasarTotal = assignUnique(pasarTotal, rupiah, 'PASAR');
   }
@@ -113,17 +114,23 @@ export function parseCompany2000Derivative(rows: PersistedSupportRow[]): { detai
   const details: SiSupportAmount[] = [];
   let controlTotal: Prisma.Decimal | null = null;
   let hasNonZeroAmount = false;
+  const hasCompactHeader = derivativeRows.some((row) => ['COST ELEMENT', 'COST ELEMENTS'].includes(normalized(cell(row, 5))));
+  const hasWideRows = derivativeRows.some((row) => /^\s*\d{8}(?:\s|$)/.test(String(cell(row, 29) ?? '')) || normalized(cell(row, 29)) === 'GRAND TOTAL');
+  const compact = hasCompactHeader && !hasWideRows;
   for (const row of derivativeRows) {
-    const label = String(cell(row, 29) ?? '').trim();
+    const label = String(cell(row, compact ? 5 : 29) ?? '').trim();
     const coaCode = label.match(/^\s*(\d{8})(?:\s|$)/)?.[1];
-    const isGrandTotal = normalized(label) === 'GRAND TOTAL';
+    const isGrandTotal = compact ? /^\*+\s*DEBIT$/i.test(label) : normalized(label) === 'GRAND TOTAL';
     if (!coaCode && !isGrandTotal) continue;
 
-    const amount = decimal(cell(row, 30), `AUDIT_CC_DRV row ${row.sourceRowNumber}`);
+    const amount = decimal(cell(row, compact ? 6 : 30), `AUDIT_CC_DRV row ${row.sourceRowNumber}`);
     if (!amount.isZero()) hasNonZeroAmount = true;
 
     if (coaCode) details.push({ sourceRowId: row.id, sourceRowNumber: row.sourceRowNumber, coaCode, amount });
-    else controlTotal = amount;
+    else {
+      if (controlTotal !== null) throw new Error('AUDIT_CC_DRV contains duplicate total controls.');
+      controlTotal = amount;
+    }
   }
 
   const detailTotal = details.reduce((sum, item) => sum.add(item.amount), zero());

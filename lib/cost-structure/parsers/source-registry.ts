@@ -3,9 +3,11 @@ import type { LogicalSourceCode } from './types';
 type Definition = { code: LogicalSourceCode; companies: string[]; required: boolean; aliases: string[] };
 const definitions: Definition[] = [
   { code:'TB', companies:['2000','7000'], required:true, aliases:['TB'] },
-  { code:'CC_PROD', companies:['2000','7000'], required:true, aliases:['CC PROD','CC_PROD'] },
+  { code:'CC_PROD', companies:['2000'], required:false, aliases:['CC PROD','CC_PROD'] },
+  { code:'CC_PROD', companies:['7000'], required:true, aliases:['CC PROD','CC_PROD'] },
   { code:'CC_ADUM', companies:['2000','7000'], required:true, aliases:['CC ADUM','CC_ADUM','CC ADM','CC_ADM'] },
-  { code:'CC_PASAR', companies:['2000','7000'], required:true, aliases:['CC PASAR','CC_PASAR'] },
+  { code:'CC_PASAR', companies:['2000'], required:true, aliases:['CC PASAR','CC_PASAR','CC PSR'] },
+  { code:'CC_PASAR', companies:['7000'], required:true, aliases:['CC PASAR','CC_PASAR'] },
   { code:'CC_WHRPG', companies:['7000'], required:true, aliases:['CC WHRPG','CC_WHRPG','WHRPG'] },
   { code:'COAL', companies:['7000'], required:true, aliases:['COAL','BATU BARA'] },
   { code:'CLINKER_PURCHASE', companies:['7000'], required:true, aliases:['CLINKER PURCHASE','CLINKER_PURCHASE','BELI'] },
@@ -16,7 +18,7 @@ const definitions: Definition[] = [
   // Raw worksheet snapshots remain DB-exportable. Company 2000 Engine 1 V2 additionally
   // adapts persisted Rincian/CC_DRV cells into calculation-support lineage. CC derivatif is
   // period-optional: historical periods before its introduction legitimately have no sheet.
-  { code:'AUDIT_SI', companies:['2000'], required:false, aliases:['SI'] },
+  { code:'AUDIT_SI', companies:['2000'], required:false, aliases:['SI','CS SIG'] },
   // Company 7000 used a single `SI` summary before the workbook was split into GHoPO + DERIV.
   // Persist that historical predecessor under the stable AUDIT_GHOPO logical code so existing
   // Company-7000 summary consumers can distinguish it later by originalSheetName without
