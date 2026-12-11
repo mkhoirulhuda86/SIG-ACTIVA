@@ -67,8 +67,8 @@ function Read-LocalSapProfile {
  if($candidate.openOnDemand -isnot [bool]){throw 'Invalid local SAP profile.'}
  return $candidate
 }
-function Write-Status([string]$state){
- $status=@{state=$state;updatedUtc=[DateTime]::UtcNow.ToString('o');lastContactUtc=$script:lastContact}
+function Write-Status([string]$state,[bool]$sapLoginNeeded=$false){
+ $status=@{state=$state;updatedUtc=[DateTime]::UtcNow.ToString('o');lastContactUtc=$script:lastContact;sapLoginNeeded=$sapLoginNeeded}
  $swap=$statusPath+'.tmp'
  [IO.File]::WriteAllText($swap,(ConvertTo-Json $status -Compress))
  for($try=0;$try -lt 4;$try++){
@@ -82,7 +82,9 @@ function Heartbeat([string]$state){
  $reply=Send-Request @{action='heartbeat';state=$state}
  if($reply.ok -ne $true){throw 'HEARTBEAT_REJECTED'}
  $script:lastContact=[DateTime]::UtcNow.ToString('o')
- Write-Status $state
+ $queued=$reply.PSObject.Properties['hasQueued']
+ $needsLogin=$state -eq 'WAITING_LOGIN' -and $null -ne $script:profile -and $queued -and $queued.Value -is [bool] -and $queued.Value
+ Write-Status $state -sapLoginNeeded $needsLogin
  return $reply
 }
 function Get-SapReadiness([switch]$Open){
