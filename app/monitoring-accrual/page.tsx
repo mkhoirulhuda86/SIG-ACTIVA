@@ -1,6 +1,7 @@
 'use client';
 
 import { toast } from 'sonner';
+import SettlementPreview from './SettlementPreview';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Search, Download, Plus, MoreVertical, X, Edit2, Trash2, Upload, ChevronDown, ChevronRight, TrendingDown, Activity, DollarSign, AlertTriangle } from 'lucide-react';
@@ -3425,6 +3426,7 @@ export default function MonitoringAccrualPage() {
 
         {/* Content Area */}
         <div className="p-4 sm:p-6 md:p-8">
+          {process.env.NEXT_PUBLIC_SETTLEMENT_PREVIEW === "1" && <SettlementPreview />}
           {/* Loading State */}
           {loading ? (
             <div ref={skeletonRef} className="space-y-5">
