@@ -58,6 +58,15 @@ $owns=$false
 $lastContact=$null
 $profile=$null
 $hpp=$catalog.handlers.PSObject.Properties['HPP_EXTRACT']
+# Optional local opt-in; the existing desktop tray still launches the same worker.
+if(-not $SettlementConfigPath -and $uri.AbsoluteUri -ceq 'https://sigactiva.vercel.app/' -and $TokenFile){
+ $installedConfig=Join-Path $PSScriptRoot 'settlement.production.json'
+ if(Test-Path -LiteralPath $installedConfig -PathType Leaf){
+  $SettlementConfigPath=$installedConfig
+  $SettlementWorkRoot=Join-Path $env:LOCALAPPDATA 'SIGActiva\SettlementProductionJobs'
+  $null=New-Item -Path $SettlementWorkRoot -ItemType Directory -Force
+ }
+}
 $settlementOn=$null -ne $SettlementConfigPath -and $SettlementConfigPath -ne ''
 $settlementQueued=$false
 if($settlementOn -and (-not $TokenFile -or $uri.AbsoluteUri -cne 'https://sigactiva.vercel.app/' -or
@@ -93,10 +102,8 @@ function Heartbeat([string]$state){
  $queued=$reply.PSObject.Properties['hasQueued']
  $script:settlementQueued=$false
  if($settlementOn -and $state -ne 'RUNNING'){
-  try{
-   $actual=Invoke-RestMethod -Method Post -Uri ([uri]::new($uri,'/api/settlement-actual/agent')) -Headers @{Authorization=('Bearer '+$token)} -ContentType 'application/json' -Body '{"protocol":1,"action":"heartbeat"}' -TimeoutSec 8 -MaximumRedirection 0
-   $script:settlementQueued=$actual.ok -eq $true -and $actual.hasQueued -eq $true
-  }catch{ $script:settlementQueued=$false }
+  $next=$reply.PSObject.Properties['nextKind']
+  $script:settlementQueued=$null -ne $next -and $next.Value -ceq 'SETTLEMENT_ACTUAL'
  }
  $needsLogin=$state -eq 'WAITING_LOGIN' -and $null -ne $script:profile -and ($script:settlementQueued -or ($queued -and $queued.Value -is [bool] -and $queued.Value))
  Write-Status $state -sapLoginNeeded $needsLogin

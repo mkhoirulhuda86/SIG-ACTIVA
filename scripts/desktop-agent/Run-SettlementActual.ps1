@@ -83,6 +83,7 @@ try{
  $result=@{mode=$req.mode;company=$req.company;year=$req.year;period=$req.period;status='HELD';orders=$null;reason='AGENT_RESULT_MISSING'}
  if(Test-Path -LiteralPath $reportPath) {
   $o=Get-Content -LiteralPath $reportPath -Raw|ConvertFrom-Json
+  if(-not $o.PSObject.Properties['reason']){$null=$result.Remove('reason')}
   foreach($k in @('mode','company','year','period','status','orders','reason','exceptionOrders')){
    if($o.PSObject.Properties[$k]){$result[$k]=$o.$k}
   }
