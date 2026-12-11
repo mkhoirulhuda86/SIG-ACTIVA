@@ -18,6 +18,19 @@ export const costStructureNavigation: CostNavigationItem[] = [
       { id: 'cost-raw-v2-upload', label: 'Upload Raw SAP', href: '/cost-structure/raw-v2/upload' },
     ],
   },
+  { id: 'cost-fluctuation', label: 'Analisis Fluktuasi', href: '/cost-fluctuation' },
+  {
+    id: 'cost-analysis-review',
+    label: 'Analisis & Review',
+    children: [
+      { id: 'cost-commentary', label: 'Commentary', href: '/cost-fluctuation/commentary' },
+      { id: 'cost-review', label: 'Review Analitis', href: '/cost-fluctuation/review' },
+      { id: 'cost-readiness', label: 'Historical Readiness', href: '/cost-fluctuation/readiness' },
+    ],
+  },
+];
+
+export const closingNavigation: CostNavigationItem[] = [
   {
     id: 'cost-cycle',
     label: 'Update Cycle SAP',
@@ -30,16 +43,6 @@ export const costStructureNavigation: CostNavigationItem[] = [
         href: '/cost-structure/cycle/master',
         requireAdmin: true,
       },
-    ],
-  },
-  { id: 'cost-fluctuation', label: 'Analisis Fluktuasi', href: '/cost-fluctuation' },
-  {
-    id: 'cost-analysis-review',
-    label: 'Analisis & Review',
-    children: [
-      { id: 'cost-commentary', label: 'Commentary', href: '/cost-fluctuation/commentary' },
-      { id: 'cost-review', label: 'Review Analitis', href: '/cost-fluctuation/review' },
-      { id: 'cost-readiness', label: 'Historical Readiness', href: '/cost-fluctuation/readiness' },
     ],
   },
 ];
