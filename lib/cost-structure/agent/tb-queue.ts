@@ -8,8 +8,10 @@ import { parseTbSourceMode, parseTbJobScope, tbCompactReady, tbPreviewReady, TB_
 
 type Queryable = Pick<typeof prisma,'$queryRaw'|'$executeRaw'>;
 type Pending = TbJobScope & {id:string;createdAt:Date};
+import {archiveTbEnabled, signTbWorkbookUpload, tbArchivePath, verifyTbWorkbook} from './tb-archive';
 import type { DesktopMaster } from './desktop-workbook';
 type Result = Pending & {status:string; leaseHash:string|null; leaseUntil:Date|null; resultHash:string|null; compactPlan:DesktopMaster|null; summary:unknown};
+type ArchivedWorkbook = { sha256:string; size:number; sourceWithSeparateAdjustments:boolean };
 export const compactTbEnabled=()=>tbCompactReady(process.env);
 export const tbEnabled=()=>compactTbEnabled()||tbPreviewReady(process.env);
 export const validTbId=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(x);
@@ -48,7 +50,7 @@ export async function claimTb(tx:Queryable,id:string,compactCapable=false){
     WHERE id=(SELECT id FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED' AND ((NOT ${compactTbEnabled()} AND "compactPlan" IS NULL) OR (${compactCapable} AND "compactPlan" IS NOT NULL)) ORDER BY "createdAt",id LIMIT 1)
     RETURNING id,"companyCode","fiscalYear","fiscalPeriod","createdAt","compactPlan"`;
   if(!row)return null;
-  return {id:row.id, kind:TB_EXTRACT_KIND, parameters:{companyCode:row.companyCode,fiscalYear:row.fiscalYear,fiscalPeriod:row.fiscalPeriod,...(row.compactPlan?{compactPlan:row.compactPlan}:{})},lease,leaseUntil:leaseUntil.toISOString()};
+  return {id:row.id, kind:TB_EXTRACT_KIND, parameters:{companyCode:row.companyCode,fiscalYear:row.fiscalYear,fiscalPeriod:row.fiscalPeriod,...(row.compactPlan?{compactPlan:row.compactPlan,...(archiveTbEnabled()?{archiveRequired:true}:{})}:{})},lease,leaseUntil:leaseUntil.toISOString()};
 }
 
 function scopedHash(bytes:Buffer){return createHash('sha256').update(bytes).digest('hex');}
@@ -64,6 +66,16 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
     if(!row?.leaseHash||!equalHash(row.leaseHash,leaseHash))throw new AgentError('Invalid TB job or lease',409);
     const complete=b.action==='complete';
     if(compactTbEnabled()&&!row.compactPlan)throw new AgentError('Compact preview requires a pinned job plan.',409);
+    if(b.action==='prepareWorkbook'){
+      if(!archiveTbEnabled()||!row.compactPlan||row.status!=='RUNNING'||!row.leaseUntil||row.leaseUntil.valueOf()<=Date.now())
+        throw new AgentError('Workbook staging atau lease tidak aktif.',409);
+      if(typeof b.sourceSha256!=='string')throw new AgentError('Identitas workbook tidak valid.',400);
+      const path=tbArchivePath(row.compactPlan.scope,jobId,b.sourceSha256);
+      const prior=(row.summary as {archiveDigest?:string}|null)?.archiveDigest;
+      if(prior&&prior!==b.sourceSha256)throw new AgentError('Sudah ada workbook berbeda untuk job ini.',409);
+      if(!prior)await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET summary=${JSON.stringify({archiveDigest:b.sourceSha256})}::jsonb WHERE id=${jobId}::uuid`;
+      return {id:jobId,...await signTbWorkbookUpload(path)};
+    }
     if(row.compactPlan && complete){
       if(!compactTbEnabled())throw new AgentError('Compact staging is disabled',404);
       if(typeof b.compactJson!=='string'||typeof b.sha256!=='string'||!/^([a-f0-9]{64})$/.test(b.sha256)||
@@ -80,21 +92,32 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
         if(!now||now.mappingSha256!==plan.mappingSha256||now.adjustmentSha256!==plan.adjustmentSha256)
           throw new AgentError('Mapping or corrections changed; request a fresh job.',409);
       }
+      const archive=archiveTbEnabled();
+      if(archive&&row.status==='REVIEW'&&(row.summary as {workbook?:ArchivedWorkbook}|null)?.workbook?.sha256!==b.sourceSha256)
+        throw new AgentError('Workbook untuk revisi ini belum tersedia.',409);
+      const sourceSha256=b.sourceSha256;
+      if(archive&&row.status==='RUNNING'&&(row.summary as {archiveDigest?:string}|null)?.archiveDigest!==sourceSha256)
+        throw new AgentError('Upload workbook belum disiapkan untuk job ini.',409);
       const {acceptCompactCostCandidate}=await import('./compact-candidate');
       try{
         const accepted=await acceptCompactCostCandidate({id:jobId,status:row.status==='REVIEW'?'REVIEW':'RUNNING',
           current:row.summary as Parameters<typeof acceptCompactCostCandidate>[0]['current'],
           identity:{scope:row.compactPlan.scope,sourceSha256:b.sourceSha256,...plan}},b.compactJson,b.sha256,
           async({metadata,compactJson})=>{
+            const workbook:ArchivedWorkbook|undefined=archive?{
+              sha256:sourceSha256,
+              size:await verifyTbWorkbook(tbArchivePath(row.compactPlan!.scope,jobId,sourceSha256)),
+              sourceWithSeparateAdjustments:row.compactPlan!.adjustments.length>0,
+            }:undefined;
             const written=await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs
               SET status='REVIEW',"leaseUntil"=NULL,"completedAt"=now(),"resultHash"=${metadata.digest},
-              "compactPacket"=${compactJson},summary=${JSON.stringify({...metadata,reviewOnly:true,sourceMode:b.mode})}::jsonb
+              "compactPacket"=${compactJson},summary=${JSON.stringify({...metadata,reviewOnly:true,sourceMode:b.mode,...(workbook?{workbook}:{})})}::jsonb
               WHERE id=${jobId}::uuid AND status='RUNNING' AND "leaseUntil">now()`;
             return written===1?'STAGED':'STALE';
           });
         return {id:jobId,...accepted};
       }catch(e){
-        if(e && typeof e==='object'&&'code' in e)throw e;
+        if(e instanceof AgentError||(e && typeof e==='object'&&'code' in e))throw e;
         throw new AgentError(e instanceof Error&&e.message==='The job lease or input revision changed before review.'
           ? e.message : 'Paket hasil atau versi job tidak valid untuk review.',409);
       }
@@ -109,7 +132,7 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
       return {id:jobId,status:'QUEUED'};
     }
     if(b.action==='fail'){
-      const reason=typeof b.code==='string'&&['SCRIPT_FAILED','SCRIPT_TIMEOUT','INVALID_OUTPUT'].includes(b.code)?b.code:'SCRIPT_FAILED';
+      const reason=typeof b.code==='string'&&['SCRIPT_FAILED','SCRIPT_TIMEOUT','INVALID_OUTPUT','WORKBOOK_ARCHIVE_FAILED'].includes(b.code)?b.code:'SCRIPT_FAILED';
       await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET status='FAILED',"leaseUntil"=NULL,"completedAt"=now(),summary=${JSON.stringify({reason})}::jsonb WHERE id=${jobId}::uuid`;
       return {id:jobId,status:'FAILED'};
     }

@@ -10,6 +10,7 @@ import {AUTO_FILL_NOTE} from '@/lib/hpp/agent-history';
 import {actualConfig,actualDesktopHistory,actualDesktopState} from '@/lib/settlement/actual-queue';
 import {claimTb, compactTbEnabled, handleTbAgent, tbEnabled, tbHistory, tbState} from '@/lib/cost-structure/agent/tb-queue';
 import {TB_EXTRACT_KIND} from '@/lib/cost-structure/agent/tb-preview';
+import {archiveTbEnabled} from '@/lib/cost-structure/agent/tb-archive';
 import type { Prisma } from '@prisma/client';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
@@ -28,7 +29,7 @@ export async function POST(req:NextRequest){
    }
    if(b.action!=='poll'&&b.action!=='heartbeat')throw new AgentError('Invalid compact agent action',400);
    if(b.action==='heartbeat'&&!isAgentState(b.state))throw new AgentError('Invalid agent state',400);
-   const capable=b.tbCapable===true&&b.tbCompactCapable===true;
+   const capable=b.tbCapable===true&&b.tbCompactCapable===true&&(!archiveTbEnabled()||b.tbArchiveCapable===true);
    return reply(await prisma.$transaction(async tx=>{
     const active=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{lastSeenAt:now,
       runtimeState:b.action==='heartbeat'?String(b.state):'READY'}});

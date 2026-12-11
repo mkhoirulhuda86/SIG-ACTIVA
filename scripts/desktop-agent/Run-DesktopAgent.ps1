@@ -64,6 +64,7 @@ if($PreviewBypassFile){
 function Send-Request($payload){
  $payload.protocol=1
  $payload.tbCompactCapable=$tbCompactCapable
+ $payload.tbArchiveCapable=$tbCompactCapable
  if($tbCapable){$payload.tbCapable=$true}
  $json=ConvertTo-Json -InputObject $payload -Depth 15 -Compress
  Invoke-RestMethod -Method Post -Uri $endpoint -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 15 -MaximumRedirection 0
@@ -233,6 +234,26 @@ try{
        $sourceHash=(Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant()
        $digest=(Get-FileHash -LiteralPath $packet -Algorithm SHA256).Hash.ToLowerInvariant()
        $result=@{scope=$tbScope;mode=$tbConfig.mode;sha256=$digest;sourceSha256=$sourceHash;compactJson=$compactJson}
+       $archive=$tb.PSObject.Properties['archiveRequired']
+       if($null -ne $archive -and $archive.Value -eq $true){
+        if((Get-Item -LiteralPath $out).Length -gt 25MB){throw 'INVALID_OUTPUT'}
+        try {
+         $slot=Send-Result @{action='prepareWorkbook';kind=$job.kind;jobId=$job.id;lease=$job.lease;sourceSha256=$sourceHash}
+         $ready=$slot.PSObject.Properties['alreadyUploaded']
+         if($null -eq $ready -or $ready.Value -ne $true){
+          $upload=[Uri]$slot.uploadUrl
+          $expected="/storage/v1/object/upload/sign/cost-tb-workbooks-preview/$($tbScope.companyCode)/$($tbScope.fiscalYear)/$($tbScope.fiscalPeriod)/$($job.id)/$sourceHash.xlsx"
+          if($upload.Scheme -cne 'https' -or $upload.Authority -cne 'hrphqahroytajufkfkxg.supabase.co' -or $upload.UserInfo -or $upload.Fragment -or $upload.AbsolutePath -cne $expected -or -not $upload.Query.StartsWith('?token=')){throw 'Invalid workbook target.'}
+          try {
+           $null=Invoke-WebRequest -Method Put -Uri $upload -InFile $out -ContentType 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' -Headers @{'x-upsert'='false'} -TimeoutSec 90 -MaximumRedirection 0 -UseBasicParsing
+          }catch{
+           $response=$_.Exception.Response
+           if($null -eq $response -or [int]$response.StatusCode -notin @(400,409)){throw}
+           # A conflicting upload must still pass the API's digest verification.
+          }
+         }
+        }catch{throw 'WORKBOOK_ARCHIVE_FAILED'}
+       }
       }else{
        if(-not (Test-Path -LiteralPath $out -PathType Leaf) -or (Get-Item -LiteralPath $out).Length -gt 2MB){throw 'INVALID_OUTPUT'}
        $bytes=[IO.File]::ReadAllBytes($out)
@@ -290,7 +311,7 @@ try{
       $null=Heartbeat $state
      }else{
       $code='LOCAL_ERROR'
-      if($_.Exception.Message -in @('SCRIPT_TIMEOUT','SCRIPT_FAILED','INVALID_OUTPUT')){$code=$_.Exception.Message}
+      if($_.Exception.Message -in @('SCRIPT_TIMEOUT','SCRIPT_FAILED','INVALID_OUTPUT','WORKBOOK_ARCHIVE_FAILED')){$code=$_.Exception.Message}
       $null=Send-Request @{action='fail';kind=$job.kind;jobId=$job.id;lease=$job.lease;code=$code}
       Write-Warning "Extraction failed: $code"
      }

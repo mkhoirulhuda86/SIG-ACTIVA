@@ -7,6 +7,7 @@ import ts from 'typescript';
 import * as XLSX from 'xlsx';
 import {createRequire} from 'node:module';
 import {PGlite} from '@electric-sql/pglite';
+import {makeWorkbookArchiveHandler} from '../supabase/functions/tb-preview-workbooks/handler.mjs';
 
 const dynamicRequire=createRequire(import.meta.url);
 process.env.TS_NODE_COMPILER_OPTIONS=JSON.stringify({module:'CommonJS',moduleResolution:'node'});
@@ -53,7 +54,7 @@ function adapter(db){
   hppSyncJob:{updateMany:async()=>({count:0}),count:async()=>0,findFirst:async()=>null,findMany:async()=>[]},
   costTbAgentJob:{
    findFirst:async({where})=>(await query('select "compactPacket","resultHash" from cost_tb_agent_jobs where id=$1 and "requestedById"=$2 and status=$3',[where.id,where.requestedById,where.status])).rows[0]??null,
-   findUnique:async({where})=>(await query('select "objectKey","companyCode","fiscalYear","fiscalPeriod",status from cost_tb_agent_jobs where id=$1',[where.id])).rows[0]??null},
+   findUnique:async({where})=>(await query('select "objectKey","companyCode","fiscalYear","fiscalPeriod","requestedById",status,summary from cost_tb_agent_jobs where id=$1',[where.id])).rows[0]??null},
   $queryRaw:async(parts,...params)=>(await query(sql(parts,params),params)).rows,
   $executeRaw:async(parts,...params)=>(await query(sql(parts,params),params)).affectedRows,
  };
@@ -75,14 +76,50 @@ const costStructureStorage={
  upload:async(k,bytes)=>{assert(!files.has(k));files.set(k,Buffer.from(bytes));},
  download:async k=>{assert(files.has(k));return files.get(k);},
 };
+const archived=new Map(), storageOrigin='https://hrphqahroytajufkfkxg.supabase.co', originalFetch=globalThis.fetch;
+const bucket='cost-tb-workbooks-preview';
+const tokenStub='fixture-token';
+const mockStorage=async (url,init)=>{
+ if(typeof url!=='string'||!url.startsWith(storageOrigin+'/'))return originalFetch(url,init);
+ const link=new URL(url);
+ const entry=link.pathname.match(/^(?:\/storage\/v1)\/object\/(upload\/sign|authenticated|sign)\/([^/]+)\/(.+)$/);
+ assert(entry&&entry[2]===bucket,'unexpected storage resource');
+ const [,action,,path]=entry, key=archived.get(path);
+ if(action==='upload/sign'&&init?.method==='PUT'){
+  assert.equal(link.searchParams.get('token'),tokenStub);
+  assert.equal(init.headers?.authorization,undefined);
+  if(key)return Response.json({}, {status:409});
+  archived.set(path,Buffer.from(init.body));
+  return Response.json({});
+ }
+ if(action==='sign'&&init?.method!=='POST'){
+  assert.equal(link.searchParams.get('token'),tokenStub);
+  return new Response(key??null,{status:key?200:404});
+ }
+ assert.equal(init.redirect,'error');assert.equal(init.headers.apikey,'fixture-only-secret');
+ if(action==='upload/sign'){
+  if(key)return Response.json({}, {status:409});
+  return Response.json({url:'/object/upload/sign/'+bucket+'/'+path+'?token='+tokenStub});
+ }
+ if(action==='sign'){
+  assert.equal(JSON.parse(init.body).expiresIn,60);
+  return key?Response.json({signedURL:'/object/sign/'+bucket+'/'+path+'?token='+tokenStub}):Response.json({},{status:404});
+ }
+ return new Response(init?.method==='HEAD'?null:key??null, {status:key?200:404});
+};
+const mockAccess='1'.repeat(64);
+const edge=makeWorkbookArchiveHandler({accessDigest:sha(mockAccess),storageKey:'fixture-only-secret',request:mockStorage});
+globalThis.fetch=(url,init)=>typeof url==='string'&&url===storageOrigin+'/functions/v1/tb-preview-workbooks'
+ ?edge(new Request(url,init)):mockStorage(url,init);
+const archive=load('./lib/cost-structure/agent/tb-archive.ts',{'server-only':{},'@/lib/hpp/agent-server':agentServer});
 const tbQueue=load('./lib/cost-structure/agent/tb-queue.ts',{
  'node:crypto':{createHash,randomUUID},'./tb-workbook-period':period,'@/lib/prisma':{prisma},
  '@/lib/hpp/agent-server':agentServer,'@/lib/cost-structure/parsers':parser,
- '@/lib/cost-structure/storage/supabase-storage':{costStructureStorage},'./tb-preview':tbPreview,'./desktop-master':{loadDesktopMaster:async()=>assignedMaster},'./desktop-workbook':desktopLocal,'./compact-candidate':compactCandidate,
+ '@/lib/cost-structure/storage/supabase-storage':{costStructureStorage},'./tb-preview':tbPreview,'./desktop-master':{loadDesktopMaster:async()=>assignedMaster},'./desktop-workbook':desktopLocal,'./compact-candidate':compactCandidate,'./tb-archive':archive,
 });
 const common={
  '@/lib/prisma':{prisma},'@/lib/hpp/agent-server':agentServer,
- '@/lib/cost-structure/agent/tb-queue':tbQueue,'@/lib/cost-structure/agent/tb-preview':tbPreview,
+ '@/lib/cost-structure/agent/tb-queue':tbQueue,'@/lib/cost-structure/agent/tb-archive':archive,'@/lib/cost-structure/agent/tb-preview':tbPreview,
  '@/lib/cost-structure/auth':{requireCostStructurePrepare:async req=>req.headers.get('x-smoke-finance')==='fixture-only'?{user:{uid:1}}:{error:new Response(null,{status:401})}},
  '@/lib/cost-structure/storage/supabase-storage':{costStructureStorage},
 };
@@ -156,9 +193,13 @@ async function run(){
    ['Umum & Administrasi'],['Bahan Penolong','0.001'],['Total Adum','0.001'],
    ['Pemasaran'],['Perniagaan','0.001'],['Total Perniagaan','0.001'],
  ]),'SI');
+ const formulaSheet=XLSX.utils.aoa_to_sheet([['Adjustment trace',12],['Subtotal',0]]);
+ formulaSheet.B2={t:'n',v:24,f:'B1*2',z:'#,##0.00'};
+ XLSX.utils.book_append_sheet(compactBook,formulaSheet,'Kontrol Formula');
  const raw=XLSX.write(compactBook,{type:'buffer',bookType:'xlsx'});
  const packet=await desktopLocal.calculateLocalTbWorkbook(raw,cj.parameters.compactPlan);
  assert.equal(packet.body.companyTotal,'2.00');
+ assert.equal((await fetch(base+humanPath+'/'+cj.id+'/workbook',{headers:fin})).status,404);
  const cb={kind:'COST_TB_EXTRACT',jobId:cj.id,lease:cj.lease,mode:'LOCAL_FIXTURE',
    compactJson:packet.packageJson,sha256:packet.packageSha256,sourceSha256:sha(raw)};
  assert.equal((await ask('complete',cb,otherToken)).status,409);
@@ -173,9 +214,49 @@ async function run(){
  assert.equal(dl.status,200);assert.equal(await dl.text(),packet.packageJson);
  assert.equal(files.size,1,'compact job must not write to workbook storage');
  assert.equal((await database.query('select count(*) as n from cost_tb_agent_jobs where "compactPacket" is not null')).rows[0].n,1);
+ Object.assign(process.env,{COST_TB_ARCHIVE_ENABLED:'true',COST_TB_PREVIEW_ARCHIVE_ACCESS:mockAccess});
+ const edgeUrl=storageOrigin+'/functions/v1/tb-preview-workbooks';
+ assert.equal((await fetch(edgeUrl,{method:'POST',body:'{}'})).status,401);
+ assert.equal((await fetch(edgeUrl,{method:'POST',headers:{'x-tb-archive-access':mockAccess},body:JSON.stringify({action:'download',path:'../other.xlsx'})})).status,400);
+ const originalWorkbookMissing=await fetch(base+humanPath+'/'+cj.id+'/workbook',{headers:fin});
+ assert.equal(originalWorkbookMissing.status,404,'old compact jobs must not appear to contain a workbook');
+ await post(humanPath,{deviceId,scope:compactScope},fin);
+ assert.equal((await ask('poll',{tbCompactCapable:true})).data.job,null,'old agent must not claim archive job');
+ const newJob=(await ask('poll',{tbCompactCapable:true,tbArchiveCapable:true})).data.job;
+ assert.equal(newJob.parameters.archiveRequired,true);
+ const next={...cb,jobId:newJob.id,lease:newJob.lease};
+ assert.equal((await ask('complete',next)).status,409);
+ assert.equal((await ask('prepareWorkbook',next,otherToken)).status,409);
+ const slot=await ask('prepareWorkbook',next);
+ assert.equal(slot.status,200,JSON.stringify(slot));
+ assert.equal((await ask('prepareWorkbook',{...next,sourceSha256:'b'.repeat(64)})).status,409);
+ assert.equal((await ask('complete',next)).status,409);
+ const path=new URL(slot.data.uploadUrl).pathname.split(bucket+'/')[1];
+ const wrong=Buffer.from(raw);wrong[wrong.byteLength-1]^=1;
+ archived.set(path,wrong);
+ assert.equal((await ask('complete',next)).status,409,'storage bytes must match the packet source digest');
+ archived.delete(path);
+ assert.equal((await fetch(slot.data.uploadUrl,{method:'PUT',body:raw})).status,200);
+ assert.equal((await ask('prepareWorkbook',next)).data.alreadyUploaded,true);
+ assert.equal((await ask('complete',next)).status,200);
+ assert.equal((await ask('complete',next)).data.duplicate,true);
+ assert.equal(archived.size,1);
+ const link=base+humanPath+'/'+newJob.id+'/workbook';
+ assert.equal((await fetch(link,{redirect:'manual'})).status,401);
+ const redirect=await fetch(link,{headers:fin,redirect:'manual'});
+ assert.equal(redirect.status,303);
+ assert.equal(new URL(redirect.headers.get('location')).searchParams.get('download'),'TB-2000-2026-10.xlsx');
+ const downloaded=await fetch(redirect.headers.get('location'));
+ const downloadBytes=Buffer.from(await downloaded.arrayBuffer());
+ assert(downloadBytes.equals(raw));
+ const reopened=XLSX.read(downloadBytes,{type:'buffer',cellNF:true});
+ assert.equal(reopened.Sheets['Kontrol Formula'].B2.f,'B1*2');
+ assert.equal(reopened.Sheets['Kontrol Formula'].B2.z,'#,##0.00');
+ assert.equal((await database.query('select count(*) as n from cost_tb_agent_jobs where "compactPacket" is not null')).rows[0].n,2);
  process.env.VERCEL_ENV='production';
+ assert.equal((await fetch(link,{headers:fin,redirect:'manual'})).status,404);
  assert.equal((await post(humanPath,{deviceId,scope},fin)).status,404);
  assert.equal((await ask('complete',result)).status,404);
- console.log('HTTP_SMOKE_PASS: request → queue → device poll → workbook → review → byte-identical download; compact: workbook parsed locally → packet → one review result (no Excel upload); no activation; retries and isolation enforced');
+ console.log('HTTP_SMOKE_PASS: request → queue → device poll → workbook → review → byte-identical download; compact: local workbook → packet + original private archive; signed download byte-identical; stale revisions, foreign devices, missing files and wrong bytes rejected; no activation');
 }
 try{await run();}finally{await new Promise(r=>server.close(r));await database.close();}
