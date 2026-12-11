@@ -53,8 +53,8 @@ export default function MonitoringRekonsiliasiGroupPage() {
               <p className="mt-1 text-xs text-muted-foreground">Ringkasan progres dan tindak lanjut rekonsiliasi group.</p>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[640px] text-left text-sm" data-no-column-filters="true">
-                <thead className="bg-red-700 text-white">
+              <table className="w-full min-w-[640px] text-left text-sm">
+                <thead>
                   <tr>{['Periode', 'Perusahaan', 'Counterparty', 'Selisih (Rp)', 'Status', 'Tindak lanjut'].map(label => <th key={label} scope="col" className="whitespace-nowrap px-4 py-3 font-semibold">{label}</th>)}</tr>
                 </thead>
                 <tbody>
