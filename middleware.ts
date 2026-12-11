@@ -110,8 +110,11 @@ export async function middleware(request: NextRequest) {
       return applySecurityHeaders(NextResponse.redirect(new URL(adjustmentPage, request.url)));
     }
     const compact=process.env.COST_TB_COMPACT_ENABLED==='true';
+    const resultPath=pathname.match(/^\/api\/cost-structure\/tb-sync\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/(compact|workbook)$/);
+    const canReadResult=method==='GET'&&(resultPath?.[1]==='compact'||
+      (resultPath?.[1]==='workbook'&&process.env.COST_TB_ARCHIVE_ENABLED==='true'));
     const compactPath=compact && (pathname==='/api/desktop-agent'||pathname==='/cost-structure/upload'||
-      pathname==='/api/cost-structure/tb-sync'||/^\/api\/cost-structure\/tb-sync\/[a-f0-9-]{36}\/compact$/.test(pathname));
+      pathname==='/api/cost-structure/tb-sync'||canReadResult);
     if (!compactPath && ![adjustmentPage, '/api/cost-structure/periods/1/adjustments',
       '/login', '/api/auth/login', '/api/auth/logout'].includes(pathname)) {
       return applySecurityHeaders(new NextResponse('Tidak tersedia di preview ini.', { status: 404 }));

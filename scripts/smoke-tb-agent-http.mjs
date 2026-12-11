@@ -60,7 +60,7 @@ function adapter(db){
  };
 }
 const prisma={...adapter(database),$transaction:async(arg)=>typeof arg==='function'?database.transaction(tx=>arg(adapter(tx))):Promise.all(arg)};
-class NextResponse extends Response {static json(body,init){return new Response(JSON.stringify(body),{...init,headers:{...init?.headers,'content-type':'application/json'}});}}
+class NextResponse extends Response {static next(){return new NextResponse(null,{status:200});} static json(body,init){return new Response(JSON.stringify(body),{...init,headers:{...init?.headers,'content-type':'application/json'}});}}
 const agentServer=load('./lib/hpp/agent-server.ts',{
  'node:crypto':{createHash,randomBytes,timingSafeEqual},'next/server':{NextResponse},'@/lib/prisma':{prisma},
  '@/lib/session':{},'./access':{},
@@ -117,6 +117,11 @@ const tbQueue=load('./lib/cost-structure/agent/tb-queue.ts',{
  '@/lib/hpp/agent-server':agentServer,'@/lib/cost-structure/parsers':parser,
  '@/lib/cost-structure/storage/supabase-storage':{costStructureStorage},'./tb-preview':tbPreview,'./desktop-master':{loadDesktopMaster:async()=>assignedMaster},'./desktop-workbook':desktopLocal,'./compact-candidate':compactCandidate,'./tb-archive':archive,
 });
+const {middleware}=load('./middleware.ts',{
+ 'next/server':{NextResponse},
+ '@/lib/session':{getSessionCookieName:()=> 'finance',verifySessionToken:async token=>token==='fixture-only'?{role:'STAFF_ACCOUNTING'}:null},
+ '@/lib/hpp/access':{canReadHpp:()=>true,isHppPath:()=>false,canManageHpp:()=>true,HPP_MANAGE_ROUTE:'/hpp-cost-intelligence/sap-sync'},
+});
 const common={
  '@/lib/prisma':{prisma},'@/lib/hpp/agent-server':agentServer,
  '@/lib/cost-structure/agent/tb-queue':tbQueue,'@/lib/cost-structure/agent/tb-archive':archive,'@/lib/cost-structure/agent/tb-preview':tbPreview,
@@ -156,6 +161,10 @@ function fixture(scope){
  for(const s of ['cc_adm','cc_psr'])app(s,[['Cost Elements','Act. Costs'],['61110001 Example',1],['* Debit',1]]);
  app('Rincian Biaya',[['G/L acc','ADM','PSR'],['61110001',1,0]]);
  return XLSX.write(w,{type:'buffer',bookType:'xlsx'});
+}
+async function gate(path,method='GET',session){
+ const url=new URL(base+path);
+ return middleware({url:url.href,nextUrl:url,method,headers:new Headers(),cookies:{get:()=>session?{value:session}:undefined}});
 }
 async function run(){
  assert.equal((await post(humanPath,{deviceId,scope},{})).status,401);
@@ -218,6 +227,15 @@ async function run(){
  const edgeUrl=storageOrigin+'/functions/v1/tb-preview-workbooks';
  assert.equal((await fetch(edgeUrl,{method:'POST',body:'{}'})).status,401);
  assert.equal((await fetch(edgeUrl,{method:'POST',headers:{'x-tb-archive-access':mockAccess},body:JSON.stringify({action:'download',path:'../other.xlsx'})})).status,400);
+ const goodPath=humanPath+'/'+cj.id+'/workbook';
+ const good=await gate(goodPath,'GET','fixture-only'); assert.equal(good.status,200);
+ assert.equal((await gate(goodPath)).status,401);
+ assert.equal((await gate(goodPath,'PUT','fixture-only')).status,404);
+ assert.equal((await gate(goodPath+'/other','GET','fixture-only')).status,404);
+ assert.equal((await gate('/api/cost-structure/production-only','GET','fixture-only')).status,404);
+ process.env.COST_TB_ARCHIVE_ENABLED='false';
+ assert.equal((await gate(goodPath,'GET','fixture-only')).status,404);
+ process.env.COST_TB_ARCHIVE_ENABLED='true';
  const originalWorkbookMissing=await fetch(base+humanPath+'/'+cj.id+'/workbook',{headers:fin});
  assert.equal(originalWorkbookMissing.status,404,'old compact jobs must not appear to contain a workbook');
  await post(humanPath,{deviceId,scope:compactScope},fin);
