@@ -1,6 +1,7 @@
 'use client';
 
 import { toast } from 'sonner';
+import SettlementPreview from './SettlementPreview';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Search, Download, Plus, MoreVertical, X, Edit2, Trash2, Upload, ChevronDown, ChevronRight, TrendingDown, Activity, DollarSign, AlertTriangle } from 'lucide-react';
@@ -291,6 +292,7 @@ export default function MonitoringAccrualPage() {
   const [showImportGlobalModal, setShowImportGlobalModal] = useState(false);
   const [uploadingGlobalExcel, setUploadingGlobalExcel] = useState(false);
   const [showImportExcelModal, setShowImportExcelModal] = useState(false);
+  const [showSettlement, setShowSettlement] = useState(false);
   const [uploadingImportExcel, setUploadingImportExcel] = useState(false);
   const [expandedCostElements, setExpandedCostElements] = useState<Set<string>>(new Set());
   const [selectedRealisasiIds, setSelectedRealisasiIds] = useState<Set<number>>(new Set());
@@ -3425,6 +3427,7 @@ export default function MonitoringAccrualPage() {
 
         {/* Content Area */}
         <div className="p-4 sm:p-6 md:p-8">
+          {process.env.NEXT_PUBLIC_SETTLEMENT_PREVIEW === "1" && <SettlementPreview open={showSettlement} onClose={() => setShowSettlement(false)} />}
           {/* Loading State */}
           {loading ? (
             <div ref={skeletonRef} className="space-y-5">
@@ -3531,11 +3534,16 @@ export default function MonitoringAccrualPage() {
                       ...(canEdit ? [
                         { label: 'Import Accrual',    icon: <Upload size={13}/>,   onClick: () => setShowImportExcelModal(true) },
                         { label: 'Import Realisasi',  icon: <Upload size={13}/>,   onClick: () => setShowImportGlobalModal(true) },
+                        ...(process.env.NEXT_PUBLIC_SETTLEMENT_PREVIEW === "1" ? [
+                          { label: 'Settlement SAP', icon: <Activity size={13}/>, onClick: () => setShowSettlement(true) },
+                        ] : []),
                       ] : []),
                       { label: 'Per Item',          icon: <Download size={13}/>, onClick: handleDownloadAllItemsReport },
                       { label: 'Export Global',     icon: <Download size={13}/>, onClick: handleDownloadGlobalReport },
                     ].map((btn, i) => (
                       <button key={i}
+                        aria-label={btn.label}
+                        title={btn.label}
                         onClick={btn.onClick}
                         className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-[11px] font-semibold transition-all duration-200 active:scale-95"
                         style={{ backgroundColor: '#dc2626', color: 'white' }}

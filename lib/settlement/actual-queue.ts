@@ -1,0 +1,132 @@
+import { randomUUID } from 'node:crypto';
+import { prisma } from '@/lib/prisma';
+import { AgentError, secret, sha } from '@/lib/hpp/agent-server';
+import { actualSummary } from './actual-result';
+import type { ActualCompany, ActualScope } from './actual-result';
+
+export type ActualConfig = {deviceId:string; companies:ActualCompany[]; dailyEnabled?:boolean};
+type Row = ActualScope & {id:string; status:string; preparedOrderCount:number|null; postingGrantedAt:Date|null};
+const validId=(v:string)=>/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v);
+const validHash=(v:string)=>/^[a-f0-9]{64}$/.test(v);
+function productionDatabaseMatches(value: string | undefined) {
+  try {
+    const ref='qkduwopjxagzcdvzsddf';
+    const t=new URL(value??'');
+    return ['postgres:','postgresql:'].includes(t.protocol) &&
+      (t.hostname==='db.'+ref+'.supabase.co' ||
+       (t.hostname.endsWith('.pooler.supabase.com') && decodeURIComponent(t.username).endsWith('.'+ref)));
+  } catch {return false;}
+}
+export function actualConfig(env=process.env):ActualConfig|null {
+  if (env.VERCEL!=='1'||env.VERCEL_ENV!=='production'||env.SETTLEMENT_ACTUAL_ENABLED!=='1'||!productionDatabaseMatches(env.DATABASE_URL))return null;
+  const deviceId=env.SETTLEMENT_ACTUAL_DEVICE_ID;
+  // Scope must be explicit. A preview can never arm the actual runner.
+  const values=env.SETTLEMENT_ACTUAL_COMPANIES?.split(',')??[];
+  if(!deviceId||!validId(deviceId)||!values.length||values.some(v=>v!=='2000'))return null;
+  return {deviceId,companies:[...new Set(values)] as ActualCompany[]};
+}
+function checkPeriod(cfg:ActualConfig, scope:ActualScope) {
+  if(!cfg.companies.includes(scope.company)||!Number.isInteger(scope.year)||scope.year<2000||scope.year>2099||
+    !Number.isInteger(scope.period)||scope.period<1||scope.period>16)throw new AgentError('Cakupan posting belum diizinkan.',400);
+}
+async function expire(cfg:ActualConfig){
+  await prisma.$executeRaw`UPDATE public."SettlementActualJob" SET status='UNVERIFIED',"leaseHash"=NULL,"leaseUntil"=NULL,"updatedAt"=now()
+    WHERE "deviceId"=${cfg.deviceId} AND status IN ('RUNNING','POSTING') AND "leaseUntil"<=now()`;
+  await prisma.$executeRaw`UPDATE public."SettlementActualJob" SET status='EXPIRED',"updatedAt"=now()
+    WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED' AND "workDate"<(now() AT TIME ZONE 'Asia/Jakarta')::date`;
+
+}
+export async function readActual(cfg:ActualConfig) {
+  await expire(cfg);
+  return prisma.$queryRaw`SELECT id,company,year,period,source,status,result,"createdAt","updatedAt" FROM public."SettlementActualJob"
+    WHERE "deviceId"=${cfg.deviceId} ORDER BY "createdAt" DESC LIMIT 30`;
+}
+export async function enqueueActual(cfg:ActualConfig, actor:number, scope:ActualScope){
+  checkPeriod(cfg,scope);await expire(cfg);
+  const id=randomUUID();
+  const [row]=await prisma.$queryRaw<{id:string;status:string}[]>`INSERT INTO public."SettlementActualJob"
+    (id,"deviceId","requestedBy",company,year,period,"workDate")
+    VALUES (${id}::uuid,${cfg.deviceId},${actor},${scope.company},${scope.year},${scope.period},(now() AT TIME ZONE 'Asia/Jakarta')::date)
+    ON CONFLICT DO NOTHING RETURNING id,status`;
+  if(!row) throw new AgentError('Sudah ada permintaan posting untuk company dan periode ini hari ini. Periksa hasilnya, jangan kirim ulang.',409);
+  return row;
+}
+export async function heartbeatActual(cfg:ActualConfig) {
+  await expire(cfg);
+  const [row]=await prisma.$queryRaw<{pending:boolean}[]>`SELECT EXISTS(
+    SELECT 1 FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED'
+      AND (source='MANUAL' OR (${cfg.dailyEnabled===true} AND EXISTS(
+        SELECT 1 FROM public."SettlementScheduleControl" WHERE id=true AND NOT paused)))
+  ) OR (${cfg.dailyEnabled===true} AND EXISTS(
+    SELECT 1 FROM public."SettlementDailyIntent" AS d CROSS JOIN public."SettlementScheduleControl" AS c
+      WHERE NOT c.paused AND d.status='QUEUED' AND d."workDate"=(now() AT TIME ZONE 'Asia/Jakarta')::date
+  )) AS pending`;
+  return {hasQueued:row?.pending===true};
+}
+export async function claimActual(cfg:ActualConfig){
+  await expire(cfg);
+  const lease=secret(), allowed=JSON.stringify(cfg.companies);
+  try {
+    return await prisma.$transaction(async tx=>{
+      let daily=false;
+      if(cfg.dailyEnabled===true) {
+        const [plan]=await tx.$queryRaw<{paused:boolean}[]>`SELECT paused FROM public."SettlementScheduleControl" WHERE id=true FOR UPDATE`;
+        daily=plan?.paused===false;
+        if(daily){
+          const [due]=await tx.$queryRaw<{workDate:Date;fiscalYear:number;fiscalPeriod:number;createdBy:number}[]>`SELECT "workDate","fiscalYear","fiscalPeriod","createdBy"
+            FROM public."SettlementDailyIntent" WHERE "workDate"=(now() AT TIME ZONE 'Asia/Jakarta')::date AND status='QUEUED' FOR UPDATE`;
+          if(due){
+            for(const company of cfg.companies) {
+              await tx.$executeRaw`INSERT INTO public."SettlementActualJob" (id,"deviceId","requestedBy",company,year,period,"workDate",source)
+                VALUES (${randomUUID()}::uuid,${cfg.deviceId},${due.createdBy},${company},${due.fiscalYear},${due.fiscalPeriod},${due.workDate}::date,'SCHEDULE')
+                ON CONFLICT DO NOTHING`;
+            }
+            await tx.$executeRaw`UPDATE public."SettlementDailyIntent" SET status='DONE' WHERE "workDate"=${due.workDate}::date AND status='QUEUED'`;
+          }
+        }
+      }
+    const [row]=await tx.$queryRaw<Row[]>`UPDATE public."SettlementActualJob" SET status='RUNNING',
+      "leaseHash"=${sha(lease)},"leaseUntil"=now()+interval '30 minutes',"updatedAt"=now()
+      WHERE id=(SELECT id FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED'
+        AND "workDate"=(now() AT TIME ZONE 'Asia/Jakarta')::date AND company IN (SELECT jsonb_array_elements_text(${allowed}::jsonb))
+        AND (source='MANUAL' OR ${daily})
+        AND NOT EXISTS(SELECT 1 FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status IN ('RUNNING','POSTING','UNVERIFIED'))
+        ORDER BY "createdAt" LIMIT 1 FOR UPDATE SKIP LOCKED)
+      RETURNING id,company,year,period`;
+    return row ? {id:row.id,lease,parameters:{mode:'ACTUAL_RUN',company:row.company,year:row.year,period:row.period}} : null;
+    });
+  } catch(e) {
+    if(e && typeof e==='object' && 'code' in e && (['P2002','23505'].includes(String(e.code)) ||
+      ('meta' in e && (e.meta as {code?:string}|null)?.code==='23505')))return null;
+    throw e;
+  }
+}
+export async function permitPosting(cfg:ActualConfig,id:string,lease:string,manifest:string,count:number){
+  if(!validId(id)||!validHash(lease)||!validHash(manifest)||!Number.isInteger(count)||count<1||count>2147483647)
+    throw new AgentError('Manifest posting tidak valid.',400);
+  const allowed=JSON.stringify(cfg.companies);
+  const [row]=await prisma.$queryRaw<{id:string}[]>`UPDATE public."SettlementActualJob"
+    SET status='POSTING',"manifestHash"=${manifest},"preparedOrderCount"=${count},"postingGrantedAt"=now(),"updatedAt"=now()
+    WHERE id=${id}::uuid AND "deviceId"=${cfg.deviceId} AND status='RUNNING' AND "postingGrantedAt" IS NULL
+      AND "leaseHash"=${sha(lease)} AND "leaseUntil">now() AND "workDate"=(now() AT TIME ZONE 'Asia/Jakarta')::date
+      AND company IN (SELECT jsonb_array_elements_text(${allowed}::jsonb))
+    RETURNING id`;
+  if(!row) throw new AgentError('Izin eksekusi tidak aktif atau sudah diberikan. Jangan mengulang posting.',409);
+  return {id:row.id,authorized:true};
+}
+export async function finishActual(cfg:ActualConfig,id:string,lease:string,result:unknown){
+  if(!validId(id)||!validHash(lease))throw new AgentError('Job atau lease tidak valid.',400);
+  return prisma.$transaction(async tx=>{
+    const [row]=await tx.$queryRaw<Row[]>`SELECT id,company,year,period,status,"preparedOrderCount","postingGrantedAt"
+      FROM public."SettlementActualJob" WHERE id=${id}::uuid AND "deviceId"=${cfg.deviceId}
+        AND status IN ('RUNNING','POSTING') AND "leaseHash"=${sha(lease)} AND "leaseUntil">now() FOR UPDATE`;
+    if(!row)throw new AgentError('Lease tidak aktif. Periksa SAP sebelum tindakan lain.',409);
+    let out;
+    try {out=actualSummary(row,result,row.status==='POSTING'?row.preparedOrderCount:null);}
+    catch {throw new AgentError('Hasil tidak sesuai job atau izin posting.',400);}
+    const status=out.status==='ACTUAL_UNVERIFIED'?'UNVERIFIED':'DONE';
+    await tx.$executeRaw`UPDATE public."SettlementActualJob" SET status=${status},result=${JSON.stringify(out)}::jsonb,
+      "leaseHash"=NULL,"leaseUntil"=NULL,"updatedAt"=now() WHERE id=${id}::uuid`;
+    return {status};
+  });
+}

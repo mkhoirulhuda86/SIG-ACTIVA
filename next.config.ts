@@ -1,6 +1,18 @@
 import type { NextConfig } from "next";
 
+const vercelSettlementPreview = process.env.VERCEL_ENV === "preview" &&
+  process.env.VERCEL_GIT_COMMIT_REF === "feat/settlement-monitoring-accrual";
+const localSettlementPreview = process.env.VERCEL !== "1" &&
+  process.env.NODE_ENV === "development" &&
+  process.env.NEXT_PUBLIC_SETTLEMENT_PREVIEW === "1";
+
+const productionSettlement = process.env.VERCEL_ENV === "production" && process.env.SETTLEMENT_SCHEDULE_UI_ENABLED === "1";
+
 const nextConfig: NextConfig = {
+  env: {
+    NEXT_PUBLIC_SETTLEMENT_PREVIEW: vercelSettlementPreview || localSettlementPreview || productionSettlement ? "1" : "0",
+    NEXT_PUBLIC_SETTLEMENT_PRODUCTION: productionSettlement ? "1" : "0",
+  },
   // Performance Optimizations
   compress: true,
   poweredByHeader: false,

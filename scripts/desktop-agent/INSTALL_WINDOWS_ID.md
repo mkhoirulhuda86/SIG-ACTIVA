@@ -1,0 +1,11 @@
+# Pemasangan Desktop Agent di PC Windows lain
+
+Panduan untuk Desktop Agent HPP yang sudah tersedia. Bukan installer Settlement. Gunakan folder program dan extractor yang sudah disetujui; jangan menyalin folder cache, runtime unduhan tidak dikenal, atau kredensial.
+
+1. Siapkan Windows, SAP GUI dengan izin scripting yang disetujui, akses jaringan ke SIG Activa dan SAP, serta PowerShell 7. Jalankan agen dan SAP dengan akun Windows interaktif yang sama; jangan menjalankan sebagai service Session 0.
+2. Letakkan file program dari folder ini di %LOCALAPPDATA%\SIGActiva\DesktopAgentProduction. Jangan salin device-token.dpapi, pause-agent.flag, show-panel.signal, status lama, atau hasil penarikan. Pastikan ada AgentControlPanel.ps1, Run-DesktopAgent.ps1, Open-AgentPanel.vbs, Ensure-SapSession.ps1, SapSessionGate.vbs, Return-HppSapHome.vbs, dan HppExistingScript.ps1.
+3. Buat pwsh-path.txt berisi satu baris path absolut ke pwsh.exe yang dipasang di PC baru, misalnya C:\Program Files\PowerShell\7\pwsh.exe. Jangan mengubah execution policy perusahaan.
+4. Buat sap-profile.production.json dari sap-profile.example.json. Isi nama koneksi, SID, client 3 digit, dan user SAP yang disetujui. Tidak ada password. Set openOnDemand false jika login dilakukan manual.
+5. Buat catalog.production.json dari catalog.example.json. Untuk penarikan HPP yang disetujui, HPP_EXTRACT.mode harus LocalAdapter dan adapterPath path absolut ke HppExistingScript.ps1 di PC baru. Isi hpp-engine.local.json dengan enginePath absolut ke RUN_DASHBOARD_HPP.ps1 dari paket extractor HPP yang disetujui. Synthetic adalah tes, bukan penarikan produksi.
+6. Di SIG Activa > HPP > SAP Data Sync, admin membuat pairing perangkat baru. Buka Open-AgentPanel.vbs, tempel token baru di panel, simpan, lalu Mulai agent. Token disimpan menggunakan DPAPI pada akun Windows lokal. Jangan pindahkan token perangkat lama atau membagikannya lewat chat.
+7. Login di SAP sampai SAP Easy Access. Pastikan tray menunjukkan Online/Siap dan SAP Data Sync menampilkan perangkat baru. Gunakan Berhenti aman sebelum merawat paket. Jangan menjalankan dua worker atau dua proses pada sesi SAP yang sama.

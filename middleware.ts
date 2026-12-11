@@ -109,6 +109,10 @@ export async function middleware(request: NextRequest) {
   }
 
   // This exact machine endpoint performs its own bearer authentication; all other APIs retain session checks.
+  if ((pathname === '/api/settlement-pilot/agent' || pathname === '/api/settlement-actual/agent') && method === 'POST') {
+    // Exact route only. The handler enforces the exact environment and paired device bearer.
+    return applySecurityHeaders(NextResponse.next());
+  }
   if (pathname === '/api/desktop-agent' && method === 'POST') {
     return applySecurityHeaders(NextResponse.next());
   }

@@ -1716,3 +1716,66 @@ model HppVarianceExplanation {
   @@id([fiscalYear, materialCode, plant, fiscalPeriod], map: "hpp_variance_explanations_pkey")
   @@map("hpp_variance_explanations")
 }
+
+
+model SettlementPilotJob {
+  id          String   @id @db.Uuid
+  deviceId    String
+  requestedBy Int
+  company     String
+  year        Int
+  period      Int
+  status      String   @default("QUEUED")
+  leaseHash   String?
+  leaseUntil  DateTime? @db.Timestamptz
+  result      Json?
+  createdAt   DateTime @default(now()) @db.Timestamptz
+  updatedAt   DateTime @default(now()) @db.Timestamptz
+
+  @@index([deviceId, createdAt(sort: Desc)], map: "settlement_pilot_device_history")
+}
+
+model SettlementScheduleControl {
+  id            Boolean  @id @default(true)
+  revision      Int      @default(1)
+  paused        Boolean  @default(true)
+  minuteOfDay   Int      @default(480)
+  daysMask      Int      @default(31)
+  excludedDates String[] @default([])
+  updatedBy     Int?
+  updatedAt     DateTime @default(now()) @db.Timestamptz(6)
+}
+
+model SettlementDailyIntent {
+  workDate         DateTime  @id @db.Date
+  fiscalYear       Int
+  fiscalPeriod     Int
+  scheduleRevision Int
+  createdBy        Int
+  status           String    @default("QUEUED")
+  createdAt        DateTime  @default(now()) @db.Timestamptz(6)
+  claimedAt        DateTime? @db.Timestamptz(6)
+}
+
+model SettlementActualJob {
+  id                 String    @id @db.Uuid
+  deviceId           String
+  requestedBy        Int
+  company            String
+  year               Int
+  period             Int
+  workDate           DateTime  @db.Date
+  source             String    @default("MANUAL")
+  status             String    @default("QUEUED")
+  leaseHash          String?
+  leaseUntil         DateTime? @db.Timestamptz(6)
+  manifestHash       String?
+  preparedOrderCount Int?
+  postingGrantedAt   DateTime? @db.Timestamptz(6)
+  result             Json?
+  createdAt          DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt          DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@unique([company, year, period, workDate])
+  @@index([deviceId, createdAt(sort: Desc)], map: "settlement_actual_device_history")
+}

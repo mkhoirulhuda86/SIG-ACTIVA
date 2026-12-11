@@ -195,6 +195,15 @@ function Update-JobList([switch]$Now){
 }
 $refreshJobs.Add_Click({Update-JobList -Now})
 
+$script:sapLoginNoticeShown=$false
+function Get-SapLoginNotice([bool]$shown,[string]$state,[bool]$fresh,[bool]$queued){
+ if(-not $fresh){return @{Notify=$false;Shown=$shown}}
+ if($state -in @('READY','RUNNING') -or ($state -eq 'WAITING_LOGIN' -and -not $queued)){
+  return @{Notify=$false;Shown=$false}
+ }
+ if($state -eq 'WAITING_LOGIN' -and $queued -and -not $shown){return @{Notify=$true;Shown=$true}}
+ return @{Notify=$false;Shown=$shown}
+}
 function Refresh-Panel {
  $active=Worker-Active
  $starting=$null -ne $script:newWorker -and -not $script:newWorker.HasExited -and
@@ -202,12 +211,19 @@ function Refresh-Panel {
  $stopping=$active -and (Test-Path -LiteralPath $stopFile)
  $paired=Test-Path -LiteralPath $tokenFile -PathType Leaf
  $state='STOPPED'
+ $fresh=$false
+ $loginQueued=$false
  $last.Text='Kontak terakhir: belum ada'
  if($active){
   try{
    $r=[IO.File]::ReadAllText($statusFile)|ConvertFrom-Json
    $age=([DateTime]::UtcNow-(Utc-Time $r.updatedUtc)).TotalSeconds
-   if($age -ge 0 -and $age -lt 60){$state=$r.state}else{$state='DISCONNECTED'}
+   if($age -ge 0 -and $age -lt 60){
+    $state=$r.state
+    $fresh=$true
+    $prop=$r.PSObject.Properties['sapLoginNeeded']
+    $loginQueued=$null -ne $prop -and $prop.Value -is [bool] -and $prop.Value
+   }else{$state='DISCONNECTED'}
    if($r.lastContactUtc){$last.Text='Kontak terakhir: '+(Utc-Time $r.lastContactUtc).AddHours(7).ToString('dd MMM yyyy, HH:mm:ss')+' WIB'}
   }catch{$state='STARTING'}
  }elseif($starting){$state='STARTING'}
@@ -236,6 +252,13 @@ function Refresh-Panel {
  $msg.Text=$script:feedback
  if($null -ne $tray){
   $tray.Text='SIG Activa: '+$entry[0]
+  if($tray.Visible -and -not $SmokeTest){
+   $notice=Get-SapLoginNotice $script:sapLoginNoticeShown $state $fresh $loginQueued
+   $script:sapLoginNoticeShown=$notice.Shown
+   if($notice.Notify){
+    $tray.ShowBalloonTip(9000,'SIG Activa: login SAP diperlukan','Ada job menunggu. Login ke SAP sampai layar Easy Access agar agen bisa melanjutkan.',[Windows.Forms.ToolTipIcon]::Info)
+   }
+  }
   $tray.Icon=switch($state){
    'READY' {[Drawing.SystemIcons]::Information}
    'RUNNING' {[Drawing.SystemIcons]::Information}
@@ -346,6 +369,7 @@ function Request-Shutdown {
 $shutdown.Add_Click({Request-Shutdown})
 $trayExit.Add_Click({Request-Shutdown})
 $tray.Add_DoubleClick({Show-Panel})
+$tray.Add_BalloonTipClicked({Show-Panel})
 $form.Add_FormClosing({
  param($sender,$e)
  if(-not $script:exitPanel -and -not $SmokeTest -and $e.CloseReason -eq 'UserClosing'){
