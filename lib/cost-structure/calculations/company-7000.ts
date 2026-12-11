@@ -100,11 +100,19 @@ export function calculateCompany7000(input: Company7000Input) {
     });
   }
 
+  const hppBasisAdjustments: ResolvedAdjustment[] = [];
   for (const adjustment of input.adjustments ?? []) {
     const target = input.natures.find((nature) => nature.costGroupId === adjustment.costGroupId && nature.natureId === adjustment.natureId);
     if (!target || !target.active || !adjustment.targetActive) throw new Error('Adjustment target is inactive.');
-    if (target.calculationType !== 'MAPPED' || adjustment.natureCalculationType !== 'MAPPED') throw new Error('FORMULA and RESIDUAL Nature cannot receive a normal adjustment.');
-    actualLines.push({ costGroupId: target.costGroupId, natureId: target.natureId, coaId: adjustment.coaId, lineType: 'ADJUSTMENT', sourceAmount: null, adjustmentAmount: money(adjustment.amount), finalAmount: money(adjustment.amount), sourceRowId: null, sourceReference: { adjustmentId: adjustment.adjustmentId, reason: adjustment.reason, reference: adjustment.reference } });
+    const impact=adjustment.impactKind??'NATURE';
+    if (target.calculationType !== 'MAPPED' || adjustment.natureCalculationType !== 'MAPPED') {
+      throw new Error('FORMULA and RESIDUAL Nature cannot receive a normal adjustment.');
+    }
+    if(impact!=='NATURE'){
+      if(target.groupCode!=='HPP')throw new Error('Penyesuaian basis hanya dapat diterapkan pada HPP.');
+      hppBasisAdjustments.push(adjustment);
+    }
+    actualLines.push({ costGroupId: target.costGroupId, natureId: target.natureId, coaId: adjustment.coaId, lineType: 'ADJUSTMENT', sourceAmount: null, adjustmentAmount: money(adjustment.amount), finalAmount: money(adjustment.amount), sourceRowId: null, sourceReference: { adjustmentId: adjustment.adjustmentId, reason: adjustment.reason, reference: adjustment.reference,impactKind:impact } });
   }
 
   const formula = (group: Company7000GroupCode, ruleCode: string, dependencies: FormulaDependency[]) => {
@@ -118,14 +126,15 @@ export function calculateCompany7000(input: Company7000Input) {
   const coalInbound = formula('HPP', COMPANY_7000_RULES.coalInbound, input.formulaDependencies.coalInboundComponents);
   const oa = formula('PASAR', COMPANY_7000_RULES.oa, input.formulaDependencies.oaComponents);
 
-  const totalHpp = money(input.formulaDependencies.accountGroup5Total.amount.sub(input.formulaDependencies.cogsMortar.amount));
+  const totalHpp = money(input.formulaDependencies.accountGroup5Total.amount.sub(input.formulaDependencies.cogsMortar.amount)
+    .add(sum(hppBasisAdjustments.map(a=>money(a.amount)))));
   const totalsBeforeResidual = new Map<string, Prisma.Decimal>();
   for (const line of actualLines) totalsBeforeResidual.set(`${line.costGroupId}:${line.natureId}`, (totalsBeforeResidual.get(`${line.costGroupId}:${line.natureId}`) ?? zero()).add(line.finalAmount));
   const inventoryTarget = uniqueTarget(input, 'HPP', COMPANY_7000_RULES.inventoryDifference);
   if (inventoryTarget.calculationType !== 'RESIDUAL') throw new Error('HPP_INVENTORY_DIFF_7000 must target a RESIDUAL Nature.');
   const hppSubtotal = sum([...metadata.values()].filter((nature) => nature.groupCode === 'HPP' && nature.natureId !== inventoryTarget.natureId).map((nature) => totalsBeforeResidual.get(`${nature.costGroupId}:${nature.natureId}`) ?? zero()));
   const inventoryDifference = money(totalHpp.sub(hppSubtotal));
-  actualLines.push({ costGroupId: inventoryTarget.costGroupId, natureId: inventoryTarget.natureId, coaId: null, lineType: 'RESIDUAL', sourceAmount: null, adjustmentAmount: zero(), finalAmount: inventoryDifference, sourceRowId: null, ruleCode: COMPANY_7000_RULES.inventoryDifference, sourceReference: { ruleCode: COMPANY_7000_RULES.inventoryDifference, totalHppRuleCode: COMPANY_7000_RULES.totalHpp, totalHpp: totalHpp.toString(), subtotalBeforeResidual: hppSubtotal.toString(), accountGroup5: input.formulaDependencies.accountGroup5Total.sourceReference, cogsMortar: input.formulaDependencies.cogsMortar.sourceReference } });
+  actualLines.push({ costGroupId: inventoryTarget.costGroupId, natureId: inventoryTarget.natureId, coaId: null, lineType: 'RESIDUAL', sourceAmount: null, adjustmentAmount: zero(), finalAmount: inventoryDifference, sourceRowId: null, ruleCode: COMPANY_7000_RULES.inventoryDifference, sourceReference: { ruleCode: COMPANY_7000_RULES.inventoryDifference, totalHppRuleCode: COMPANY_7000_RULES.totalHpp, totalHpp: totalHpp.toString(), subtotalBeforeResidual: hppSubtotal.toString(), basisAdjustments: hppBasisAdjustments.map(a=>({id:a.adjustmentId,amount:a.amount.toString(),reference:a.reference})), accountGroup5: input.formulaDependencies.accountGroup5Total.sourceReference, cogsMortar: input.formulaDependencies.cogsMortar.sourceReference } });
 
   const totals = new Map<string, Prisma.Decimal>();
   for (const line of actualLines) totals.set(`${line.costGroupId}:${line.natureId}`, (totals.get(`${line.costGroupId}:${line.natureId}`) ?? zero()).add(line.finalAmount));

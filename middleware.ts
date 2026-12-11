@@ -98,6 +98,23 @@ export async function middleware(request: NextRequest) {
   const isApi = pathname.startsWith('/api/');
   const method = request.method.toUpperCase();
 
+  // This pilot exposes only the adjustment page and its login/API.
+  // Other modules may inherit external credentials from the parent Vercel project.
+  if (process.env.VERCEL_GIT_COMMIT_REF === 'fix/tb-agent-bridge-preview' ||
+      process.env.COST_TB_PREVIEW === 'true') {
+    const adjustmentPage = '/cost-structure/monthly/1/adjustments';
+    if (process.env.VERCEL_ENV !== 'preview' || process.env.COST_TB_PREVIEW !== 'true') {
+      return applySecurityHeaders(new NextResponse('Preview belum dikonfigurasi.', { status: 503 }));
+    }
+    if (pathname === '/' || pathname === '/cost-structure/monthly') {
+      return applySecurityHeaders(NextResponse.redirect(new URL(adjustmentPage, request.url)));
+    }
+    if (![adjustmentPage, '/api/cost-structure/periods/1/adjustments',
+      '/login', '/api/auth/login', '/api/auth/logout'].includes(pathname)) {
+      return applySecurityHeaders(new NextResponse('Tidak tersedia di preview ini.', { status: 404 }));
+    }
+  }
+
   // Upload-only release: agent routes are opt-in, independent of HPP Excel import.
   if (process.env.NEXT_PUBLIC_HPP_AGENT_ENABLED !== 'true') {
     if (startsWithPath(pathname, '/api/desktop-agent') || startsWithPath(pathname, '/api/hpp/sync')) {

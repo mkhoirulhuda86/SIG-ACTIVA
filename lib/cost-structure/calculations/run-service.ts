@@ -1,4 +1,6 @@
 import 'server-only';
+import { lockAdjustmentPeriod } from '@/lib/cost-structure/adjustments/period-lock';
+import { IMPACTS,type ImpactKind } from '@/lib/cost-structure/adjustments/input';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { getPhaseDReport } from '@/lib/cost-structure/reconciliation/service';
@@ -46,6 +48,10 @@ export async function runCompany7000Calculation(periodId: number, startedById: n
   let run: { id: number; runNumber: number };
   try {
     run = await prisma.$transaction(async (tx) => {
+      await lockAdjustmentPeriod(tx,periodId);
+      if((await tx.costPeriod.findUnique({where:{id:periodId},select:{status:true}}))?.status==='FINALIZED')
+        throw new CalculationConflictError('Periode sudah final.');
+      await tx.costAdjustment.updateMany({where:{periodId,uploadId:null,status:'APPROVED',reviewedAt:{not:null}},data:{uploadId:upload.id}});
       if (await tx.costCalculationRun.findFirst({ where: { periodId, status: 'RUNNING' } })) throw new CalculationConflictError('Calculation lain sedang berjalan untuk periode ini.');
       const latest = await tx.costCalculationRun.aggregate({ where: { periodId }, _max: { runNumber: true } });
       return tx.costCalculationRun.create({
@@ -67,7 +73,7 @@ export async function runCompany7000Calculation(periodId: number, startedById: n
     const state = await prisma.costPeriod.findUniqueOrThrow({ where: { id: periodId }, include: {
       company: { include: { groups: { where: { active: true, code: { in: [...COMPANY_7000_GROUPS] } }, include: { natures: { orderBy: { displayOrder: 'asc' } } } } } },
       uploads: { where: { id: upload.id }, include: { sourceRows: { include: { coa: true }, orderBy: { id: 'asc' } } }, take: 1 },
-      adjustments: { include: { costGroup: true, nature: true }, orderBy: { id: 'asc' } },
+      adjustments: { where:{status:'APPROVED',OR:[{uploadId:null},{uploadId:upload.id}]},include: { costGroup: true, nature: true }, orderBy: { id: 'asc' } },
     } });
     const currentUpload = state.uploads[0];
     if (!currentUpload?.isActiveVersion) throw new Error('Upload menjadi superseded sebelum calculation selesai.');
@@ -109,7 +115,9 @@ export async function runCompany7000Calculation(periodId: number, startedById: n
         natureCalculationType: mapping.nature?.calculationType ?? null,
       })),
     });
+    if(state.adjustments.some(a=>!IMPACTS.includes(a.impactKind as ImpactKind)))throw new Error('Jenis penyesuaian tidak valid.');
     adapted.adjustments = state.adjustments.map((item) => ({
+      impactKind:item.impactKind as ImpactKind,
       adjustmentId: item.id,
       costGroupId: item.costGroupId,
       groupCode: item.costGroup.code,
@@ -136,7 +144,7 @@ export async function runCompany7000Calculation(periodId: number, startedById: n
       for (let offset = 0; offset < lines.length; offset += PERSIST_CHUNK_SIZE) await tx.costActualLine.createMany({ data: lines.slice(offset, offset + PERSIST_CHUNK_SIZE) });
       await tx.costCalculationResult.createMany({ data: [
         ...result.natureTotals.map((item) => ({ calculationRunId: run.id, periodId, costGroupId: item.costGroupId, natureId: item.natureId, resultCode: 'NATURE_TOTAL', resultType: 'NATURE' as const, amount: item.amount, ruleCode: natures.find((nature) => nature.natureId === item.natureId)?.ruleCode, calculationDetailJson: { natureCode: item.natureCode } as Prisma.InputJsonValue })),
-        ...COMPANY_7000_GROUPS.map((code) => ({ calculationRunId: run.id, periodId, costGroupId: groupIds.get(code)!, natureId: null, resultCode: `TOTAL_${code}`, resultType: 'TOTAL' as const, amount: result.groupTotals[code], ruleCode: code === 'HPP' ? 'HPP_TOTAL_7000' : null, calculationDetailJson: (code === 'HPP' ? { accountGroup5: adapted.formulaDependencies.accountGroup5Total.sourceReference, cogsMortar: adapted.formulaDependencies.cogsMortar.sourceReference } : {}) as Prisma.InputJsonValue })),
+        ...COMPANY_7000_GROUPS.map((code) => ({ calculationRunId: run.id, periodId, costGroupId: groupIds.get(code)!, natureId: null, resultCode: `TOTAL_${code}`, resultType: 'TOTAL' as const, amount: result.groupTotals[code], ruleCode: code === 'HPP' ? 'HPP_TOTAL_7000' : null, calculationDetailJson: (code === 'HPP' ? { accountGroup5: adapted.formulaDependencies.accountGroup5Total.sourceReference, cogsMortar: adapted.formulaDependencies.cogsMortar.sourceReference, periodAdjustments: (adapted.adjustments??[]).filter(a=>a.impactKind==='HPP_BASIS_AND_NATURE').map(a=>({id:a.adjustmentId,amount:a.amount.toString(),reference:a.reference})) } : {}) as Prisma.InputJsonValue })),
         { calculationRunId: run.id, periodId, costGroupId: null, natureId: null, resultCode: 'TOTAL_COMPANY', resultType: 'TOTAL' as const, amount: result.companyTotal },
         ...result.controls.map((control) => ({ calculationRunId: run.id, periodId, costGroupId: control.costGroupId, natureId: null, resultCode: control.resultCode, resultType: 'CONTROL' as const, amount: control.amount, reconciliationDifference: control.difference, reconciliationStatus: isMappingBlockingAmount(control.difference.toString()) ? 'NOT_RECONCILED' : 'RECONCILED', calculationDetailJson: { natureSum: control.amount.sub(control.difference).toString() } as Prisma.InputJsonValue })),
       ] });
@@ -168,6 +176,10 @@ export async function runCompany2000Calculation(periodId: number, startedById: n
   let run: { id: number; runNumber: number };
   try {
     run = await prisma.$transaction(async (tx) => {
+      await lockAdjustmentPeriod(tx,periodId);
+      if((await tx.costPeriod.findUnique({where:{id:periodId},select:{status:true}}))?.status==='FINALIZED')
+        throw new CalculationConflictError('Periode sudah final.');
+      await tx.costAdjustment.updateMany({where:{periodId,uploadId:null,status:'APPROVED',reviewedAt:{not:null}},data:{uploadId:upload.id}});
       const running = await tx.costCalculationRun.findFirst({ where: { periodId, status: 'RUNNING' } });
       if (running) throw new CalculationConflictError('Calculation lain sedang berjalan untuk periode ini.');
       const latest = await tx.costCalculationRun.aggregate({ where: { periodId }, _max: { runNumber: true } });
@@ -187,7 +199,7 @@ export async function runCompany2000Calculation(periodId: number, startedById: n
     const state = await prisma.costPeriod.findUniqueOrThrow({ where: { id: periodId }, include: {
       company: { include: { groups: { where: { active: true, code: { in: [...COMPANY_2000_GROUPS] } }, select: { id: true, code: true } } } },
       uploads: { where: { id: upload.id }, include: { sourceRows: { include: { coa: true }, orderBy: { id: 'asc' } } }, take: 1 },
-      adjustments: { include: { costGroup: true, nature: true }, orderBy: { id: 'asc' } },
+      adjustments: { where:{status:'APPROVED',OR:[{uploadId:null},{uploadId:upload.id}]},include: { costGroup: true, nature: true }, orderBy: { id: 'asc' } },
     } });
     const currentUpload = state.uploads[0];
     if (!currentUpload?.isActiveVersion) throw new Error('Upload menjadi superseded sebelum calculation selesai.');

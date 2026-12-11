@@ -53,6 +53,10 @@ model User {
 
   hppPeriodVersions HppPeriodVersion[] @relation("HppPeriodVersionCreatedBy")
 
+  costTbAgentJobs CostTbAgentJob[]
+
+  costAdjustmentsReviewed CostAdjustment[] @relation("CostAdjustmentReviewedBy")
+
   @@map("users")
 }
 
@@ -918,6 +922,10 @@ model CostAdjustment {
   reason      String
   reference   String?
   createdById Int
+  status      String @default("APPROVED")
+  impactKind  String @default("NATURE")
+  reviewedById Int?
+  reviewedAt   DateTime?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -928,7 +936,10 @@ model CostAdjustment {
   coa       CostCoa?    @relation(fields: [coaId], references: [id], onDelete: Restrict)
   createdBy User        @relation("CostAdjustmentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
 
+  reviewedBy User? @relation("CostAdjustmentReviewedBy", fields: [reviewedById], references: [id], onDelete: Restrict)
+
   @@index([periodId])
+  @@index([periodId, status])
   @@index([costGroupId])
   @@index([natureId])
   @@index([coaId])
@@ -1489,6 +1500,7 @@ model DesktopAgentDevice {
   runtimeState String? @db.VarChar(24)
   revokedAt   DateTime?
   jobs HppSyncJob[]
+  costTbAgentJobs CostTbAgentJob[]
 
   @@map("desktop_agent_devices")
 }
@@ -1778,4 +1790,28 @@ model SettlementActualJob {
 
   @@unique([company, year, period, workDate])
   @@index([deviceId, createdAt(sort: Desc)], map: "settlement_actual_device_history")
+}
+
+
+// The two partial uniqueness indexes and the state constraints are in the staging migration.
+model CostTbAgentJob {
+  id             String   @id @db.Uuid
+  deviceId       String   @db.VarChar(36)
+  requestedById  Int
+  companyCode    String
+  fiscalYear     Int
+  fiscalPeriod   Int
+  status         String   @default("QUEUED")
+  createdAt      DateTime @default(now()) @db.Timestamptz(6)
+  leaseHash      String?  @db.VarChar(64)
+  leaseUntil     DateTime? @db.Timestamptz(6)
+  resultHash     String?  @db.VarChar(64)
+  completedAt    DateTime? @db.Timestamptz(6)
+  objectKey      String?
+  summary        Json?
+  device         DesktopAgentDevice @relation(fields: [deviceId], references: [id], onDelete: NoAction)
+  requestedBy    User @relation(fields: [requestedById], references: [id], onDelete: NoAction)
+
+  @@index([deviceId, createdAt(sort: Desc)], map: "cost_tb_agent_history")
+  @@map("cost_tb_agent_jobs")
 }

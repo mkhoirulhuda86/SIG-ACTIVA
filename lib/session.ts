@@ -9,10 +9,14 @@ type SessionPayload = {
 };
 
 function getSessionSecret(): string {
-  const secret = process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET;
+  const isTbPreview = process.env.COST_TB_PREVIEW === 'true' ||
+    process.env.VERCEL_GIT_COMMIT_REF === 'fix/tb-agent-bridge-preview';
+  const secret = isTbPreview
+    ? process.env.COST_TB_PREVIEW_AUTH_SECRET
+    : process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET;
   if (secret) return secret;
 
-  if (process.env.NODE_ENV === 'development') {
+  if (!isTbPreview && process.env.NODE_ENV === 'development') {
     return 'dev-insecure-secret-change-this';
   }
 

@@ -234,11 +234,25 @@ export async function parseWorkbook(bytes: Uint8Array, companyCode: string): Pro
     let desc = -1;
     let amount = -1;
 
-    for (let rowIndex = 0; rowIndex < Math.min(sheet.rows.length, 30); rowIndex += 1) {
+    // SAP trial balance from S_PL0 uses two header rows. Select the SAP variance column,
+    // not the formula/helper Amount in column I.
+    const possibleFsColumn = (sheet.rows[1] ?? []).findIndex((v) => normalizeLabel(text(v) ?? '') === 'FS ITEM/ACCOUNT');
+    const classicSapTb = definition.code === 'TB' && possibleFsColumn >= 0
+      && normalizeLabel(text(sheet.rows[0]?.[possibleFsColumn + 3]) ?? '') === 'VARIANCE'
+      && [1, 2, 3].every((offset) => normalizeLabel(text(sheet.rows[1]?.[possibleFsColumn + offset]) ?? '') === '1 IDR');
+    if (classicSapTb) {
+      headerRow = 2;
+      coa = possibleFsColumn;
+      amount = coa + 3;
+    }
+    for (let rowIndex = 0; !classicSapTb && rowIndex < Math.min(sheet.rows.length, 30); rowIndex += 1) {
       const values = (sheet.rows[rowIndex] || []).map((value) => text(value) || '');
       const coaIndex = indexOf(values, COA);
       const descIndex = indexOf(values, DESC);
-      const amountIndex = indexOf(values, AMOUNT);
+      const rawCostIndex = definition.code.startsWith('CC_') && coaIndex >= 0
+        && ['COST ELEMENTS', 'COST ELEMENT'].includes(normalizeLabel(values[coaIndex]))
+        ? indexOf(values, ['ACT COSTS', 'ACTUAL COSTS']) : -1;
+      const amountIndex = rawCostIndex >= 0 ? rawCostIndex : indexOf(values, AMOUNT);
       if (amountIndex >= 0 && (coaIndex >= 0 || descIndex >= 0)) {
         headerRow = rowIndex + 1;
         coa = coaIndex;
@@ -268,6 +282,12 @@ export async function parseWorkbook(bytes: Uint8Array, companyCode: string): Pro
 
     const headerValues = sheet.rows[headerRow - 1] || [];
     const headers = headerValues.map((value, index) => text(value) || `COLUMN_${index + 1}`);
+    if (classicSapTb) {
+      // D:F share the physical label "1 IDR"; preserve each column by its role.
+      headers[coa + 1] = 'CURRENT YTD';
+      headers[coa + 2] = 'PREVIOUS YTD';
+      headers[amount] = 'VARIANCE';
+    }
     const coaHeader = coa >= 0 ? normalizeLabel(headers[coa] || '') : '';
     let count = 0;
 
@@ -278,8 +298,15 @@ export async function parseWorkbook(bytes: Uint8Array, companyCode: string): Pro
       // header. It is layout metadata, not an accounting row.
       if (isRepeatedSemanticHeader(values, coa, amount)) continue;
 
-      const coaRaw = coa >= 0 ? extractCoa(values[coa], coaHeader) : null;
-      const descriptionRaw = desc >= 0
+      const fs = classicSapTb ? text(values[coa]) : null;
+      const gl = fs?.match(/\s+SGG\s*\/\s*(\d{8})\s*$/i);
+      if (classicSapTb && !gl) {
+        // Standard hierarchy, calculated P&L and footers are not G/L detail.
+        // An eight-digit qualified FS account must never fall back to a helper.
+        continue;
+      }
+      const coaRaw = classicSapTb ? gl?.[1] ?? null : coa >= 0 ? extractCoa(values[coa], coaHeader) : null;
+      const descriptionRaw = classicSapTb ? fs?.slice(0, gl?.index).trim() || null : desc >= 0
         ? text(values[desc])
         : (coaHeader === 'COST ELEMENTS' || coaHeader === 'COST ELEMENT')
           ? descriptionFromCostElement(values[coa])
@@ -321,6 +348,9 @@ export async function parseWorkbook(bytes: Uint8Array, companyCode: string): Pro
       if (amountRaw !== null && parsedAmount === null) {
         issues.push({ issueCode: 'SOURCE_ROW_INVALID_AMOUNT', severity: 'ERROR', message: `Amount tidak valid pada ${sheet.name} baris ${rowIndex + 1}.`, rowIndex: rows.length - 1 });
       }
+    }
+    if (classicSapTb && count === 0) {
+      issues.push({ issueCode: 'SAP_TB_GL_MISSING', severity: 'ERROR', message: 'Laporan SAP TB tidak memuat baris akun GL yang dapat diverifikasi.' });
     }
     sources.push({ code: definition.code, sheetName: sheet.name, rowCount: count });
   }

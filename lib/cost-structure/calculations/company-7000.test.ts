@@ -102,3 +102,23 @@ test('engine accepts authoritative AUDIT_RINCIAN OA lineage and rejects mixed au
   mixed.formulaDependencies.oaComponents = [dep('1', 'AUDIT_RINCIAN', [940]), dep('2', 'OA_STAT', [941])];
   assert.throws(() => calculateCompany7000(mixed), /must not be mixed/);
 });
+
+test('new corrections on mapped HPP subgroups derive the total exactly once without overriding it',()=>{
+ const base=calculateCompany7000(golden());
+ const p=golden();
+ p.adjustments=[
+  {adjustmentId:1,costGroupId:1,groupCode:'HPP',natureId:1,natureCode:'H01',coaId:null,
+   amount:d('120.25'),reason:'Increase',reference:'test-1',targetActive:true,natureCalculationType:'MAPPED',impactKind:'HPP_BASIS_AND_NATURE'},
+  {adjustmentId:2,costGroupId:1,groupCode:'HPP',natureId:2,natureCode:'H02',coaId:null,
+   amount:d('-20.10'),reason:'Decrease',reference:'test-2',targetActive:true,natureCalculationType:'MAPPED',impactKind:'HPP_BASIS_AND_NATURE'},
+ ];
+ const result=calculateCompany7000(p);
+ assert.equal(result.groupTotals.HPP.sub(base.groupTotals.HPP).toFixed(2),'100.15');
+ assert.equal(result.formulaResults.inventoryDifference.toFixed(2),base.formulaResults.inventoryDifference.toFixed(2));
+ assert.equal(result.natureTotals.find(x=>x.natureId===1)!.amount.sub(base.natureTotals.find(x=>x.natureId===1)!.amount).toFixed(2),'120.25');
+ assert.equal(result.natureTotals.find(x=>x.natureId===2)!.amount.sub(base.natureTotals.find(x=>x.natureId===2)!.amount).toFixed(2),'-20.10');
+ assert.equal(result.controls.find(x=>x.resultCode==='HPP_NATURE_RECONCILIATION')!.difference.toFixed(2),'0.00');
+ const legacy=golden();
+ legacy.adjustments=[{...p.adjustments[0],impactKind:'NATURE'}];
+ assert.equal(calculateCompany7000(legacy).groupTotals.HPP.toFixed(2),base.groupTotals.HPP.toFixed(2));
+});

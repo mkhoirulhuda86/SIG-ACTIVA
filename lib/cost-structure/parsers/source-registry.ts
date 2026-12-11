@@ -7,7 +7,7 @@ const definitions: Definition[] = [
   { code:'CC_PROD', companies:['7000'], required:true, aliases:['CC PROD','CC_PROD'] },
   { code:'CC_ADUM', companies:['2000','7000'], required:true, aliases:['CC ADUM','CC_ADUM','CC ADM','CC_ADM'] },
   { code:'CC_PASAR', companies:['2000'], required:true, aliases:['CC PASAR','CC_PASAR','CC PSR'] },
-  { code:'CC_PASAR', companies:['7000'], required:true, aliases:['CC PASAR','CC_PASAR'] },
+  { code:'CC_PASAR', companies:['7000'], required:true, aliases:['CC PASAR','CC_PASAR','CC PSR'] },
   { code:'CC_WHRPG', companies:['7000'], required:true, aliases:['CC WHRPG','CC_WHRPG','WHRPG'] },
   { code:'COAL', companies:['7000'], required:true, aliases:['COAL','BATU BARA'] },
   { code:'CLINKER_PURCHASE', companies:['7000'], required:true, aliases:['CLINKER PURCHASE','CLINKER_PURCHASE','BELI'] },

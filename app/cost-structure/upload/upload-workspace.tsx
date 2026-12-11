@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { Archive, CheckCircle2, FileSpreadsheet, Loader2, Trash2, UploadCloud } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import TbSyncPreviewPanel from './tb-sync-preview-panel';
 import CostModuleFrame from '@/app/components/CostModuleFrame';
 import { Card, CardContent, CardHeader, CardTitle } from '@/app/components/ui/card';
 import { getCurrentUserRole, isAdmin } from '@/app/utils/rolePermissions';
@@ -27,7 +28,7 @@ type Result = { id: number; version: number; status: string; hash: string; rowCo
 type LifecycleAction = { mode: 'DELETE' | 'ARCHIVE'; item: History };
 const steps = ['Metadata', 'Upload File', 'Verify File', 'Detect Sources', 'Normalize Data', 'Validation Result'];
 
-export default function UploadWorkspace({ companies }: { companies: Company[] }) {
+export default function UploadWorkspace({ companies, tbPreview }: { companies: Company[]; tbPreview?:boolean }) {
   const router = useRouter();
   const now = new Date();
   const [busy, setBusy] = useState(false);
@@ -143,6 +144,7 @@ export default function UploadWorkspace({ companies }: { companies: Company[] })
           <p className="mt-1 text-muted-foreground">Unggah workbook sumber bulanan ke penyimpanan privat dan validasi struktur datanya.</p>
         </div>
 
+        {tbPreview && <TbSyncPreviewPanel />}
         <Card data-cost-motion data-cost-hover className="transition-shadow hover:shadow-md">
           <CardHeader><CardTitle>Input Data</CardTitle></CardHeader>
           <CardContent>

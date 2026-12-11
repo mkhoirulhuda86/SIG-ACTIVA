@@ -4,10 +4,13 @@
   "private": true,
   "scripts": {
     "dev": "node scripts/build-balance-workers.mjs && next dev",
-    "build": "node scripts/build-balance-workers.mjs && next build",
+    "build": "node scripts/check-cost-preview-build.mjs && node scripts/build-balance-workers.mjs && next build",
     "start": "next start",
     "lint": "eslint",
     "test": "node scripts/run-cost-structure-tests.mjs",
+    "smoke:cost-adjustments": "node scripts/smoke-cost-adjustments.mjs",
+    "smoke:tb-agent-http": "node scripts/smoke-tb-agent-http.mjs",
+    "test:tb-agent": "node --experimental-strip-types --test lib/cost-structure/agent/*.test.mjs",
     "test:hpp": "node --experimental-strip-types --test app/hpp-cost-intelligence/model.test.mjs lib/hpp/access.test.mjs lib/hpp/history.test.mjs lib/hpp/import-model.test.mjs lib/hpp/agent-model.test.mjs lib/hpp/agent-presence.test.mjs lib/hpp/agent-publish-policy.test.mjs lib/hpp/agent-publish-routes.test.mjs lib/hpp/explanations.test.mjs",
     "smoke:rate-limit": "node scripts/security-smoke-rate-limit.mjs",
     "smoke:realtime-auth": "node scripts/security-smoke-realtime-auth.mjs",
@@ -61,6 +64,7 @@
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.3.2",
     "@tailwindcss/postcss": "^4",
     "@types/animejs": "^3.1.13",
     "@types/bcryptjs": "^3.0.0",

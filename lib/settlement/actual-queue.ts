@@ -1,3 +1,4 @@
+import { tbPreviewReady } from '@/lib/cost-structure/agent/tb-preview';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/prisma';
 import { AgentError, secret, sha } from '@/lib/hpp/agent-server';
@@ -96,6 +97,11 @@ export async function claimActual(cfg:ActualConfig){
       const [device]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices
         WHERE id=${cfg.deviceId} AND "revokedAt" IS NULL FOR UPDATE`;
       if(!device)return null;
+      if(tbPreviewReady(process.env)){
+        const [tb]=await tx.$queryRaw<{active:boolean}[]>`SELECT EXISTS(SELECT 1 FROM public.cost_tb_agent_jobs
+          WHERE "deviceId"=${cfg.deviceId} AND status='RUNNING' AND "leaseUntil">now()) AS active`;
+        if(tb?.active)return null;
+      }
       const state=await actualDesktopState(tx,cfg);
       if(state.active||!state.oldest)return null;
       const [hpp]=await tx.$queryRaw<{active:boolean;oldest:Date|null}[]>`SELECT

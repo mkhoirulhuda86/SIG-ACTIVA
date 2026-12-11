@@ -113,7 +113,7 @@ function Render-JobRows($items){
  try{
   $jobList.Items.Clear()
   foreach($job in @($items)){
-   $name=switch($job.kind){'HPP_EXTRACT'{'Tarik data HPP'}default{[string]$job.kind}}
+   $name=switch($job.kind){'HPP_EXTRACT'{'Tarik data HPP'}'COST_TB_EXTRACT'{'Tarik Trial Balance'}default{[string]$job.kind}}
    $period=if($job.period -and $job.year){'{0:00}/{1}' -f [int]$job.period,[int]$job.year}else{'-'}
    $status=switch($job.status){
     'QUEUED'{@('Queue','DarkGoldenrod')}

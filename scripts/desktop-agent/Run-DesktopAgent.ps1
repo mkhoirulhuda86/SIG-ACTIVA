@@ -18,6 +18,19 @@ if($uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -o
 $endpoint=$uri.GetLeftPart([UriPartial]::Authority)+'/api/desktop-agent'
 $catalog=Get-Content -LiteralPath $CatalogPath -Raw | ConvertFrom-Json
 if($catalog.protocol -ne 1){throw 'Unsupported local catalog protocol.'}
+$tbEntry=$catalog.handlers.PSObject.Properties['COST_TB_EXTRACT']
+$tbCapable=$false
+if($null -ne $tbEntry){
+ $tbConfig=$tbEntry.Value
+ if($tbConfig.previewOrigin -cne $uri.AbsoluteUri -or $uri.Host -ieq 'sigactiva.vercel.app' -or -not $TokenFile -or -not $SapProfilePath){
+  throw 'Cost TB requires an explicit preview origin, a staging device token and a SAP profile.'
+ }
+ if($tbConfig.mode -cnotmatch '^(SAP_LIVE|LOCAL_FIXTURE)$'){throw 'Select a locally configured Cost TB adapter mode.'}
+ if(-not [IO.Path]::IsPathFullyQualified([string]$tbConfig.adapterPath) -or [IO.Path]::GetExtension([string]$tbConfig.adapterPath) -ine '.ps1'){
+  throw 'Cost TB requires a local PowerShell adapter.'
+ }
+ $tbCapable=$true
+}
 if($SaveToken -and -not $TokenFile){throw 'Specify TokenFile when saving a token.'}
 if($SaveToken){
  $secure=Read-Host 'Agent token' -AsSecureString
@@ -40,6 +53,7 @@ if($PreviewBypassFile){
 }
 function Send-Request($payload){
  $payload.protocol=1
+ if($tbCapable){$payload.tbCapable=$true}
  $json=ConvertTo-Json -InputObject $payload -Depth 15 -Compress
  Invoke-RestMethod -Method Post -Uri $endpoint -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 15 -MaximumRedirection 0
 }
@@ -73,7 +87,7 @@ if($settlementOn -and (-not $TokenFile -or $uri.AbsoluteUri -cne 'https://sigact
  -not [IO.Path]::IsPathFullyQualified($SettlementConfigPath) -or -not [IO.Path]::IsPathFullyQualified($SettlementWorkRoot))){
  throw 'Settlement requires the approved production origin, stored token, and local configuration.'
 }
-$requiresSap=$settlementOn -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')
+$requiresSap=$tbCapable -or $settlementOn -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')
 if($requiresSap -and -not $SapProfilePath){throw 'Provide -SapProfilePath for SAP extraction.'}
 function Read-LocalSapProfile {
  if(-not (Test-Path -LiteralPath $SapProfilePath -PathType Leaf)){return $null}
@@ -160,6 +174,36 @@ try{
     $null=Heartbeat 'RUNNING'
     try{
      $entry=$catalog.handlers.PSObject.Properties[[string]$job.kind]
+     if($job.kind -ceq 'COST_TB_EXTRACT'){
+      if(-not $tbCapable){throw 'INVALID_OUTPUT'}
+      $state=Get-SapReadiness
+      if($state -ne 'READY'){throw 'SAP_DEFER'}
+      $tb=$job.parameters
+      if([string]$tb.companyCode -cnotmatch '^(2000|7000)$' -or [int]$tb.fiscalYear -lt 2000 -or [int]$tb.fiscalYear -gt 2100 -or [int]$tb.fiscalPeriod -lt 1 -or [int]$tb.fiscalPeriod -gt 12){throw 'INVALID_OUTPUT'}
+      $tbScope=@{companyCode=[string]$tb.companyCode;fiscalYear=[int]$tb.fiscalYear;fiscalPeriod=[int]$tb.fiscalPeriod}
+      $out=Join-Path $jobDir 'workbook.xlsx'
+      $tba=(Resolve-Path -LiteralPath ([string]$tbConfig.adapterPath)).Path
+      $tbScope | ConvertTo-Json -Compress | Set-Content -LiteralPath $requestPath -Encoding UTF8
+      $tbArgs=@('-NoProfile','-NonInteractive','-File',('"'+$tba+'"'),'-RequestPath',('"'+$requestPath+'"'),'-WorkbookPath',('"'+$out+'"'),'-SapProfilePath',('"'+(Resolve-Path -LiteralPath $SapProfilePath).Path+'"'))
+      $exe=if($PSVersionTable.PSEdition -eq 'Core'){'pwsh.exe'}else{'powershell.exe'}
+      $tbProcess=Start-Process -FilePath (Join-Path $PSHOME $exe) -ArgumentList $tbArgs -PassThru -WindowStyle Hidden
+      try{
+       $deadline=[Diagnostics.Stopwatch]::StartNew()
+       while(-not $tbProcess.WaitForExit(12000)){
+        if($deadline.Elapsed.TotalMinutes -ge 23){throw 'SCRIPT_TIMEOUT'}
+        try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}
+       }
+       if($tbProcess.ExitCode -ne 0){throw 'SCRIPT_FAILED'}
+      } finally {
+       if(-not $tbProcess.HasExited){try{$tbProcess.Kill()}catch{}}
+       $tbProcess.Dispose()
+      }
+      if(-not (Test-Path -LiteralPath $out -PathType Leaf) -or (Get-Item -LiteralPath $out).Length -gt 2MB){throw 'INVALID_OUTPUT'}
+      $bytes=[IO.File]::ReadAllBytes($out)
+      $hash=[Security.Cryptography.SHA256]::Create()
+      try {$digest=([BitConverter]::ToString($hash.ComputeHash($bytes))).Replace('-','').ToLowerInvariant()} finally {$hash.Dispose()}
+      $result=@{scope=$tbScope;mode=$tbConfig.mode;sha256=$digest;workbook=[Convert]::ToBase64String($bytes)}
+     }else{
      if($null -eq $entry -or $job.kind -ne 'HPP_EXTRACT'){throw 'INVALID_OUTPUT'}
      $handler=$entry.Value
      $params=$job.parameters
@@ -201,6 +245,7 @@ try{
       $result=Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
       if($result.mode -ne 'SAP_SCRIPT' -or $result.year -ne $params.year -or $result.period -ne $params.period){throw 'INVALID_OUTPUT'}
      }else{throw 'INVALID_OUTPUT'}
+     }
     }catch{
      $result=$null
      if($_.Exception.Message -eq 'SAP_DEFER'){
@@ -214,7 +259,11 @@ try{
      }
     }
     if($null -ne $result){
-     $ack=Send-Result @{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;result=$result}
+     if($job.kind -ceq 'COST_TB_EXTRACT'){
+      $ack=Send-Result @{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;scope=$result.scope;mode=$result.mode;sha256=$result.sha256;workbook=$result.workbook}
+     }else{
+      $ack=Send-Result @{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;result=$result}
+     }
      Write-Host "Job $($job.id): $($ack.status)"
      $null=Heartbeat (Get-SapReadiness)
     }

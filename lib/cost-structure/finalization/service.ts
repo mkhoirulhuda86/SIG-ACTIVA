@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { lockAdjustmentPeriod } from '@/lib/cost-structure/adjustments/period-lock';
 import { prisma } from '@/lib/prisma';
 import { getCurrentEngine1RuleSetVersion } from '@/lib/cost-structure/calculations/rule-set';
 import {
@@ -91,6 +92,9 @@ export async function reconcileCostStructure(periodId: number, userId: number) {
 
 export async function finalizeCostStructure(periodId: number, userId: number, now = new Date()) {
   return prisma.$transaction(async (tx) => {
+    await lockAdjustmentPeriod(tx,periodId);
+    if(await tx.costAdjustment.findFirst({where:{periodId,status:'DRAFT',OR:[{uploadId:null},{upload:{isActiveVersion:true}}]},select:{id:true}}))
+      throw new FinalizationError('Masih ada draft penyesuaian pada versi aktif. Setujui atau batalkan sebelum finalisasi.');
     // Re-read every persisted readiness condition inside the same transaction. A stale
     // COST_STRUCTURE_RECONCILED status alone is never sufficient for finalization.
     const snapshot = await loadSnapshot(periodId, tx);
