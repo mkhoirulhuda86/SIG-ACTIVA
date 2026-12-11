@@ -1,6 +1,6 @@
 'use client';
 
-import { LayoutDashboard, FileText, TrendingUp, Clock, Users, ShieldCheck, X, ChevronRight, ChevronDown, Layers3, Settings, ChartNoAxesCombined } from 'lucide-react';
+import { LayoutDashboard, FileText, TrendingUp, Clock, Users, ShieldCheck, X, ChevronRight, ChevronDown, Layers3, ClipboardList, Settings, ChartNoAxesCombined } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
@@ -13,6 +13,7 @@ import { ScrollArea } from './ui/scroll-area';
 import { Badge } from './ui/badge';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip';
 import {
+  closingNavigation,
   costStructureAdminNavigation,
   costStructureNavigation,
   navigationContainsPath,
@@ -41,6 +42,12 @@ interface MenuItem {
   children?: SubMenuItem[];
 }
 
+// Keep hover and keyboard-focus motion consistent across every sidebar depth.
+const ENTRY_CLASS = 'group/sidebar-entry transition-colors duration-200 motion-reduce:transition-none';
+const LABEL_CLASS = 'min-w-0 flex-1 leading-tight motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out motion-safe:group-hover/sidebar-entry:translate-x-1 motion-safe:group-focus-within/sidebar-entry:translate-x-1';
+const ICON_CLASS = 'shrink-0 motion-safe:transition-transform motion-safe:duration-200 motion-safe:group-hover/sidebar-entry:scale-110 motion-safe:group-focus-within/sidebar-entry:scale-110';
+const FOCUS_CLASS = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sidebar-ring';
+
 const MENU_GROUPS: readonly MenuGroup[] = ['General', 'Financial Accounting', 'Cost Accounting', 'Admin'];
 
 const menuItems: MenuItem[] = [
@@ -67,6 +74,15 @@ const menuItems: MenuItem[] = [
     requireAdmin: false,
     badge: null,
     children: costStructureNavigation,
+  },
+  {
+    group: 'Cost Accounting',
+    icon: ClipboardList,
+    label: 'Proses Closing',
+    href: '/cost-structure/cycle',
+    requireAdmin: false,
+    badge: null,
+    children: closingNavigation,
   },
   { group: 'Cost Accounting', icon: ChartNoAxesCombined, label: 'HPP – Cost Intelligence', href: HPP_ROUTE, requireAdmin: false, badge: null },
   { group: 'Cost Accounting', icon: TrendingUp, label: 'Monitoring Prepaid', href: '/monitoring-prepaid', requireAdmin: false, badge: null },
@@ -132,6 +148,7 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
   }, []);
 
   useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const ctx = gsap.context(() => {
       const tl = gsap.timeline({ defaults: { ease: 'power3.out' } });
       tl.from(sidebarRef.current, { x: -280, opacity: 0, duration: 0.55 });
@@ -141,11 +158,6 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
     });
     return () => ctx.revert();
   }, []);
-
-  const handleItemHover = (el: HTMLElement | null, entering: boolean) => {
-    if (!el) return;
-    gsap.to(el, { x: entering ? 4 : 0, duration: 0.2, ease: 'power2.out' });
-  };
 
   const admin = userRole !== null && isAdmin(userRole);
   const filteredMenuItems = menuItems
@@ -170,15 +182,15 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
         const childOpen = openMenus.has(key);
         if (child.children?.length) {
           return <li key={key}>
-            <button type="button" onClick={() => toggleMenu(key)} aria-expanded={childOpen} className={cn('flex w-full min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-semibold transition-colors', descendantActive ? 'text-sidebar-accent-foreground' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>
-              {childOpen ? <ChevronDown size={13} className="shrink-0" /> : <ChevronRight size={13} className="shrink-0" />}
-              <span className="min-w-0 flex-1 whitespace-normal break-words leading-tight">{child.label}</span>
+            <button type="button" onClick={() => toggleMenu(key)} aria-expanded={childOpen} className={cn(ENTRY_CLASS, FOCUS_CLASS, 'flex w-full min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-semibold', descendantActive ? 'text-sidebar-accent-foreground' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>
+              {childOpen ? <ChevronDown size={13} className={ICON_CLASS} /> : <ChevronRight size={13} className={ICON_CLASS} />}
+              <span className={cn(LABEL_CLASS, 'whitespace-normal break-words')}>{child.label}</span>
             </button>
             {childOpen && renderChildren(child.children, depth + 1)}
           </li>;
         }
-        return <li key={key}><Link href={child.href!} onClick={handleLinkClick} aria-current={childActive ? 'page' : undefined} className={cn('group flex min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors relative', childActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>
-          {childActive && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-5 bg-primary rounded-r-full" />}<span className="w-1.5 h-1.5 rounded-full bg-current opacity-50 shrink-0" /><span className="min-w-0 flex-1 whitespace-normal break-words leading-tight">{child.label}</span>{childActive && <ChevronRight size={12} className="text-primary opacity-60 shrink-0" />}
+        return <li key={key}><Link href={child.href!} onClick={handleLinkClick} aria-current={childActive ? 'page' : undefined} className={cn(ENTRY_CLASS, FOCUS_CLASS, 'flex min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-[13px] font-medium relative', childActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>
+          {childActive && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-5 bg-primary rounded-r-full" />}<span className={cn(ICON_CLASS, 'w-1.5 h-1.5 rounded-full bg-current opacity-50')} /><span className={cn(LABEL_CLASS, 'whitespace-normal break-words')}>{child.label}</span>{childActive && <ChevronRight size={12} className="text-primary opacity-60 shrink-0" />}
         </Link></li>;
       })}
     </ul>
@@ -211,17 +223,17 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
                 const isParentActive = isActive || (hasChildren && item.children!.some(c => navigationContainsPath(c as CostNavigationItem, pathname)));
                 return <li key={item.href}>
                   {hasChildren ? (
-                    <div className={cn('group flex items-center rounded-lg transition-colors relative', isParentActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>
+                    <div className={cn(ENTRY_CLASS, 'flex items-center rounded-lg relative', isParentActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>
                       {isParentActive && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-6 bg-primary rounded-r-full" />}
-                      <Link href={item.href} onClick={() => { handleLinkClick(); setOpenMenus(prev => new Set([...prev, item.href])); }} onMouseEnter={e => handleItemHover(e.currentTarget as HTMLElement, true)} onMouseLeave={e => handleItemHover(e.currentTarget as HTMLElement, false)} className="flex items-center gap-3 px-3 py-2.5 flex-1 min-w-0 text-sm font-medium">
-                        <Icon size={17} className={cn('shrink-0 transition-transform group-hover:scale-110', isParentActive ? 'text-primary' : '')} />
-                        <span className="min-w-0 flex-1 whitespace-normal break-words leading-tight">{item.label}</span>{item.badge && <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4">{item.badge}</Badge>}
+                      <Link href={item.href} onClick={() => { handleLinkClick(); setOpenMenus(prev => new Set([...prev, item.href])); }} className={cn(FOCUS_CLASS, 'flex items-center gap-3 rounded-lg px-3 py-2.5 flex-1 min-w-0 text-sm font-medium')}>
+                        <Icon size={17} className={cn(ICON_CLASS, isParentActive ? 'text-primary' : '')} />
+                        <span className={cn(LABEL_CLASS, 'whitespace-normal break-words')}>{item.label}</span>{item.badge && <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4">{item.badge}</Badge>}
                       </Link>
-                      <button type="button" onClick={() => toggleMenu(item.href)} className="px-2 py-2.5 shrink-0 opacity-60 hover:opacity-100 transition-opacity">{menuOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
+                      <button type="button" onClick={() => toggleMenu(item.href)} aria-label={menuOpen ? 'Tutup submenu ' + item.label : 'Buka submenu ' + item.label} aria-expanded={menuOpen} className={cn(FOCUS_CLASS, 'rounded-lg px-2 py-2.5 shrink-0 opacity-60 hover:opacity-100 transition-opacity motion-reduce:transition-none')}>{menuOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
                     </div>
                   ) : (
-                    <Tooltip><TooltipTrigger asChild><Link href={item.href} aria-current={isActive ? 'page' : undefined} onClick={handleLinkClick} onMouseEnter={e => handleItemHover(e.currentTarget as HTMLElement, true)} onMouseLeave={e => handleItemHover(e.currentTarget as HTMLElement, false)} className={cn('group flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors relative', isActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>
-                      {isActive && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-6 bg-primary rounded-r-full" />}<Icon size={17} className={cn('shrink-0 transition-transform group-hover:scale-110', isActive ? 'text-primary' : '')} /><span className="flex-1 truncate">{item.label}</span>{item.badge && <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4">{item.badge}</Badge>}{isActive && <ChevronRight size={14} className="text-primary opacity-60 shrink-0" />}
+                    <Tooltip><TooltipTrigger asChild><Link href={item.href} aria-current={isActive ? 'page' : undefined} onClick={handleLinkClick} className={cn(ENTRY_CLASS, FOCUS_CLASS, 'flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium relative', isActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>
+                      {isActive && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-6 bg-primary rounded-r-full" />}<Icon size={17} className={cn(ICON_CLASS, isActive ? 'text-primary' : '')} /><span className={cn(LABEL_CLASS, 'truncate')}>{item.label}</span>{item.badge && <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4">{item.badge}</Badge>}{isActive && <ChevronRight size={14} className="text-primary opacity-60 shrink-0" />}
                     </Link></TooltipTrigger><TooltipContent side="right" className="text-xs">{item.label}</TooltipContent></Tooltip>
                   )}
                   {hasChildren && menuOpen && renderChildren(item.children!)}
