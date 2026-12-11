@@ -29,7 +29,7 @@ interface SubMenuItem {
   children?: SubMenuItem[];
 }
 
-type MenuGroup = 'General' | 'Financial Accounting' | 'Cost Accounting' | 'Admin';
+type MenuGroup = 'General' | 'Financial Accounting' | 'Cost Accounting' | 'Rekonsiliasi' | 'Admin';
 
 interface MenuItem {
   group: MenuGroup;
@@ -41,7 +41,7 @@ interface MenuItem {
   children?: SubMenuItem[];
 }
 
-const MENU_GROUPS: readonly MenuGroup[] = ['General', 'Financial Accounting', 'Cost Accounting', 'Admin'];
+const MENU_GROUPS: readonly MenuGroup[] = ['General', 'Financial Accounting', 'Cost Accounting', 'Rekonsiliasi', 'Admin'];
 
 const menuItems: MenuItem[] = [
   { group: 'General', icon: LayoutDashboard, label: 'Dashboard', href: '/', requireAdmin: false, badge: null },
@@ -72,6 +72,7 @@ const menuItems: MenuItem[] = [
   { group: 'Cost Accounting', icon: TrendingUp, label: 'Monitoring Prepaid', href: '/monitoring-prepaid', requireAdmin: false, badge: null },
   { group: 'Cost Accounting', icon: Clock, label: 'Monitoring Accrual', href: '/monitoring-accrual', requireAdmin: false, badge: null },
   { group: 'Financial Accounting', icon: ChartNoAxesCombined, label: 'Balance Monitoring', href: '/balance-monitoring/dashboard', requireAdmin: false, badge: null },
+  { group: 'Rekonsiliasi', icon: ChartNoAxesCombined, label: 'Monitoring Rekonsiliasi Group', href: '/monitoring-rekonsiliasi-group', requireAdmin: false, badge: null },
   ...costStructureAdminNavigation.map((item) => ({
     group: 'Admin' as const,
     icon: Settings,
@@ -221,7 +222,7 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
                     </div>
                   ) : (
                     <Tooltip><TooltipTrigger asChild><Link href={item.href} aria-current={isActive ? 'page' : undefined} onClick={handleLinkClick} onMouseEnter={e => handleItemHover(e.currentTarget as HTMLElement, true)} onMouseLeave={e => handleItemHover(e.currentTarget as HTMLElement, false)} className={cn('group flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors relative', isActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>
-                      {isActive && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-6 bg-primary rounded-r-full" />}<Icon size={17} className={cn('shrink-0 transition-transform group-hover:scale-110', isActive ? 'text-primary' : '')} /><span className="flex-1 truncate">{item.label}</span>{item.badge && <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4">{item.badge}</Badge>}{isActive && <ChevronRight size={14} className="text-primary opacity-60 shrink-0" />}
+                      {isActive && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-6 bg-primary rounded-r-full" />}<Icon size={17} className={cn('shrink-0 transition-transform group-hover:scale-110', isActive ? 'text-primary' : '')} /><span className={cn("min-w-0 flex-1", item.group === "Rekonsiliasi" ? "whitespace-normal break-words leading-tight" : "truncate")}>{item.label}</span>{item.badge && <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4">{item.badge}</Badge>}{isActive && <ChevronRight size={14} className="text-primary opacity-60 shrink-0" />}
                     </Link></TooltipTrigger><TooltipContent side="right" className="text-xs">{item.label}</TooltipContent></Tooltip>
                   )}
                   {hasChildren && menuOpen && renderChildren(item.children!)}
