@@ -122,59 +122,144 @@ def grid_values(grid, columns):
     return rows
 
 
-def table_orders(get_table):
-    """SAP table cells use viewport-relative indices; reacquire COM after scroll."""
+def grid_values_without_scroll(grid, columns):
+    total = grid.RowCount
+    first = grid.FirstVisibleRow
+    rows = [[str(grid.GetCellValue(i, name)).strip() for name in columns] for i in range(total)]
+    require(grid.RowCount == total and grid.FirstVisibleRow == first, "PM_SI_GRID_CHANGED")
+    return rows
+
+
+def single_selection_count(caption):
+    if caption == "Select Single Values":
+        return 0
+    m = re.fullmatch(r"Select Single Values \(([0-9]+)\)", caption)
+    require(m is not None, "PM_SI_ORDER_COUNT_UNVERIFIED")
+    return int(m[1])
+
+
+def table_orders(get_table, count_materialized=None):
+    """Read reachable SAP rows, not the blank reserve included in RowCount."""
     t = get_table()
     total = t.RowCount
+    visible = t.VisibleRowCount
+    require(total >= 0 and visible > 0, "SAP_ORDER_PAGING_UNVERIFIED")
+    if total == 0:
+        return []
+    bar = t.VerticalScrollbar
+    maximum = bar.Maximum
+    require(maximum >= 0, "SAP_ORDER_PAGING_UNVERIFIED")
+    origin = bar.Position
     result = []
-    cursor = 0
-    while cursor < total:
-        t.VerticalScrollbar.Position = cursor
+    try:
+        # SAPLALDB advertises rows reserved for new selections; it can clamp
+        # Maximum to the last populated position when the dialog gains focus.
+        bar.Position = maximum
         t = get_table()
-        first = t.VerticalScrollbar.Position
-        visible = t.VisibleRowCount
-        require(t.RowCount == total and first <= cursor < first + visible, "SAP_ORDER_PAGING_UNVERIFIED")
-        stop = min(total, first + visible)
-        for index in range(cursor, stop):
-            value = str(t.GetCell(index - first, 1).Text).strip()
-            if value:
-                result.append(value)
-        cursor = stop
-    t.VerticalScrollbar.Position = 0
-    return result
-
+        last = t.VerticalScrollbar.Position
+        require(t.RowCount == total and t.VisibleRowCount == visible and 0 <= last <= maximum,
+                "SAP_ORDER_PAGING_UNVERIFIED")
+        actual = count_materialized(t) if count_materialized is not None else visible
+        require(0 < actual <= visible, "SAP_ORDER_PAGING_UNVERIFIED")
+        end = min(total, last + actual)
+        require(0 <= last < end, "SAP_ORDER_PAGING_UNVERIFIED")
+        cursor = 0
+        while cursor < end:
+            t.VerticalScrollbar.Position = min(cursor, last)
+            t = get_table()
+            first = t.VerticalScrollbar.Position
+            require(t.RowCount == total and t.VisibleRowCount == visible and
+                    0 <= first <= cursor < first + visible, "SAP_ORDER_PAGING_UNVERIFIED")
+            stop = min(end, first + visible)
+            for index in range(cursor, stop):
+                value = str(t.GetCell(index - first, 1).Text).strip()
+                if value:
+                    result.append(value)
+            cursor = stop
+        return result
+    finally:
+        get_table().VerticalScrollbar.Position = origin
 
 @contextmanager
 def sap_clipboard(orders):
-    """Preserve existing text; leave concurrent clipboard changes untouched."""
+    """Restore plain text even when Windows materializes equivalent clipboard formats."""
     import win32clipboard as cb
-    import win32con
+    import win32con as wc
+    import ctypes
+
+    sequence = ctypes.windll.user32.GetClipboardSequenceNumber
+    sequence.restype = ctypes.c_uint
+    plain = {1, 7, 13, 16}
+    ole_metadata = {"DataObject", "Ole Private Data"}
+
+    def formats():
+        result = set()
+        item = 0
+        while True:
+            item = cb.EnumClipboardFormats(item)
+            if not item:
+                return result
+            result.add(item)
+
+    def unicode_text():
+        return cb.GetClipboardData(wc.CF_UNICODETEXT) if cb.IsClipboardFormatAvailable(wc.CF_UNICODETEXT) else None
+
+    def write(value):
+        cb.EmptyClipboard()
+        if value is not None:
+            cb.SetClipboardText(value, wc.CF_UNICODETEXT)
+
+    before = sequence()
     cb.OpenClipboard()
     try:
-        allowed = {1, 7, 13, 16}  # standard text representations and locale
-        fmt = cb.EnumClipboardFormats(0)
-        while fmt:
-            require(fmt in allowed, "WINDOWS_CLIPBOARD_HAS_NON_TEXT_CONTENT")
-            fmt = cb.EnumClipboardFormats(fmt)
-        previous = cb.GetClipboardData(win32con.CF_UNICODETEXT) if cb.IsClipboardFormatAvailable(
-            win32con.CF_UNICODETEXT) else None
-        cb.EmptyClipboard()
-        cb.SetClipboardText("\r\n".join(orders), win32con.CF_UNICODETEXT)
-        written = cb.GetClipboardSequenceNumber()
+        saved_formats = formats()
+    finally:
+        cb.CloseClipboard()
+    extra = saved_formats - plain
+    if extra:
+        require(all(f >= 49152 and cb.GetClipboardFormatName(f) in ole_metadata for f in extra),
+                "WINDOWS_CLIPBOARD_HAS_NON_TEXT_CONTENT")
+        import pythoncom
+        pythoncom.OleInitialize()
+        try:
+            data = pythoncom.OleGetClipboard()
+            offered = {row[0] for row in data.EnumFormatEtc(1).Next(64)}
+            require({13} <= offered <= plain, "WINDOWS_CLIPBOARD_HAS_NON_TEXT_CONTENT")
+        finally:
+            # pythoncom exposes OleInitialize but not OleUninitialize on some builds.
+            ctypes.windll.ole32.OleUninitialize()
+
+    expected = "\r\n".join(orders)
+    cb.OpenClipboard()
+    try:
+        require(sequence() == before and formats() <= (plain | extra), "WINDOWS_CLIPBOARD_CHANGED")
+        previous = unicode_text()
+        require(not saved_formats or isinstance(previous, str), "WINDOWS_CLIPBOARD_TEXT_UNVERIFIED")
+        try:
+            write(expected)
+        except Exception:
+            write(previous)
+            raise
     finally:
         cb.CloseClipboard()
     try:
+        cb.OpenClipboard()
+        try:
+            require(unicode_text() == expected, "WINDOWS_CLIPBOARD_CHANGED")
+        finally:
+            cb.CloseClipboard()
         yield
     finally:
-        if cb.GetClipboardSequenceNumber() == written:
-            cb.OpenClipboard()
-            try:
-                if cb.GetClipboardSequenceNumber() == written:
-                    cb.EmptyClipboard()
-                    if previous is not None:
-                        cb.SetClipboardText(previous, win32con.CF_UNICODETEXT)
-            finally:
-                cb.CloseClipboard()
+        cb.OpenClipboard()
+        try:
+            # Some Windows services modify the sequence without changing the text.
+            # Do not clear another application's newly copied content.
+            current = unicode_text()
+            if isinstance(current, str) and current.rstrip("\r\n") == expected and formats() <= (plain | extra):
+                write(previous)
+                require(unicode_text() == previous, "WINDOWS_CLIPBOARD_RESTORE_FAILED")
+        finally:
+            cb.CloseClipboard()
 
 
 class Sap:
@@ -222,12 +307,12 @@ class Sap:
         self.command("/nKO8G")
         self.main()
 
-    def main(self):
+    def main(self, *, test_mode=True):
         i = self.check()
         require((str(i.Transaction).upper(), str(i.Program), int(i.ScreenNumber)) == ("KO8G", "SAPLKO71", 1000),
                 "KO8G_PARAMETER_SCREEN_UNVERIFIED")
         require(self.f(VAR + "ctxtCODIA-VARIANT").Text.strip() == "PM SI", "PM_SI_NOT_SELECTED")
-        require(self.f("wnd[0]/usr/chkLKO74-TESTLAUF").Selected, "TEST_RUN_NOT_CHECKED")
+        require(bool(self.f("wnd[0]/usr/chkLKO74-TESTLAUF").Selected) == test_mode, "KO8G_RUN_MODE_UNVERIFIED")
         require(not self.f("wnd[0]/usr/chkLKO74-BATCH").Selected, "BACKGROUND_NOT_ALLOWED")
 
     def read_variant(self):
@@ -236,7 +321,7 @@ class Sap:
         i = self.check()
         require((str(i.Program), int(i.ScreenNumber)) == ("SAPLSVAR", 279), "PM_SI_DISPLAY_UNVERIFIED")
         g = self.f("wnd[0]/usr/cntlALV_CONTAINER_3/shellcont/shell")
-        rows = grid_values(g, COLS)
+        rows = grid_values_without_scroll(g, COLS)
         self.f("wnd[0]/tbar[0]/btn[3]").Press()
         self.main()
         return rows
@@ -251,6 +336,27 @@ class Sap:
         p = self.f("wnd[0]/usr/ctxtLKO74-BUPERIO").Text.strip()
         require(not p or (p.isdecimal() and int(p) == request["period"]), "KO8G_POSTING_PERIOD_MISMATCH")
 
+    def order_rows_visible(self, table):
+        # Read control IDs only. Blank SAP reserve rows are not always materialized.
+        tree = json.loads(self.s.GetObjectTree(table.Id, ["Id"]))
+        found = []
+        prefix = str(table.Id) + "/"
+        def collect(node):
+            if isinstance(node, dict):
+                key = node.get("Id", "")
+                if isinstance(key, str) and key.startswith(prefix):
+                    match = re.fullmatch(r"ctxtRSCSEL-SLOW_I\[1,(\d+)\]", key[len(prefix):])
+                    if match:
+                        found.append(int(match[1]))
+                for value in node.values():
+                    collect(value)
+            elif isinstance(node, list):
+                for value in node:
+                    collect(value)
+        collect(tree)
+        require(sorted(found) == list(range(len(found))), "SAP_ORDER_FIELDS_UNVERIFIED")
+        return len(found)
+
     def save_orders(self, company, prior, expected):
         self.main()
         self.f(VAR + "btnVAR_UPDATE").Press()
@@ -263,15 +369,35 @@ class Sap:
         require(self.f("wnd[1]").Text == "Multiple Selection for Order", "PM_SI_ORDER_DIALOG_UNVERIFIED")
         table_path = "wnd[1]/usr/tabsTAB_STRIP/tabpSIVA/ssubSCREEN_HEADER:SAPLALDB:3010/tblSAPLALDBSINGLE"
         table = lambda: self.f(table_path)
-        require(order_keys(table_orders(table)) == order_keys(prior), "PM_SI_CONCURRENT_CHANGE")
+        require(order_keys(table_orders(table, self.order_rows_visible)) == order_keys(prior), "PM_SI_CONCURRENT_CHANGE")
         self.f("wnd[1]/tbar[0]/btn[16]").Press()
-        require(not table_orders(table), "PM_SI_OLD_ORDERS_NOT_CLEARED")
+        require(not table_orders(table, self.order_rows_visible), "PM_SI_OLD_ORDERS_NOT_CLEARED")
         upload = self.f("wnd[1]/tbar[0]/btn[24]")
         require("Upload from clipboard" in upload.Tooltip, "PM_SI_BULK_BUTTON_UNVERIFIED")
-        with sap_clipboard(expected):
-            upload.Press()
+        current = table()
+        direct_page = len(expected) <= current.VisibleRowCount and self.order_rows_visible(current) >= len(expected)
+        if direct_page:
+            require(current.VerticalScrollbar.Position == 0, "SAP_ORDER_FIRST_PAGE_UNVERIFIED")
+            for i, order in enumerate(expected):
+                field = table().GetCell(i,1)
+                require(field.Type == "GuiCTextField" and field.Changeable and not str(field.Text).strip(),
+                        "SAP_ORDER_CELL_UNVERIFIED")
+                field.Text = order
+        else:
+            with sap_clipboard(expected):
+                upload.Press()
         self.check(2)
-        require(order_keys(table_orders(table)) == order_keys(expected), "PM_SI_ORDER_INPUT_MISMATCH")
+        if direct_page:
+            # We verified the whole table empty before entry and only edited this page.
+            current = table()
+            require(current.VerticalScrollbar.Position == 0, "SAP_ORDER_FIRST_PAGE_UNVERIFIED")
+            actual = [str(current.GetCell(i, 1).Text).strip()
+                      for i in range(self.order_rows_visible(current))]
+            require(order_keys([x for x in actual if x]) == order_keys(expected), "PM_SI_ORDER_INPUT_MISMATCH")
+        else:
+            caption = self.f("wnd[1]/usr/tabsTAB_STRIP/tabpSIVA").Text
+            require(single_selection_count(caption) == len(expected), "PM_SI_ORDER_COUNT_MISMATCH")
+        # Verify the complete persisted set from the variant display before Test Run.
         self.f("wnd[1]/tbar[0]/btn[8]").Press()  # Copy selection, not KO8G Execute.
         i = self.check()
         require(str(i.Program) == "RKOSEL00", "PM_SI_EDIT_UNVERIFIED")
@@ -292,7 +418,7 @@ class Sap:
         self.f("wnd[0]/tbar[0]/btn[3]").Press()
         self.main()
 
-    def test(self, request, orders, work):
+    def prepare(self, request, orders, work):
         self.to_ko8g(orders)
         self.set_period(request)
         baseline = self.read_variant()
@@ -303,6 +429,9 @@ class Sap:
         verify_saved(baseline, self.read_variant(), orders, request["company"])
         self.set_period(request)
         self.f("wnd[0]/usr/chkLKO74-LIST").Selected = True
+
+    def test(self, request, orders, work):
+        self.prepare(request, orders, work)
         self.main()  # Recheck the checkbox immediately before the only Execute call.
         execute = self.f("wnd[0]/tbar[1]/btn[8]")
         require(execute.Tooltip.startswith("Execute"), "KO8G_EXECUTE_UNVERIFIED")
@@ -321,6 +450,34 @@ def write_once(path, content):
         json.dump(content, stream, ensure_ascii=False)
 
 
+def extract_orders(args, request, source, report):
+    engine = args.work / source.name
+    shutil.copyfile(source, engine)
+    require(hashlib.sha256(engine.read_bytes()).hexdigest() == KOC_SHA, "KOC4_ENGINE_HASH_MISMATCH")
+    host = Path(os.environ["SystemRoot"]) / "System32" / "cscript.exe"
+    proc = subprocess.run([str(host), "//nologo", "//T:900", str(engine)],
+                          input=f'{request["company"]}\n{request["period"]}\n{request["year"]}\n1\n',
+                          capture_output=True, text=True, errors="replace", timeout=920,
+                          creationflags=subprocess.CREATE_NO_WINDOW)
+    (args.work / "koc4.private.log").write_text(proc.stdout + "\n" + proc.stderr, encoding="utf-8")
+    require(proc.returncode == 0, "KOC4_SCRIPT_FAILED")
+    count = koc_output(proc.stdout, request["company"])
+    report["orders"] = count
+    if count == 0:
+        report["status"] = "NO_ORDERS"
+        return []
+    year_period = f'{request["year"]}{request["period"]:02d}'
+    company = request["company"]
+    order_file = args.work / f"KOC4_Orders_{company}_{year_period}.txt"
+    workbook = list(args.work.glob(f"KOC4_FULL_{company}_{year_period}_*.xlsx"))
+    require(len(workbook) == 1 and order_file.is_file(), "KOC4_ARTIFACTS_MISSING")
+    with ZipFile(workbook[0]) as z:
+        require(z.testzip() is None and b'Order_Unik' in z.read("xl/workbook.xml"), "KOC4_WORKBOOK_UNVERIFIED")
+    orders = parse_orders(order_file.read_text(encoding="utf-8-sig"), count)
+    report["artifacts"] = [workbook[0].name, order_file.name]
+    return orders
+
+
 def run(args):
     request = validate(json.loads(args.request.read_text(encoding="utf-8-sig")))
     require(args.work.is_absolute() and not args.work.exists() and args.work.parent.is_dir(), "WORK_DIRECTORY_NOT_FRESH")
@@ -336,30 +493,9 @@ def run(args):
     report = {**request, "status": "HELD", "orders": None, "artifacts": []}
     code = 2
     try:
-        engine = args.work / source.name
-        shutil.copyfile(source, engine)
-        require(hashlib.sha256(engine.read_bytes()).hexdigest() == KOC_SHA, "KOC4_ENGINE_HASH_MISMATCH")
-        host = Path(os.environ["SystemRoot"]) / "System32" / "cscript.exe"
-        proc = subprocess.run([str(host), "//nologo", "//T:900", str(engine)],
-                              input=f'{request["company"]}\n{request["period"]}\n{request["year"]}\n1\n',
-                              capture_output=True, text=True, errors="replace", timeout=920,
-                              creationflags=subprocess.CREATE_NO_WINDOW)
-        (args.work / "koc4.private.log").write_text(proc.stdout + "\n" + proc.stderr, encoding="utf-8")
-        require(proc.returncode == 0, "KOC4_SCRIPT_FAILED")
-        count = koc_output(proc.stdout, request["company"])
-        report["orders"] = count
-        if count == 0:
-            report["status"] = "NO_ORDERS"
+        orders = extract_orders(args, request, source, report)
+        if not orders:
             return 0
-        year_period = f'{request["year"]}{request["period"]:02d}'
-        company = request["company"]
-        order_file = args.work / f"KOC4_Orders_{company}_{year_period}.txt"
-        workbook = list(args.work.glob(f"KOC4_FULL_{company}_{year_period}_*.xlsx"))
-        require(len(workbook) == 1 and order_file.is_file(), "KOC4_ARTIFACTS_MISSING")
-        with ZipFile(workbook[0]) as z:
-            require(z.testzip() is None and b'Order_Unik' in z.read("xl/workbook.xml"), "KOC4_WORKBOOK_UNVERIFIED")
-        orders = parse_orders(order_file.read_text(encoding="utf-8-sig"), count)
-        report["artifacts"] = [workbook[0].name, order_file.name]
 
         # No concurrent HPP/Settlement worker may use this SAP session. Queue integration must hold the device lock.
         report["status"] = sap.test(request, orders, args.work)
@@ -368,7 +504,7 @@ def run(args):
     except (subprocess.TimeoutExpired, Hold) as exc:
         report["reason"] = str(exc) if isinstance(exc, Hold) else "KOC4_TIMEOUT"
     except Exception as exc:
-        report["reason"] = "SAP_OR_LOCAL_FAILURE_" + type(exc).__name__
+        report["reason"] = "SAP_OR_LOCAL_FAILURE_" + re.sub(r"[^A-Z0-9_]", "_", type(exc).__name__.upper())
     finally:
         if report["status"] == "HELD" and (args.work / "test-attempt.private.json").exists():
             report["status"] = "TEST_UNVERIFIED"

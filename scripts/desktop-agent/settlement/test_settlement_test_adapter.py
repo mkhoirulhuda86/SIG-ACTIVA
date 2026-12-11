@@ -42,6 +42,7 @@ class SettlementTestAdapterTests(unittest.TestCase):
 
         class Bar:
             value = 0
+            Maximum = len(values) - 8
 
             @property
             def Position(self):
@@ -70,6 +71,80 @@ class SettlementTestAdapterTests(unittest.TestCase):
         self.assertEqual(len(order_keys(actual)), 2500)
         with self.assertRaises(Hold):
             order_keys(actual + ["1"])
+
+    def test_live_sap_scroll_clamps_before_reserved_blank_rows(self):
+        class Table:
+            RowCount = 19
+            VisibleRowCount = 8
+            Maximum = 11
+            position = 0
+
+            def __init__(self, values):
+                self.values = values
+                self.VerticalScrollbar = self
+
+            @property
+            def Position(self):
+                return self.position
+
+            @Position.setter
+            def Position(self, n):
+                self.position = min(n, max(0, len(self.values) - 1))
+
+            def GetCell(self, i, col):
+                from types import SimpleNamespace
+                assert col == 1 and 0 <= i < self.VisibleRowCount
+                pos = self.position + i
+                return SimpleNamespace(Text=self.values[pos] if pos < len(self.values) else "")
+
+        for count in [0, 4, 7]:
+            with self.subTest(count=count):
+                values = [str(x).zfill(12) for x in range(1, count + 1)]
+                table = Table(values)
+                self.assertEqual(table_orders(lambda: table), values)
+                self.assertEqual(table.Position, 0)
+
+    def test_empty_reserved_sap_rows_do_not_materialize(self):
+        class Table:
+            RowCount = 15
+            VisibleRowCount = 8
+            Maximum = 7
+            Position = 0
+
+            def __init__(self):
+                self.VerticalScrollbar = self
+
+            def GetCell(self, i, column):
+                from types import SimpleNamespace
+                assert column == 1
+                assert i < (1 if self.Position == 7 else 8)
+                return SimpleNamespace(Text="")
+
+        table = Table()
+        self.assertEqual(table_orders(lambda: table, lambda t: 1 if t.Position == 7 else 8), [])
+        self.assertEqual(table.Position, 0)
+
+    def test_readback_does_not_move_grid_or_cap_order_count(self):
+        from settlement_test_adapter import grid_values_without_scroll, single_selection_count
+
+        class Grid:
+            RowCount = 2500
+
+            @property
+            def FirstVisibleRow(self):
+                return 0
+
+            def GetCellValue(self, i, col):
+                assert col == "AUFNR"
+                return str(i + 1).zfill(12)
+
+        got = grid_values_without_scroll(Grid(), ("AUFNR",))
+        self.assertEqual(len(got), 2500)
+        self.assertEqual(got[-1], ["000000002500"])
+        self.assertEqual(single_selection_count("Select Single Values (2500)"), 2500)
+        self.assertEqual(single_selection_count("Select Single Values"), 0)
+        with self.assertRaises(Hold):
+            single_selection_count("Selection")
 
     def test_never_infers_success_from_title_only_or_conflicting_evidence(self):
         self.assertEqual(classify_basic_list({"Text": "Actual Settlement: Orders Basic list"}), "TEST_UNVERIFIED")

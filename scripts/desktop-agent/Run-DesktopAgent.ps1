@@ -5,6 +5,8 @@ param(
  [string]$TokenFile,
  [string]$SapProfilePath,
  [string]$PreviewBypassFile,
+ [string]$SettlementConfigPath,
+ [string]$SettlementWorkRoot,
  [switch]$SaveToken,
  [switch]$Once
 )
@@ -56,7 +58,13 @@ $owns=$false
 $lastContact=$null
 $profile=$null
 $hpp=$catalog.handlers.PSObject.Properties['HPP_EXTRACT']
-$requiresSap=$null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter'
+$settlementOn=$null -ne $SettlementConfigPath -and $SettlementConfigPath -ne ''
+$settlementQueued=$false
+if($settlementOn -and (-not $TokenFile -or $uri.AbsoluteUri -cne 'https://sigactiva.vercel.app/' -or
+ -not [IO.Path]::IsPathFullyQualified($SettlementConfigPath) -or -not [IO.Path]::IsPathFullyQualified($SettlementWorkRoot))){
+ throw 'Settlement requires the approved production origin, stored token, and local configuration.'
+}
+$requiresSap=$settlementOn -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')
 if($requiresSap -and -not $SapProfilePath){throw 'Provide -SapProfilePath for SAP extraction.'}
 function Read-LocalSapProfile {
  if(-not (Test-Path -LiteralPath $SapProfilePath -PathType Leaf)){return $null}
@@ -83,7 +91,14 @@ function Heartbeat([string]$state){
  if($reply.ok -ne $true){throw 'HEARTBEAT_REJECTED'}
  $script:lastContact=[DateTime]::UtcNow.ToString('o')
  $queued=$reply.PSObject.Properties['hasQueued']
- $needsLogin=$state -eq 'WAITING_LOGIN' -and $null -ne $script:profile -and $queued -and $queued.Value -is [bool] -and $queued.Value
+ $script:settlementQueued=$false
+ if($settlementOn -and $state -ne 'RUNNING'){
+  try{
+   $actual=Invoke-RestMethod -Method Post -Uri ([uri]::new($uri,'/api/settlement-actual/agent')) -Headers @{Authorization=('Bearer '+$token)} -ContentType 'application/json' -Body '{"protocol":1,"action":"heartbeat"}' -TimeoutSec 8 -MaximumRedirection 0
+   $script:settlementQueued=$actual.ok -eq $true -and $actual.hasQueued -eq $true
+  }catch{ $script:settlementQueued=$false }
+ }
+ $needsLogin=$state -eq 'WAITING_LOGIN' -and $null -ne $script:profile -and ($script:settlementQueued -or ($queued -and $queued.Value -is [bool] -and $queued.Value))
  Write-Status $state -sapLoginNeeded $needsLogin
  return $reply
 }
@@ -114,9 +129,16 @@ try{
    if(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'pause-agent.flag')){break}
    if($state -eq 'READY'){
     $opened=$false
-    $poll=Send-Request @{action='poll'}
-    $job=$poll.job
-   }elseif($state -eq 'WAITING_LOGIN' -and $ping.hasQueued -eq $true -and $requiresSap -and $null -ne $profile -and $profile.openOnDemand -and -not $opened){
+    if($script:settlementQueued){
+     Write-Status 'RUNNING'
+     # Same worker thread and named mutex: cannot run concurrently with HPP.
+     try {& (Join-Path $PSScriptRoot 'Run-SettlementActual.ps1') -BaseUrl $uri -TokenFile $TokenFile -Config $SettlementConfigPath -WorkRoot $SettlementWorkRoot}
+     finally {$null=Heartbeat (Get-SapReadiness)}
+    }else{
+     $poll=Send-Request @{action='poll'}
+     $job=$poll.job
+    }
+   }elseif($state -eq 'WAITING_LOGIN' -and ($ping.hasQueued -eq $true -or $script:settlementQueued) -and $requiresSap -and $null -ne $profile -and $profile.openOnDemand -and -not $opened){
     $opened=$true
     $state=Get-SapReadiness -Open
     $null=Heartbeat $state

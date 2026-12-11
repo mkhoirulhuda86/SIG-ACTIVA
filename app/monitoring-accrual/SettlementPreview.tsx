@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Activity, CalendarClock, X } from "lucide-react";
+import { Activity, X } from "lucide-react";
 import { exceptionDetails, fiscalDefault, isValidFiscal, previewReport } from "./settlementPreviewModel";
 import type { CompanyReport, Fiscal, Outcome } from "./settlementPreviewModel";
+import SettlementScheduleControl from "./SettlementScheduleControl";
+import SettlementActualPanel from "./SettlementActualPanel";
 
 const input = "mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm";
 const action = "rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-45";
@@ -39,6 +41,7 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
   const [message, setMessage] = useState("");
   const [posting, setPosting] = useState(false);
   const pilotBusy = pilot?.jobs.some(item => item.status !== "DONE") ?? false;
+  const isProduction = process.env.NEXT_PUBLIC_SETTLEMENT_PRODUCTION === "1";
   const scheduled = previewReport("scheduled", fiscalDefault(new Date()), examples, "daily-demo");
   const queue: Job[] = [
     ...jobs,
@@ -55,7 +58,7 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
   }, [open]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || isProduction) return;
     let closed = false;
     let busy = false;
     const controller = new AbortController();
@@ -89,7 +92,7 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
     const timer = setInterval(() => { void refresh(); }, 10000);
     void refresh();
     return () => { closed = true; controller.abort(); clearInterval(timer); };
-  }, [open]);
+  }, [open, isProduction]);
 
   async function enqueuePilot() {
     setPosting(true);
@@ -121,20 +124,17 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
         <button type="button" onClick={onClose} className="rounded-md p-2 hover:bg-red-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white" aria-label="Tutup Settlement"><X className="size-5" aria-hidden /></button>
       </header>
       <div className="space-y-5 p-4 sm:p-5">
-                <p className="rounded-lg bg-amber-50 p-3 text-sm font-medium text-amber-900">
+                {!isProduction && <p className="rounded-lg bg-amber-50 p-3 text-sm font-medium text-amber-900">
           {pilotStatus === "live" ? "Pilot Test Run · company " + pilot?.company + " · Jadwal dan posting SAP tidak aktif." :
             pilotStatus === "demo" ? "Preview · Data contoh. Jadwal belum aktif dan tidak ada posting SAP." :
             pilotStatus === "error" ? "Koneksi atau akses pilot belum tersedia. Tidak ada job yang dikirim." : "Memeriksa status antrean pilot…"}
-        </p>
-        <div className="flex items-start gap-3 rounded-lg bg-slate-50 p-3">
-          <CalendarClock className="mt-0.5 size-5 shrink-0 text-slate-600" aria-hidden />
-          <div><h3 className="font-semibold">Settlement otomatis</h3>
-            <p className="text-sm text-slate-700">Setiap hari kerja dari awal sampai akhir bulan berjalan, untuk semua company code dan order type dalam cakupan Settlement.</p></div>
-        </div>
+        </p>}
+        <SettlementScheduleControl open={open}/>
         <form className="space-y-3" onSubmit={event => {
           event.preventDefault();
           if (!isValidFiscal(fiscal) || posting) return;
           if (pilotStatus === "live" && !pilotBusy) { void enqueuePilot(); return; }
+          if (isProduction) {setMessage("Periode disiapkan. Lanjutkan dari Production Run di bawah.");return;}
           if (pilotStatus !== "demo" || alreadyQueued) return;
           const next: Job = { id: crypto.randomUUID(), origin: "Permintaan manual · simulasi", fiscal: { ...fiscal }, status: "Antrean" };
           setJobs(previous => [next, ...previous]);
@@ -150,15 +150,16 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
               <input className={input} inputMode="numeric" maxLength={4} value={fiscal.year} onChange={e => setFiscal({ ...fiscal, year:e.target.value })} />
             </label>
                         <div><button type="submit" className={action}
-              disabled={!isValidFiscal(fiscal) || posting || (pilotStatus === "live" ? pilotBusy : pilotStatus !== "demo" || alreadyQueued)}>
-              {pilotStatus === "live" ? "Minta Test Run" : "Minta Settlement · Simulasi"}
+              disabled={isProduction || !isValidFiscal(fiscal) || posting || (pilotStatus === "live" ? pilotBusy : pilotStatus !== "demo" || alreadyQueued)}>
+              {isProduction ? "Periode untuk Production Run" : pilotStatus === "live" ? "Minta Test Run" : "Minta Settlement · Simulasi"}
             </button></div>
           </div>
-          {pilotStatus === "demo" && alreadyQueued && <p role="status" className="text-sm text-slate-600">Periode ini sudah masuk antrean simulasi.</p>}
+          {!isProduction && pilotStatus === "demo" && alreadyQueued && <p role="status" className="text-sm text-slate-600">Periode ini sudah masuk antrean simulasi.</p>}
           {pilotStatus === "live" && pilotBusy && <p className="text-sm text-slate-600">Selesaikan job aktif atau verifikasi hasil sebelumnya terlebih dahulu.</p>}
           {message && <p role="status" className="text-sm text-slate-700">{message}</p>}
         </form>
-        {pilotStatus === "live" && <div className="space-y-2" aria-live="polite">
+        {isProduction && <SettlementActualPanel open={open} year={fiscal.year} period={fiscal.period}/>}
+        {!isProduction && pilotStatus === "live" && <div className="space-y-2" aria-live="polite">
           <h3 className="font-semibold">Antrean agen dan hasil Test Run</h3>
           {!pilot?.jobs.length && <p className="text-sm text-slate-600">Belum ada job pilot.</p>}
           <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 px-3">
@@ -174,7 +175,7 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
             </li>)}
           </ul>
         </div>}
-        {pilotStatus === "demo" && <>
+        {!isProduction && pilotStatus === "demo" && <>
         <div className="space-y-2" aria-live="polite">
           <h3 className="font-semibold">Antrean agen</h3>
           <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 px-3">
