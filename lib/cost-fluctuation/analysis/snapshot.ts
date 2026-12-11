@@ -31,7 +31,7 @@ const sectionFor = (label: string) => SECTION_MARKERS[label] ?? null;
 const totalFor = (label: string) => label === 'total hpp' ? 'HPP' : label === 'total adum' ? 'ADUM' : label === 'total perniagaan' ? 'PASAR_REGULAR' : label === 'total pasar' || label === 'total pemasaran' ? 'PASAR_TOTAL' : null;
 const amountFrom = (row: PersistedSourceRow) => {
   const raw = (row.rawDataJson && typeof row.rawDataJson === 'object' ? row.rawDataJson : {}) as Record<string, unknown>;
-  const value = raw.COLUMN_2;
+  const value = 'AUDIT_VALUE' in raw ? raw.AUDIT_VALUE : raw.COLUMN_2;
   if (value === null || value === undefined || String(value).trim() === '') return ZERO;
   try { return financial(new Prisma.Decimal(String(value).replace(/,/g, '')).mul(1000)); }
   catch { throw new FluctuationIntegrityError(`${row.logicalSourceCode} row ${row.sourceRowNumber} has an invalid financial amount.`); }
@@ -44,7 +44,7 @@ function parseAudit(rows: PersistedSourceRow[], sourceCode: string, allowedLabel
   let section: string | null = null; const values = new Map<string, Prisma.Decimal>(); const totals = new Map<string, Prisma.Decimal>();
   for (const row of source) {
     const raw = (row.rawDataJson && typeof row.rawDataJson === 'object' ? row.rawDataJson : {}) as Record<string, unknown>;
-    const label = norm(raw.COLUMN_1); if (!label) continue;
+    const label = norm(raw.AUDIT_LABEL ?? raw.COLUMN_1); if (!label) continue;
     const nextSection = sectionFor(label); if (nextSection) { section = nextSection; continue; }
     const total = totalFor(label); if (total) {
       if (totals.has(total)) throw new FluctuationIntegrityError(`${sourceCode} contains duplicate ${label} controls.`);
@@ -57,7 +57,7 @@ function parseAudit(rows: PersistedSourceRow[], sourceCode: string, allowedLabel
       values.set('PASAR:oa', amount); continue;
     }
     if (!section || !allowedLabels.has(semantic)) {
-      if (strictUnknown && !amount.isZero()) throw new FluctuationIntegrityError(`${sourceCode} contains unknown non-zero Nature label "${String(raw.COLUMN_1)}".`);
+      if (strictUnknown && !amount.isZero()) throw new FluctuationIntegrityError(`${sourceCode} contains unknown non-zero Nature label "${String(raw.AUDIT_LABEL ?? raw.COLUMN_1)}".`);
       continue;
     }
     const key = `${section}:${semantic}`;
