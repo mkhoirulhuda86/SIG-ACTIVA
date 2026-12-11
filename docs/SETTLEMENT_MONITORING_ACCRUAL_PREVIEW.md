@@ -17,3 +17,10 @@ Use the Settlement SAP button beside Import Accrual and other toolbar actions. T
 ## Order exception reporting
 
 Show order IDs only when SAP evidence identifies the order and it matches the verified KOC4 scope for that company and period. Preserve leading zeros, deduplicate messages by order, and show evidence-backed reasons. If SAP reports exceptions without identifying the orders, show the remaining unidentified count; never assign those exceptions arbitrarily to orders.
+
+
+## Manual staging pilot
+
+The dedicated API is disabled by default. Do not apply the additive migration to the production database for pilot validation. In an isolated staging database with separate paired devices, enable SETTLEMENT_PILOT_ENABLED=1, SETTLEMENT_PILOT_DEVICE_ID, and SETTLEMENT_PILOT_COMPANY on this preview branch only. Default the company explicitly to the company already selected by PM SI; the adapter does not edit the company field.
+
+Admin opens the popup and submits year/period. The separately paired device runs Run-SettlementPilot.ps1 once with the preview origin, private machine config and a fresh working root. The runner refuses to run alongside the HPP worker and requires confirmed SAP Easy Access before claiming. If lease or outcome is uncertain, keep the device blocked and reconcile, never requeue it automatically. There is intentionally no Production Run, scheduled job, or raw-file upload in this pilot.

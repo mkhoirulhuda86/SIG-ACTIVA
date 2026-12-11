@@ -19,11 +19,26 @@ const examples: CompanyReport[] = [
 ];
 const periodLabel = ({ year, period }: Fiscal) => period.padStart(2, "0") + "/" + year;
 type Job = { id: string; origin: string; fiscal: Fiscal; status: "Antrean" | "Berjalan" | "Selesai" };
+type PilotJob = {
+  id: string; company: string; year: number; period: number; status: "QUEUED" | "RUNNING" | "DONE" | "UNVERIFIED";
+  result?: { status: string; orders: number | null; reason?: string } | null;
+};
+type Pilot = { company: string; jobs: PilotJob[] };
+const pilotLabels = { QUEUED: "Antrean", RUNNING: "Berjalan", DONE: "Hasil diterima", UNVERIFIED: "Perlu verifikasi" };
+const resultLabels: Record<string, string> = {
+  NO_ORDERS: "Tidak ada order", TEST_PASSED: "Test Run tanpa error", TEST_EXCEPTION: "Ada exception",
+  TEST_UNVERIFIED: "Hasil belum pasti", HELD: "Ditahan sebelum uji",
+};
 
 export default function SettlementPreview({ open, onClose }: { open: boolean; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [fiscal, setFiscal] = useState(() => fiscalDefault(new Date()));
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [pilot, setPilot] = useState<Pilot | null>(null);
+  const [pilotStatus, setPilotStatus] = useState<"checking" | "demo" | "live" | "error">("checking");
+  const [message, setMessage] = useState("");
+  const [posting, setPosting] = useState(false);
+  const pilotBusy = pilot?.jobs.some(item => item.status !== "DONE") ?? false;
   const scheduled = previewReport("scheduled", fiscalDefault(new Date()), examples, "daily-demo");
   const queue: Job[] = [
     ...jobs,
@@ -39,6 +54,63 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
     if (!open && el.open) el.close();
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    let closed = false;
+    let busy = false;
+    const controller = new AbortController();
+    async function refresh() {
+      if (closed || busy) return;
+      busy = true;
+      try {
+        const response = await fetch("/api/settlement-pilot", { cache: "no-store", signal: controller.signal });
+        if (closed) return;
+        if (response.status === 404) {
+          setPilotStatus("demo");
+          setPilot(null);
+          clearInterval(timer);
+          return;
+        }
+        if (!response.ok) {
+          setPilotStatus("error");
+          setMessage(response.status === 403 ? "Pilot hanya tersedia untuk admin yang berwenang." : "Antrean pilot belum bisa dibaca.");
+          return;
+        }
+        const data = await response.json() as Pilot;
+        if (closed) return;
+        setPilotStatus("live");
+        setPilot(data);
+      } catch {
+        if (!closed) setPilotStatus("error");
+      } finally {
+        busy = false;
+      }
+    }
+    const timer = setInterval(() => { void refresh(); }, 10000);
+    void refresh();
+    return () => { closed = true; controller.abort(); clearInterval(timer); };
+  }, [open]);
+
+  async function enqueuePilot() {
+    setPosting(true);
+    setMessage("");
+    try {
+      const response = await fetch("/api/settlement-pilot", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ year: Number(fiscal.year), period: Number(fiscal.period) }) });
+      const out = await response.json() as { error?: string };
+      setMessage(response.ok ? "Job Test Run masuk antrean. Status diperbarui otomatis." :
+        (out.error ?? "Permintaan belum bisa dikirim."));
+      if (response.ok) {
+        const refresh = await fetch("/api/settlement-pilot", { cache: "no-store" });
+        if (refresh.ok) setPilot(await refresh.json() as Pilot);
+      }
+    } catch {
+      setMessage("Koneksi terputus. Cek antrean sebelum meminta ulang.");
+    } finally {
+      setPosting(false);
+    }
+  }
+
   return (
     <dialog ref={dialog} onCancel={onClose} aria-labelledby="settlement-preview-heading" className="m-auto max-h-[90dvh] w-[min(46rem,calc(100vw-2rem))] overflow-auto rounded-xl border border-slate-200 bg-white p-0 text-slate-950 shadow-2xl backdrop:bg-slate-950/50">
       <header className="flex items-start justify-between gap-4 bg-red-600 p-4 text-white sm:p-5">
@@ -49,7 +121,11 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
         <button type="button" onClick={onClose} className="rounded-md p-2 hover:bg-red-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white" aria-label="Tutup Settlement"><X className="size-5" aria-hidden /></button>
       </header>
       <div className="space-y-5 p-4 sm:p-5">
-        <p className="rounded-lg bg-amber-50 p-3 text-sm font-medium text-amber-900">Preview · Data contoh. Jadwal belum aktif, antrean belum terhubung ke agen, dan tidak ada posting SAP.</p>
+                <p className="rounded-lg bg-amber-50 p-3 text-sm font-medium text-amber-900">
+          {pilotStatus === "live" ? "Pilot Test Run · company " + pilot?.company + " · Jadwal dan posting SAP tidak aktif." :
+            pilotStatus === "demo" ? "Preview · Data contoh. Jadwal belum aktif dan tidak ada posting SAP." :
+            pilotStatus === "error" ? "Koneksi atau akses pilot belum tersedia. Tidak ada job yang dikirim." : "Memeriksa status antrean pilot…"}
+        </p>
         <div className="flex items-start gap-3 rounded-lg bg-slate-50 p-3">
           <CalendarClock className="mt-0.5 size-5 shrink-0 text-slate-600" aria-hidden />
           <div><h3 className="font-semibold">Settlement otomatis</h3>
@@ -57,7 +133,9 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
         </div>
         <form className="space-y-3" onSubmit={event => {
           event.preventDefault();
-          if (!isValidFiscal(fiscal) || alreadyQueued) return;
+          if (!isValidFiscal(fiscal) || posting) return;
+          if (pilotStatus === "live" && !pilotBusy) { void enqueuePilot(); return; }
+          if (pilotStatus !== "demo" || alreadyQueued) return;
           const next: Job = { id: crypto.randomUUID(), origin: "Permintaan manual · simulasi", fiscal: { ...fiscal }, status: "Antrean" };
           setJobs(previous => [next, ...previous]);
         }}>
@@ -71,10 +149,32 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
             <label className="text-sm font-medium">Tahun fiskal
               <input className={input} inputMode="numeric" maxLength={4} value={fiscal.year} onChange={e => setFiscal({ ...fiscal, year:e.target.value })} />
             </label>
-            <div><button type="submit" className={action} disabled={!isValidFiscal(fiscal) || alreadyQueued}>Minta Settlement · Simulasi</button></div>
+                        <div><button type="submit" className={action}
+              disabled={!isValidFiscal(fiscal) || posting || (pilotStatus === "live" ? pilotBusy : pilotStatus !== "demo" || alreadyQueued)}>
+              {pilotStatus === "live" ? "Minta Test Run" : "Minta Settlement · Simulasi"}
+            </button></div>
           </div>
-          {alreadyQueued && <p role="status" className="text-sm text-slate-600">Periode ini sudah masuk antrean simulasi.</p>}
+          {pilotStatus === "demo" && alreadyQueued && <p role="status" className="text-sm text-slate-600">Periode ini sudah masuk antrean simulasi.</p>}
+          {pilotStatus === "live" && pilotBusy && <p className="text-sm text-slate-600">Selesaikan job aktif atau verifikasi hasil sebelumnya terlebih dahulu.</p>}
+          {message && <p role="status" className="text-sm text-slate-700">{message}</p>}
         </form>
+        {pilotStatus === "live" && <div className="space-y-2" aria-live="polite">
+          <h3 className="font-semibold">Antrean agen dan hasil Test Run</h3>
+          {!pilot?.jobs.length && <p className="text-sm text-slate-600">Belum ada job pilot.</p>}
+          <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 px-3">
+            {pilot?.jobs.map(job => <li key={job.id} className="space-y-1 py-2.5 text-sm">
+              <div className="flex flex-wrap justify-between gap-2">
+                <span>{periodLabel({ year: String(job.year), period: String(job.period) })} · Company {job.company}</span>
+                <span className="rounded-full bg-slate-100 px-2 text-xs">{pilotLabels[job.status]}</span>
+              </div>
+              {job.result && <p className="text-slate-700">{resultLabels[job.result.status] ?? "Perlu diperiksa"}
+                {job.result.orders === null ? "" : " · " + job.result.orders + " order"}
+                {job.result.reason ? " · " + job.result.reason : ""}
+              </p>}
+            </li>)}
+          </ul>
+        </div>}
+        {pilotStatus === "demo" && <>
         <div className="space-y-2" aria-live="polite">
           <h3 className="font-semibold">Antrean agen</h3>
           <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 px-3">
@@ -113,6 +213,7 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
             </ul>
           </details>
         </div>
+        </>}
       </div>
     </dialog>
   );

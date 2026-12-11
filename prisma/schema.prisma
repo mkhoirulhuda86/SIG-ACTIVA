@@ -1716,3 +1716,21 @@ model HppVarianceExplanation {
   @@id([fiscalYear, materialCode, plant, fiscalPeriod], map: "hpp_variance_explanations_pkey")
   @@map("hpp_variance_explanations")
 }
+
+
+model SettlementPilotJob {
+  id          String   @id @db.Uuid
+  deviceId    String
+  requestedBy Int
+  company     String
+  year        Int
+  period      Int
+  status      String   @default("QUEUED")
+  leaseHash   String?
+  leaseUntil  DateTime? @db.Timestamptz
+  result      Json?
+  createdAt   DateTime @default(now()) @db.Timestamptz
+  updatedAt   DateTime @default(now()) @db.Timestamptz
+
+  @@index([deviceId, createdAt(sort: Desc)], map: "settlement_pilot_device_history")
+}
