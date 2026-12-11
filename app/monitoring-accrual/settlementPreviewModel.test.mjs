@@ -1,23 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { companySequence, fiscalDefault, rangeValid, canPreviewProduction } from "./settlementPreviewModel.ts";
+import { dailyRequest, fiscalDefault, isValidFiscal, previewReport } from "./settlementPreviewModel.ts";
 
-test("preserves independent 7000/2000 choices and order", () => {
-  assert.deepEqual(companySequence("7000"), ["7000"]);
-  assert.deepEqual(companySequence("2000"), ["2000"]);
-  assert.deepEqual(companySequence("7000-2000"), ["7000", "2000"]);
+test("period defaults from Jakarta month, not UTC", () => {
+  assert.deepEqual(fiscalDefault(new Date("2026-11-30T17:00:00Z")), {year:"2026",period:"12"});
 });
-test("period default follows Jakarta month at UTC rollover", () => {
-  assert.deepEqual(fiscalDefault(new Date("2026-11-30T17:00:00Z")), {year:"2026", period:"12"});
+test("only the approved calendar can admit daily work across month boundaries", () => {
+  const cal = {"2026-12-01":true,"2026-12-25":false,"2026-12-31":true};
+  assert.equal(dailyRequest(new Date("2026-11-30T17:00:00Z"), cal).idempotencyKey, "settlement:daily:2026-12-01");
+  assert.equal(dailyRequest(new Date("2026-12-01T07:00:00Z"), cal).idempotencyKey, "settlement:daily:2026-12-01");
+  assert.equal(dailyRequest(new Date("2026-12-25T05:00:00Z"), cal), null);
+  assert.equal(dailyRequest(new Date("2026-12-26T05:00:00Z"), cal), null);
+  assert.equal(dailyRequest(new Date("2026-12-31T05:00:00Z"), cal).fiscal.period, "12");
 });
-test("validates exact PM bounds and ordering", () => {
-  assert.equal(rangeValid({first:"PM01", last:"PM19"}),true);
-  for (const range of [{first:"PM03",last:"PM02"},{first:"PM00",last:"PM02"},{first:"PM01", last:"PM20"},{first:"PM01x",last:"PM02"}]) {
-    assert.equal(rangeValid(range), false);
-  }
+test("manual fiscal scope includes special periods but rejects invalid input", () => {
+  assert.equal(isValidFiscal({year:"2026",period:"16"}), true);
+  for (const period of ["","0","17","1e1"," 12"]) assert.equal(isValidFiscal({year:"2026",period}), false);
 });
-test("blocks Production Run preview on exceptions, uncertain SAP, missing history or zero orders", () => {
-  assert.equal(canPreviewProduction("clean",7),true);
-  for (const status of ["exception","unverified","unreconciled"]) assert.equal(canPreviewProduction(status,7),false);
-  for (const size of [0,-1,1.1,Infinity]) assert.equal(canPreviewProduction("clean",size),false);
+test("reports preserve each company's exceptions and distinguish them from empty scopes", () => {
+  const rows = [{company:"7000",outcome:"no-orders",selected:0,exceptions:0},{company:"2000",outcome:"exception",selected:4,exceptions:1}];
+  const r = previewReport("manual", {year:"2026",period:"11"}, rows, "demo");
+  assert.deepEqual(r.companies, rows);
+  assert.throws(() => previewReport("manual", {year:"2026",period:"11"}, [rows[0],rows[0]], "demo"));
 });

@@ -1,13 +1,10 @@
-export type Company = "7000" | "2000";
-export type CompanyChoice = Company | "7000-2000";
-export type Range = { first: string; last: string };
-export type Review = "clean" | "exception" | "unverified" | "unreconciled";
+export type Fiscal = { year: string; period: string };
+export type RunSource = "scheduled" | "manual";
+export type Outcome = "complete" | "no-orders" | "exception" | "uncertain";
+export type CompanyReport = { company: string; outcome: Outcome; selected: number; exceptions: number };
+export type PreviewReport = { id: string; source: RunSource; fiscal: Fiscal; companies: CompanyReport[] };
 
-export function companySequence(choice: CompanyChoice): Company[] {
-  return choice === "7000-2000" ? ["7000", "2000"] : [choice];
-}
-
-export function fiscalDefault(now: Date) {
+export function fiscalDefault(now: Date): Fiscal {
   const parts = new Intl.DateTimeFormat("en", {
     timeZone: "Asia/Jakarta", year: "numeric", month: "numeric",
   }).formatToParts(now);
@@ -17,11 +14,24 @@ export function fiscalDefault(now: Date) {
   };
 }
 
-export function rangeValid({ first, last }: Range) {
-  const pattern = /^PM(0[1-9]|1[0-9])$/;
-  return pattern.test(first) && pattern.test(last) && first <= last;
+export function isValidFiscal({ year, period }: Fiscal) {
+  return /^20\d{2}$/.test(year) && /^(?:[1-9]|1[0-6])$/.test(period);
 }
 
-export function canPreviewProduction(review: Review, orders: number) {
-  return review === "clean" && Number.isSafeInteger(orders) && orders > 0;
+// A scheduler must use the company work calendar, not assume every Monday–Friday is a working day.
+export function dailyRequest(now: Date, calendar: Readonly<Record<string, boolean>>) {
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: "Asia/Jakarta", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(now);
+  const get = (type: string) => parts.find((part) => part.type === type)?.value;
+  const date = [get("year"), get("month"), get("day")].join("-");
+  return calendar[date] === true ? { date, idempotencyKey: "settlement:daily:" + date, fiscal: fiscalDefault(now) } : null;
+}
+
+export function previewReport(source: RunSource, fiscal: Fiscal, sample: CompanyReport[], id: string): PreviewReport {
+  if (!isValidFiscal(fiscal)) throw new Error("Invalid settlement period");
+  if (!sample.length || new Set(sample.map(({ company }) => company)).size !== sample.length) {
+    throw new Error("Company scope is empty or duplicated");
+  }
+  return { id, source, fiscal: { ...fiscal }, companies: sample.map((item) => ({ ...item })) };
 }
