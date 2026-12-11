@@ -13,3 +13,7 @@ Use the Settlement SAP button beside Import Accrual and other toolbar actions. T
 - Use one execution lock for shared PM SI and serialize by company; validate the company before replacing the order list, save once, do not restore after a run. A mismatch in remaining criteria is an explicit block. Never silently apply company or variant changes.
 - KOC4 → checked KO8G Test Run → reconcile by company, fiscal period and exact order, then Production Run only after explicit release/approval of the actual scope. A daily scheduled request is not permission to repost an order. A failed, partial or uncertain SAP response must not be silently retried or marked posted; reconcile uncertainty before retry. Distinguish new/unposted eligible orders from already settled, no data, and exceptions; do not block unrelated verified company results.
 - Report per company and order: requested/reviewed, posted (only verified SAP evidence), skipped/already settled, no orders, exceptions, and uncertain. Keep artifact references for KOC4 Excel, KO8G evidence, request/scope fingerprint, and timestamps. Do not upload raw SAP details until authorized storage/access is verified.
+
+## Order exception reporting
+
+Show order IDs only when SAP evidence identifies the order and it matches the verified KOC4 scope for that company and period. Preserve leading zeros, deduplicate messages by order, and show evidence-backed reasons. If SAP reports exceptions without identifying the orders, show the remaining unidentified count; never assign those exceptions arbitrarily to orders.

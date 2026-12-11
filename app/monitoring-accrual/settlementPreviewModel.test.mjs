@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dailyRequest, fiscalDefault, isValidFiscal, previewReport } from "./settlementPreviewModel.ts";
+import { dailyRequest, exceptionDetails, fiscalDefault, isValidFiscal, previewReport } from "./settlementPreviewModel.ts";
 
 test("period defaults from Jakarta month, not UTC", () => {
   assert.deepEqual(fiscalDefault(new Date("2026-11-30T17:00:00Z")), {year:"2026",period:"12"});
@@ -22,4 +22,13 @@ test("reports preserve each company's exceptions and distinguish them from empty
   const r = previewReport("manual", {year:"2026",period:"11"}, rows, "demo");
   assert.deepEqual(r.companies, rows);
   assert.throws(() => previewReport("manual", {year:"2026",period:"11"}, [rows[0],rows[0]], "demo"));
+});
+
+test("returns exact order strings, dedupes, and does not invent missing IDs", () => {
+  assert.deepEqual(exceptionDetails({company:"2000",outcome:"exception",selected:4,exceptions:3,orderExceptions:[
+    {order:"000000000123",reasons:["A"]},{order:"123",reasons:["A","B"]},
+    {order:"<unknown>",reasons:["Do not guess"]}
+  ]}), {orders:[{order:"000000000123",reasons:["A","B"]}], unidentified:2});
+  assert.deepEqual(exceptionDetails({company:"7000",outcome:"exception",selected:7,exceptions:2}), {orders:[],unidentified:2});
+  assert.deepEqual(exceptionDetails({company:"7000",outcome:"complete",selected:7,exceptions:0}), {orders:[],unidentified:0});
 });

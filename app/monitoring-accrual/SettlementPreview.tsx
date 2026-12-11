@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Activity, CalendarClock, X } from "lucide-react";
-import { fiscalDefault, isValidFiscal, previewReport } from "./settlementPreviewModel";
+import { exceptionDetails, fiscalDefault, isValidFiscal, previewReport } from "./settlementPreviewModel";
 import type { CompanyReport, Fiscal, Outcome } from "./settlementPreviewModel";
 
 const input = "mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm";
@@ -15,7 +15,7 @@ const status: Record<Outcome, string> = {
 };
 const examples: CompanyReport[] = [
   { company: "7000", outcome: "complete", selected: 7, exceptions: 0 },
-  { company: "2000", outcome: "exception", selected: 4, exceptions: 1 },
+  { company: "2000", outcome: "exception", selected: 4, exceptions: 2, orderExceptions: [{ order: "000000000123", reasons: ["Contoh: aturan settlement perlu diperiksa"] }] },
 ];
 const periodLabel = ({ year, period }: Fiscal) => period.padStart(2, "0") + "/" + year;
 type Job = { id: string; origin: string; fiscal: Fiscal; status: "Antrean" | "Berjalan" | "Selesai" };
@@ -89,12 +89,27 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
           <details open className="rounded-lg border border-slate-200 p-3">
             <summary className="cursor-pointer text-sm font-semibold">Contoh laporan harian · {periodLabel(scheduled.fiscal)}</summary>
             <ul className="mt-2 divide-y divide-slate-100">
-              {scheduled.companies.map(item => <li key={item.company} className="flex flex-wrap justify-between gap-x-3 gap-y-1 py-2 text-sm">
-                <span>Company {item.company} · {item.selected} order</span>
-                <span className={item.outcome === "exception" || item.outcome === "uncertain" ? "font-medium text-amber-900" : ""}>
-                  {status[item.outcome]}{item.exceptions > 0 ? " · " + item.exceptions + " order perlu diperiksa" : ""}
-                </span>
-              </li>)}
+              {scheduled.companies.map(item => {
+                const { orders, unidentified } = exceptionDetails(item);
+                return <li key={item.company} className="space-y-2 py-2 text-sm">
+                  <div className="flex flex-wrap justify-between gap-x-3 gap-y-1">
+                    <span>Company {item.company} · {item.selected} order</span>
+                    <span className={item.outcome === "exception" || item.outcome === "uncertain" ? "font-medium text-amber-900" : ""}>
+                      {status[item.outcome]}{item.exceptions > 0 ? " · " + item.exceptions + " order perlu diperiksa" : ""}
+                    </span>
+                  </div>
+                  {(orders.length > 0 || unidentified > 0) && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950">
+                    <p className="font-semibold">Order yang perlu diperiksa</p>
+                    {orders.length > 0 && <ul className="mt-2 space-y-1.5">
+                      {orders.map(({ order, reasons }) => <li key={order}>
+                        <strong className="select-all font-mono">{order}</strong>
+                        {reasons.length > 0 && <span> · {reasons.join("; ")}</span>}
+                      </li>)}
+                    </ul>}
+                    {unidentified > 0 && <p className="mt-2">{unidentified} order belum teridentifikasi. Cek rincian pesan KO8G.</p>}
+                  </div>}
+                </li>;
+              })}
             </ul>
           </details>
         </div>
