@@ -5,6 +5,8 @@ import { AdjustmentError,createPeriodAdjustment,listPeriodAdjustments,reviewPeri
 import { runCostStructureCalculation } from '@/lib/cost-structure/calculations/run-service';
 import { parseAdjustmentDraft } from '@/lib/cost-structure/adjustments/input';
 
+import { enqueueTbRevisionForPeriod } from '@/lib/cost-structure/agent/tb-queue';
+
 const respond=(value:unknown,status=200)=>NextResponse.json(value,{status,headers:{'Cache-Control':'private, no-store'}});
 const message=(error:string,status:number)=>respond({error},status);
 const validId=(id:number)=>Number.isSafeInteger(id)&&id>0;
@@ -17,9 +19,20 @@ function failure(e:unknown){
 }
 async function settle(id:number,actor:number,save:{id:number;status:string;shouldRecalculate:boolean}){
   const result={id:save.id,status:save.status};
-  if(!save.shouldRecalculate)return {...result,recalculation:save.status==='CANCELLED'?'NOT_NEEDED':'WAITING_SOURCE'};
-  try{const run=await runCostStructureCalculation(id,actor);return {...result,recalculation:'COMPLETED',runId:run.runId};}
-  catch(e){console.error('[cost-adjustments recalculation]',e instanceof Error?e.name:'unknown');return {...result,recalculation:'RETRY_REQUIRED'};}
+  if(save.status==='CANCELLED')return {...result,recalculation:'NOT_NEEDED'};
+  // Never wait for the desktop before updating the application total.
+  const calc=save.shouldRecalculate
+    ?runCostStructureCalculation(id,actor).then(run=>({recalculation:'COMPLETED',runId:run.runId})).catch(e=>{
+      console.error('[cost-adjustments recalculation]',e instanceof Error?e.name:'unknown');
+      return {recalculation:'RETRY_REQUIRED'};
+    })
+    :Promise.resolve({recalculation:'WAITING_SOURCE'});
+  const revision=enqueueTbRevisionForPeriod(id,actor).catch(e=>{
+    console.error('[cost-adjustments workbook revision]',e instanceof Error?e.name:'unknown');
+    return {status:'RETRY_REQUIRED' as const};
+  });
+  const [calculation,workbook]=await Promise.all([calc,revision]);
+  return {...result,...calculation,revision:workbook};
 }
 export async function GET(request:NextRequest,context:Context){
   const auth=await requireCostStructureRead(request);if('error' in auth)return auth.error;

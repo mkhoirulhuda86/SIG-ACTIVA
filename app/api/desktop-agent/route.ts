@@ -8,7 +8,7 @@ import {readSapReview,writeSapReview} from '@/lib/hpp/agent-publish';
 import {autoSapDisposition} from '@/lib/hpp/agent-publish-policy';
 import {AUTO_FILL_NOTE} from '@/lib/hpp/agent-history';
 import {actualConfig,actualDesktopHistory,actualDesktopState} from '@/lib/settlement/actual-queue';
-import {claimTb, compactTbEnabled, handleTbAgent, tbEnabled, tbHistory, tbState} from '@/lib/cost-structure/agent/tb-queue';
+import {claimTb, compactTbEnabled, handleTbAgent, tbEnabled, tbHistory, tbRevisionEnabled, tbState} from '@/lib/cost-structure/agent/tb-queue';
 import {TB_EXTRACT_KIND} from '@/lib/cost-structure/agent/tb-preview';
 import {archiveTbEnabled} from '@/lib/cost-structure/agent/tb-archive';
 import type { Prisma } from '@prisma/client';
@@ -30,15 +30,19 @@ export async function POST(req:NextRequest){
    if(b.action!=='poll'&&b.action!=='heartbeat')throw new AgentError('Invalid compact agent action',400);
    if(b.action==='heartbeat'&&!isAgentState(b.state))throw new AgentError('Invalid agent state',400);
    const capable=b.tbCapable===true&&b.tbCompactCapable===true&&(!archiveTbEnabled()||b.tbArchiveCapable===true);
+   const revCapable=tbRevisionEnabled()&&capable&&b.tbRevisionCapable===true;
+   const revOnly=b.action==='poll'&&b.revisionOnly===true;
+   if(revOnly&&!revCapable)return reply({job:null});
    return reply(await prisma.$transaction(async tx=>{
     const active=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{lastSeenAt:now,
       runtimeState:b.action==='heartbeat'?String(b.state):'READY'}});
     if(active.count!==1)throw new AgentError('Unauthorized',401);
-    const queue=await tbState(tx,id,capable);
+    const queue=await tbState(tx,id,capable,revCapable,revOnly);
     if(b.action==='heartbeat')return {ok:true,hasQueued:Boolean(queue.oldest)&&capable,
+      hasRevision:revCapable&&queue.revisionQueued,
       nextKind:queue.active||!queue.oldest||!capable?null:TB_EXTRACT_KIND};
     if(!capable||queue.active||!queue.oldest)return {job:null};
-    const job=await claimTb(tx,id,true);
+    const job=await claimTb(tx,id,true,revCapable,revOnly);
     if(job)await tx.desktopAgentDevice.update({where:{id},data:{runtimeState:'RUNNING'}});
     return {job};
    }));

@@ -23,7 +23,7 @@ export async function loadDesktopMaster(db: MasterDb, scope: TbJobScope):Promise
       targetActive:Boolean(x.costGroup?.active&&x.nature?.active&&x.costGroup.companyId===p.companyId&&x.nature.costGroupId===x.costGroupId),
       natureCalculationType:x.nature?.calculationType??null})),
     natures:p.company.groups.flatMap(g=>g.code==='HPP'||g.code==='ADUM'||g.code==='PASAR'?g.natures.map(n=>({
-      costGroupId:g.id,natureId:n.id,groupCode:g.code as 'HPP'|'ADUM'|'PASAR',natureCode:n.code,calculationType:n.calculationType,ruleCode:n.ruleCode,active:n.active,
+      costGroupId:g.id,natureId:n.id,groupCode:g.code as 'HPP'|'ADUM'|'PASAR',natureCode:n.code,natureLabel:n.name,groupLabel:g.name,calculationType:n.calculationType,ruleCode:n.ruleCode,active:n.active,
     })):[]),
     adjustments:adjustmentRows.map(a=>({adjustmentId:a.id,impactKind:a.impactKind as 'NATURE'|'HPP_BASIS_AND_NATURE',costGroupId:a.costGroupId,
       groupCode:a.costGroup.code,natureId:a.natureId,natureCode:a.nature.code,coaId:a.coaId,amount:a.amount.toString(),reason:a.reason,reference:a.reference,

@@ -60,3 +60,12 @@ off by default. The authenticated worker writes directly using a single-key no-o
 upload URL; before recording the review candidate, SIG Activa checks the archived bytes
 against the digest already pinned to the compact packet. A short-lived signed download URL
 is returned to authorized users only. No storage secret is passed to the worker or browser.
+
+In the isolated revision pilot, a save with a ready, validated original produces a job on the
+same device and queue (an offline SAP session does not block that job). Repeated saves with the
+same approved snapshot reuse the job. When a newer adjustment arrives before completion, stale
+output cannot become the review candidate. The revised Excel opens on **TB Revisi SIG Activa**:
+the subgroup values, group subtotals and company total show the effective snapshot, with live
+formulas and the approved adjustment ledger. Every original worksheet part is preserved unchanged
+and remains available as evidence; original summary tabs are not relabelled as revised. Keep the
+feature behind the preview flag until native templates and Windows worker are verified.

@@ -13,6 +13,15 @@ function money(value:string){
   const [whole,fraction]=value.split('.');
   return `Rp ${whole.replace(/\B(?=(\d{3})+(?!\d))/g,'.')}${fraction&&fraction!=='00'?','+fraction:''}`;
 }
+function revisionNote(status?:string) {
+  if(status==='QUEUED')return ' Excel revisi masuk antrean Desktop Agent. File lama tetap di histori.';
+  if(status==='READY')return ' Excel revisi bisa diunduh dari histori TB.';
+  if(status==='WAITING_SOURCE')return ' Excel revisi menunggu arsip workbook asli.';
+  if(status==='WAITING_AGENT')return ' Excel revisi menunggu antrean Desktop Agent tersedia.';
+  if(status==='RETRY_REQUIRED')return ' Antrean Excel revisi belum terbentuk; simpan ulang penyesuaian yang sama untuk mencoba lagi.';
+  return '';
+}
+
 export default function AdjustmentWorkspace({periodId}:{periodId:string}){
   const url=`/api/cost-structure/periods/${periodId}/adjustments`;
   const [data,setData]=useState<Data|null>(null);
@@ -42,7 +51,7 @@ export default function AdjustmentWorkspace({periodId}:{periodId:string}){
       const amount=String(f.get('amount')??'').trim().replace(',','.');
       const resp=await post({action:'save',draft:{groupId:Number(groupId),natureId:Number(natureId),direction:f.get('direction'),
         amount,coaCode:String(f.get('coaCode')??'').trim(),reason:f.get('reason'),reference:f.get('reference')}});
-      form.reset();setNote(resp.recalculation==='COMPLETED'?'Penyesuaian disimpan dan total sudah dihitung ulang.':resp.recalculation==='RETRY_REQUIRED'?'Penyesuaian disimpan, tetapi kalkulasi belum berhasil. Cek kelengkapan sumber dan jalankan ulang.':'Penyesuaian disimpan. Total akan menghitungnya saat sumber periode siap.');
+      form.reset();setNote((resp.recalculation==='COMPLETED'?'Penyesuaian disimpan dan total sudah dihitung ulang.':resp.recalculation==='RETRY_REQUIRED'?'Penyesuaian disimpan, tetapi kalkulasi belum berhasil. Cek kelengkapan sumber dan jalankan ulang.':'Penyesuaian disimpan. Total akan menghitungnya saat sumber periode siap.')+revisionNote(resp.revision?.status));
     }catch(e){setError(e instanceof Error?e.message:'Penyesuaian belum tersimpan.');}finally{setBusy(false);}
   }
   async function review(){
@@ -50,7 +59,7 @@ export default function AdjustmentWorkspace({periodId}:{periodId:string}){
     const {id,action}=confirm;setBusy(true);setError('');setNote('');
     try{
       const resp=await post({action,adjustmentId:id});setConfirm(null);
-      setNote(action==='approve'?(resp.recalculation==='COMPLETED'?'Diterapkan dan total sudah dihitung ulang.':'Diterapkan, kalkulasi menunggu sumber periode siap.'):'Draft dibatalkan.');
+      setNote(action==='approve'?(resp.recalculation==='COMPLETED'?'Diterapkan dan total sudah dihitung ulang.':'Diterapkan, kalkulasi menunggu sumber periode siap.')+revisionNote(resp.revision?.status):'Draft dibatalkan.');
     }catch(e){setError(e instanceof Error?e.message:'Aksi gagal.');}finally{setBusy(false);}
   }
   return <div className="space-y-4">

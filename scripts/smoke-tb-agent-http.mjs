@@ -13,6 +13,7 @@ const dynamicRequire=createRequire(import.meta.url);
 process.env.TS_NODE_COMPILER_OPTIONS=JSON.stringify({module:'CommonJS',moduleResolution:'node'});
 dynamicRequire('ts-node/register');
 const desktopLocal=dynamicRequire('../lib/cost-structure/agent/desktop-workbook.ts');
+const revisionWorkbook=dynamicRequire('../lib/cost-structure/agent/revised-workbook.ts');
 const compactCandidate=dynamicRequire('../lib/cost-structure/agent/compact-candidate.ts');
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const read=p=>readFileSync(new URL(p,new URL('../',import.meta.url)),'utf8');
@@ -51,6 +52,7 @@ function adapter(db){
    updateMany:async({where,data})=>({count:(await query('update desktop_agent_devices set "lastSeenAt"=now(),"runtimeState"=coalesce($2,"runtimeState") where id=$1 and "revokedAt" is null',[where.id,data.runtimeState??null])).affectedRows}),
    update:async({where,data})=>query('update desktop_agent_devices set "runtimeState"=$2 where id=$1',[where.id,data.runtimeState]),
   },
+  costPeriod:{findUnique:async()=>assignedMaster?{company:{companyCode:assignedMaster.scope.companyCode},fiscalYear:assignedMaster.scope.fiscalYear,fiscalPeriod:assignedMaster.scope.fiscalPeriod}:null},
   hppSyncJob:{updateMany:async()=>({count:0}),count:async()=>0,findFirst:async()=>null,findMany:async()=>[]},
   costTbAgentJob:{
    findFirst:async({where})=>(await query('select "compactPacket","resultHash" from cost_tb_agent_jobs where id=$1 and "requestedById"=$2 and status=$3',[where.id,where.requestedById,where.status])).rows[0]??null,
@@ -128,6 +130,20 @@ const common={
  '@/lib/cost-structure/auth':{requireCostStructurePrepare:async req=>req.headers.get('x-smoke-finance')==='fixture-only'?{user:{uid:1}}:{error:new Response(null,{status:401})}},
  '@/lib/cost-structure/storage/supabase-storage':{costStructureStorage},
 };
+let testRecalculated=0;
+const adjustmentRoute=load('./app/api/cost-structure/periods/[id]/adjustments/route.ts',{
+ 'next/server':{NextResponse},
+ '@/lib/cost-structure/auth':{requireCostStructureRead:async req=>req.headers.get('x-smoke-finance')==='fixture-only'?{user:{uid:1,role:'STAFF_ACCOUNTING'}}:{error:new Response(null,{status:401})}},
+ '@/lib/cost-structure/role-authorization':{isCostStructureAuthorized:()=>true},
+ '@/lib/cost-structure/adjustments/service':{createPeriodAdjustment:async()=>{
+   assignedMaster.adjustments=[{adjustmentId:42,impactKind:'NATURE',costGroupId:1,groupCode:'ADUM',natureId:11,natureCode:'N01',coaId:1,
+   amount:'0.75',reason:'Fixture authorized adjustment',reference:'ABC',targetActive:true,natureCalculationType:'MAPPED'}];
+   return {id:42,status:'APPROVED',shouldRecalculate:true};
+ }},
+ '@/lib/cost-structure/calculations/run-service':{runCostStructureCalculation:async()=>{testRecalculated++;return {runId:9};}},
+ '@/lib/cost-structure/adjustments/input':{parseAdjustmentDraft:()=>({})},
+ '@/lib/cost-structure/agent/tb-queue':tbQueue,
+});
 const human=load('./app/api/cost-structure/tb-sync/route.ts',common);
 const compactDownload=load('./app/api/cost-structure/tb-sync/[id]/compact/route.ts',{...common,'node:crypto':{createHash}});
 const workbook=load('./app/api/cost-structure/tb-sync/[id]/workbook/route.ts',common);
@@ -145,7 +161,8 @@ const server=createServer(async (req,res)=>{
   const q=new Request(url,{method:req.method,headers:req.headers,body:chunks.length?Buffer.concat(chunks):undefined});q.nextUrl=url;
   const m=url.pathname.match(/^\/api\/cost-structure\/tb-sync\/([^/]+)\/workbook$/);
   const k=url.pathname.match(/\/tb-sync\/([^/]+)\/compact$/);
-  const response=k?await compactDownload.GET(q,{params:Promise.resolve({id:k[1]})}):m?await workbook.GET(q,{params:Promise.resolve({id:m[1]})}):url.pathname==='/api/desktop-agent'?await machine.POST(q):await human[req.method](q);
+  const adjust=url.pathname==='/api/cost-structure/periods/5/adjustments';
+  const response=adjust?await adjustmentRoute.POST(q,{params:Promise.resolve({id:'5'})}):k?await compactDownload.GET(q,{params:Promise.resolve({id:k[1]})}):m?await workbook.GET(q,{params:Promise.resolve({id:m[1]})}):url.pathname==='/api/desktop-agent'?await machine.POST(q):await human[req.method](q);
   res.writeHead(response.status,Object.fromEntries(response.headers));res.end(Buffer.from(await response.arrayBuffer()));
  }catch(e){res.writeHead(500);res.end(e.message);}
 });
@@ -271,10 +288,61 @@ async function run(){
  assert.equal(reopened.Sheets['Kontrol Formula'].B2.f,'B1*2');
  assert.equal(reopened.Sheets['Kontrol Formula'].B2.z,'#,##0.00');
  assert.equal((await database.query('select count(*) as n from cost_tb_agent_jobs where "compactPacket" is not null')).rows[0].n,2);
+ process.env.COST_TB_REVISION_ENABLED='true';
+ const adjustPath='/api/cost-structure/periods/5/adjustments';
+ const save=await post(adjustPath,{action:'save',draft:{}},fin);
+ assert.equal(save.status,201,JSON.stringify(save));assert.equal(save.data.recalculation,'COMPLETED');
+ assert.equal(save.data.revision.status,'QUEUED');assert.equal(testRecalculated,1);
+ const again=await post(adjustPath,{action:'save',draft:{}},fin);
+ assert.equal(again.data.revision.jobId,save.data.revision.jobId,'same adjustment composes one job');
+ assert.equal((await ask('poll',{tbCompactCapable:true,tbArchiveCapable:true})).data.job,null);
+ const revFlags={tbCompactCapable:true,tbArchiveCapable:true,tbRevisionCapable:true};
+ const ping=await ask('heartbeat',{...revFlags,state:'WAITING_LOGIN'});assert.equal(ping.data.hasRevision,true);
+ const claimRev=await ask('poll',{...revFlags,revisionOnly:true});
+ assert.equal(claimRev.status,200,JSON.stringify(claimRev));
+ const j=claimRev.data.job;assert.equal(j.id,save.data.revision.jobId);
+ assert.equal(j.parameters.compactPlan.workbookRevision.baseId,newJob.id);
+ const revBody={kind:'COST_TB_EXTRACT',jobId:j.id,lease:j.lease,mode:'LOCAL_FIXTURE',sourceSha256:sha(raw)};
+ assert.equal((await ask('revisionSource',revBody,otherToken)).status,409);
+ const input=await ask('revisionSource',revBody);
+ assert.equal(input.status,200,JSON.stringify(input));
+ const originalBytes=Buffer.from(await (await fetch(input.data.sourceUrl)).arrayBuffer());
+ assert(originalBytes.equals(raw));
+ const withAdjustment=await desktopLocal.calculateLocalTbWorkbook(originalBytes,j.parameters.compactPlan);
+ assert.equal(withAdjustment.body.companyTotal,'2.75');
+ const revisedBytes=revisionWorkbook.buildRevisedWorkbook(originalBytes,j.parameters.compactPlan,packet.body,withAdjustment.body);
+ const forbidden=await ask('prepareWorkbook',{...revBody,workbookSha256:sha(raw)});
+ assert.equal(forbidden.status,400);
+ const revPayload={...revBody,workbookSha256:sha(revisedBytes),compactJson:withAdjustment.packageJson,sha256:withAdjustment.packageSha256};
+ const revSlot=await ask('prepareWorkbook',revPayload);
+ assert.equal(revSlot.status,200,JSON.stringify(revSlot));
+ assert.equal((await fetch(revSlot.data.uploadUrl,{method:'PUT',body:revisedBytes})).status,200);
+ const revComplete=await ask('complete',revPayload);assert.equal(revComplete.status,200,JSON.stringify(revComplete));
+ assert.equal((await ask('complete',revPayload)).data.duplicate,true);
+ const revisedLink=await fetch(base+humanPath+'/'+j.id+'/workbook',{headers:fin,redirect:'manual'});
+ assert.equal(revisedLink.status,303);
+ assert.match(new URL(revisedLink.headers.get('location')).searchParams.get('download'),/revisi/);
+ const fromRevised=Buffer.from(await (await fetch(revisedLink.headers.get('location'))).arrayBuffer());
+ assert(fromRevised.equals(revisedBytes));assert(!fromRevised.equals(raw));
+ const originalAfter=await fetch(link,{headers:fin,redirect:'manual'});
+ assert(Buffer.from(await (await fetch(originalAfter.headers.get('location'))).arrayBuffer()).equals(raw));
+ assert.equal(archived.size,2,'old archive not overwritten');
+ assignedMaster.adjustments[0].amount='0.85';
+ const newer=await tbQueue.enqueueTbRevision(compactScope,1);
+ const newerClaim=(await ask('poll',{...revFlags,revisionOnly:true})).data.job;
+ assert.equal(newerClaim.id,newer.jobId);
+ assignedMaster.adjustments[0].amount='0.95';
+ assert.equal((await tbQueue.enqueueTbRevision(compactScope,1)).status,'WAITING_AGENT');
+ const superseded=(await ask('complete',{...revPayload,jobId:newerClaim.id,lease:newerClaim.lease})).data;
+ assert.equal(superseded.status,'FAILED');
+ assert.equal(superseded.revision,'QUEUED');
+ const replacement=(await ask('poll',{...revFlags,revisionOnly:true})).data.job;
+ assert.equal(replacement.parameters.compactPlan.adjustments[0].amount,'0.95');
+ assert.equal(archived.size,2,'stale result did not replace either stored workbook');
  process.env.VERCEL_ENV='production';
  assert.equal((await fetch(link,{headers:fin,redirect:'manual'})).status,404);
  assert.equal((await post(humanPath,{deviceId,scope},fin)).status,404);
  assert.equal((await ask('complete',result)).status,404);
- console.log('HTTP_SMOKE_PASS: request → queue → device poll → workbook → review → byte-identical download; compact: local workbook → packet + original private archive; signed download byte-identical; stale revisions, foreign devices, missing files and wrong bytes rejected; no activation');
+ console.log('HTTP_SMOKE_PASS: request → queue → device poll → workbook → review → byte-identical download; compact: local workbook → packet + original private archive; signed download byte-identical; stale revisions, foreign devices, missing files and wrong bytes rejected; adjustment save → recalc + queue → offline worker → revised Excel; no activation');
 }
 try{await run();}finally{await new Promise(r=>server.close(r));await database.close();}

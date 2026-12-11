@@ -65,6 +65,7 @@ function Send-Request($payload){
  $payload.protocol=1
  $payload.tbCompactCapable=$tbCompactCapable
  $payload.tbArchiveCapable=$tbCompactCapable
+ $payload.tbRevisionCapable=$tbCompactCapable
  if($tbCapable){$payload.tbCapable=$true}
  $json=ConvertTo-Json -InputObject $payload -Depth 15 -Compress
  Invoke-RestMethod -Method Post -Uri $endpoint -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 15 -MaximumRedirection 0
@@ -171,6 +172,9 @@ try{
      $poll=Send-Request @{action='poll'}
      $job=$poll.job
     }
+   }elseif($tbCompactCapable -and $null -ne $ping.PSObject.Properties['hasRevision'] -and $ping.hasRevision -eq $true){
+    $poll=Send-Request @{action='poll';revisionOnly=$true}
+    $job=$poll.job
    }elseif($state -eq 'WAITING_LOGIN' -and ($ping.hasQueued -eq $true -or $script:settlementQueued) -and $requiresSap -and $null -ne $profile -and $profile.openOnDemand -and -not $opened){
     $opened=$true
     $state=Get-SapReadiness -Open
@@ -188,12 +192,26 @@ try{
      $entry=$catalog.handlers.PSObject.Properties[[string]$job.kind]
      if($job.kind -ceq 'COST_TB_EXTRACT'){
       if(-not $tbCapable){throw 'INVALID_OUTPUT'}
-      $state=Get-SapReadiness
-      if($state -ne 'READY'){throw 'SAP_DEFER'}
       $tb=$job.parameters
+      $plan=$tb.PSObject.Properties['compactPlan']
+      $revision=if($null -ne $plan){$plan.Value.PSObject.Properties['workbookRevision']}else{$null}
+      if($null -eq $revision){
+       $state=Get-SapReadiness
+       if($state -ne 'READY'){throw 'SAP_DEFER'}
+      }
       if([string]$tb.companyCode -cnotmatch '^(2000|7000)$' -or [int]$tb.fiscalYear -lt 2000 -or [int]$tb.fiscalYear -gt 2100 -or [int]$tb.fiscalPeriod -lt 1 -or [int]$tb.fiscalPeriod -gt 12){throw 'INVALID_OUTPUT'}
       $tbScope=@{companyCode=[string]$tb.companyCode;fiscalYear=[int]$tb.fiscalYear;fiscalPeriod=[int]$tb.fiscalPeriod}
       $out=Join-Path $jobDir 'workbook.xlsx'
+      if($null -ne $revision){
+       $from=$revision.Value
+       if([string]$from.baseId -cnotmatch '^[a-f0-9-]{36}$' -or [string]$from.sourceSha256 -cnotmatch '^[a-f0-9]{64}$' -or [string]$from.sourceMode -cnotmatch '^(SAP_LIVE|LOCAL_FIXTURE)$'){throw 'INVALID_OUTPUT'}
+       $asset=Send-Request @{action='revisionSource';kind=$job.kind;jobId=$job.id;lease=$job.lease}
+       $sourceUrl=[Uri]$asset.sourceUrl
+       $sourcePath="/storage/v1/object/sign/cost-tb-workbooks-preview/$($tbScope.companyCode)/$($tbScope.fiscalYear)/$($tbScope.fiscalPeriod)/$($from.baseId)/$($from.sourceSha256).xlsx"
+       if($sourceUrl.Scheme -cne 'https' -or $sourceUrl.Authority -cne 'hrphqahroytajufkfkxg.supabase.co' -or $sourceUrl.UserInfo -or $sourceUrl.Fragment -or $sourceUrl.AbsolutePath -cne $sourcePath -or -not $sourceUrl.Query.StartsWith('?token=')){throw 'INVALID_OUTPUT'}
+       $null=Invoke-WebRequest -Method Get -Uri $sourceUrl -OutFile $out -TimeoutSec 90 -MaximumRedirection 0 -UseBasicParsing
+       if((Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$from.sourceSha256){throw 'INVALID_OUTPUT'}
+      }else{
       $tba=(Resolve-Path -LiteralPath ([string]$tbConfig.adapterPath)).Path
       $tbScope | ConvertTo-Json -Compress | Set-Content -LiteralPath $requestPath -Encoding UTF8
       $tbArgs=@('-NoProfile','-NonInteractive','-File',('"'+$tba+'"'),'-RequestPath',('"'+$requestPath+'"'),'-WorkbookPath',('"'+$out+'"'),'-SapProfilePath',('"'+(Resolve-Path -LiteralPath $SapProfilePath).Path+'"'))
@@ -210,7 +228,7 @@ try{
        if(-not $tbProcess.HasExited){try{$tbProcess.Kill()}catch{}}
        $tbProcess.Dispose()
       }
-      $plan=$tb.PSObject.Properties['compactPlan']
+      }
       if($null -ne $plan){
        if(-not $tbCompactCapable -or -not (Test-Path -LiteralPath $out -PathType Leaf)){throw 'INVALID_OUTPUT'}
        $masterPath=Join-Path $jobDir 'compact-master.json'
@@ -236,16 +254,27 @@ try{
        $result=@{scope=$tbScope;mode=$tbConfig.mode;sha256=$digest;sourceSha256=$sourceHash;compactJson=$compactJson}
        $archive=$tb.PSObject.Properties['archiveRequired']
        if($null -ne $archive -and $archive.Value -eq $true){
-        if((Get-Item -LiteralPath $out).Length -gt 25MB){throw 'INVALID_OUTPUT'}
+        $toStore=$out
+        $digestToStore=$sourceHash
+        $uploadRequest=@{action='prepareWorkbook';kind=$job.kind;jobId=$job.id;lease=$job.lease;sourceSha256=$sourceHash}
+        if($null -ne $revision){
+         $toStore=Join-Path $jobDir 'cost-revision.xlsx'
+         if(-not (Test-Path -LiteralPath $toStore -PathType Leaf)){throw 'INVALID_OUTPUT'}
+         $digestToStore=(Get-FileHash -LiteralPath $toStore -Algorithm SHA256).Hash.ToLowerInvariant()
+         $uploadRequest.workbookSha256=$digestToStore
+         $result.workbookSha256=$digestToStore
+         $result.mode=[string]$from.sourceMode
+        }
+        if((Get-Item -LiteralPath $toStore).Length -gt 25MB){throw 'INVALID_OUTPUT'}
         try {
-         $slot=Send-Result @{action='prepareWorkbook';kind=$job.kind;jobId=$job.id;lease=$job.lease;sourceSha256=$sourceHash}
+         $slot=Send-Result $uploadRequest
          $ready=$slot.PSObject.Properties['alreadyUploaded']
          if($null -eq $ready -or $ready.Value -ne $true){
           $upload=[Uri]$slot.uploadUrl
-          $expected="/storage/v1/object/upload/sign/cost-tb-workbooks-preview/$($tbScope.companyCode)/$($tbScope.fiscalYear)/$($tbScope.fiscalPeriod)/$($job.id)/$sourceHash.xlsx"
+          $expected="/storage/v1/object/upload/sign/cost-tb-workbooks-preview/$($tbScope.companyCode)/$($tbScope.fiscalYear)/$($tbScope.fiscalPeriod)/$($job.id)/$digestToStore.xlsx"
           if($upload.Scheme -cne 'https' -or $upload.Authority -cne 'hrphqahroytajufkfkxg.supabase.co' -or $upload.UserInfo -or $upload.Fragment -or $upload.AbsolutePath -cne $expected -or -not $upload.Query.StartsWith('?token=')){throw 'Invalid workbook target.'}
           try {
-           $null=Invoke-WebRequest -Method Put -Uri $upload -InFile $out -ContentType 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' -Headers @{'x-upsert'='false'} -TimeoutSec 90 -MaximumRedirection 0 -UseBasicParsing
+           $null=Invoke-WebRequest -Method Put -Uri $upload -InFile $toStore -ContentType 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' -Headers @{'x-upsert'='false'} -TimeoutSec 90 -MaximumRedirection 0 -UseBasicParsing
           }catch{
            $response=$_.Exception.Response
            if($null -eq $response -or [int]$response.StatusCode -notin @(400,409)){throw}
@@ -319,7 +348,9 @@ try{
     if($null -ne $result){
      if($job.kind -ceq 'COST_TB_EXTRACT'){
       if($result.ContainsKey('compactJson')){
-       $ack=Send-Result @{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;scope=$result.scope;mode=$result.mode;sha256=$result.sha256;sourceSha256=$result.sourceSha256;compactJson=$result.compactJson}
+       $complete=@{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;scope=$result.scope;mode=$result.mode;sha256=$result.sha256;sourceSha256=$result.sourceSha256;compactJson=$result.compactJson}
+       if($result.ContainsKey('workbookSha256')){$complete.workbookSha256=$result.workbookSha256}
+       $ack=Send-Result $complete
       }else{
        $ack=Send-Result @{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;scope=$result.scope;mode=$result.mode;sha256=$result.sha256;workbook=$result.workbook}
       }

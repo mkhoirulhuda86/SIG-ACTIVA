@@ -8,20 +8,75 @@ import { parseTbSourceMode, parseTbJobScope, tbCompactReady, tbPreviewReady, TB_
 
 type Queryable = Pick<typeof prisma,'$queryRaw'|'$executeRaw'>;
 type Pending = TbJobScope & {id:string;createdAt:Date};
-import {archiveTbEnabled, signTbWorkbookUpload, tbArchivePath, verifyTbWorkbook} from './tb-archive';
+import {archiveTbEnabled, signTbWorkbookDownload, signTbWorkbookUpload, tbArchivePath, verifyTbWorkbook} from './tb-archive';
 import type { DesktopMaster } from './desktop-workbook';
-type Result = Pending & {status:string; leaseHash:string|null; leaseUntil:Date|null; resultHash:string|null; compactPlan:DesktopMaster|null; summary:unknown};
-type ArchivedWorkbook = { sha256:string; size:number; sourceWithSeparateAdjustments:boolean };
+type Revision = {baseId:string;sourceSha256:string;sourceMode:'SAP_LIVE'|'LOCAL_FIXTURE';key:string};
+type TbMaster = DesktopMaster & {workbookRevision?:Revision};
+type Result = Pending & {requestedById:number;status:string; leaseHash:string|null; leaseUntil:Date|null; resultHash:string|null; compactPlan:TbMaster|null; summary:unknown};
+type ArchivedWorkbook = { sha256:string; size:number; sourceWithSeparateAdjustments:boolean; revised?:boolean };
 export const compactTbEnabled=()=>tbCompactReady(process.env);
 export const tbEnabled=()=>compactTbEnabled()||tbPreviewReady(process.env);
 export const validTbId=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(x);
 
-export async function tbState(tx:Queryable,id:string,compactCapable=false) {
-  const [row]=await tx.$queryRaw<{active:boolean;oldest:Date|null}[]>`SELECT
+export async function tbState(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false) {
+  const [row]=await tx.$queryRaw<{active:boolean;oldest:Date|null;revisionQueued:boolean}[]>`SELECT
     EXISTS(SELECT 1 FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='RUNNING' AND "leaseUntil">now()) AS active,
-    (SELECT min("createdAt") FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED' AND ((NOT ${compactTbEnabled()} AND "compactPlan" IS NULL) OR (${compactCapable} AND "compactPlan" IS NOT NULL))) AS oldest`;
-  return row??{active:false,oldest:null};
+    (SELECT min("createdAt") FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED'
+      AND ((NOT ${compactTbEnabled()} AND "compactPlan" IS NULL) OR (${compactCapable} AND "compactPlan" IS NOT NULL))
+      AND (${revisionCapable} OR NOT COALESCE("compactPlan" ? 'workbookRevision',false))
+      AND (NOT ${revisionOnly} OR "compactPlan" ? 'workbookRevision')) AS oldest,
+    EXISTS(SELECT 1 FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED' AND "compactPlan" ? 'workbookRevision') AS "revisionQueued"`;
+  return row??{active:false,oldest:null,revisionQueued:false};
 }
+
+export function tbRevisionEnabled() {
+  return compactTbEnabled()&&archiveTbEnabled()&&process.env.COST_TB_REVISION_ENABLED==='true';
+}
+
+export async function enqueueTbRevisionForPeriod(periodId:number,actor:number) {
+  if(!tbRevisionEnabled())return {status:'NOT_ENABLED' as const};
+  const period=await prisma.costPeriod.findUnique({where:{id:periodId},select:{company:{select:{companyCode:true}},fiscalYear:true,fiscalPeriod:true}});
+  const scope=period?parseTbJobScope({companyCode:period.company.companyCode,fiscalYear:period.fiscalYear,fiscalPeriod:period.fiscalPeriod}):null;
+  if(!scope)return {status:'WAITING_SOURCE' as const};
+  return enqueueTbRevision(scope,actor);
+}
+
+export async function enqueueTbRevision(scope:TbJobScope,actor:number) {
+  if(!tbRevisionEnabled())return {status:'NOT_ENABLED' as const};
+  const [base]=await prisma.$queryRaw<{id:string;deviceId:string;digest:string;mode:unknown}[]>`SELECT j.id,j."deviceId",j.summary#>>'{workbook,sha256}' AS digest,j.summary->>'sourceMode' AS mode
+    FROM public.cost_tb_agent_jobs j JOIN public.desktop_agent_devices d ON d.id=j."deviceId" AND d."revokedAt" IS NULL
+    WHERE j."companyCode"=${scope.companyCode} AND j."fiscalYear"=${scope.fiscalYear} AND j."fiscalPeriod"=${scope.fiscalPeriod} AND j."requestedById"=${actor}
+    AND j.status='REVIEW' AND j.summary->>'kind'='compact' AND j.summary->'workbook' IS NOT NULL
+    AND NOT COALESCE(j."compactPlan" ? 'workbookRevision',false) ORDER BY (j.summary->>'sourceMode'='SAP_LIVE') DESC NULLS LAST,j."completedAt" DESC,j.id LIMIT 1`;
+  const mode=parseTbSourceMode(base?.mode);
+  if(!base||!mode||!validTbId(base.id)||!validDigest(base.digest))return {status:'WAITING_SOURCE' as const};
+  return prisma.$transaction(async tx=>{
+    // Uses the same lock order as worker claim and completion.
+    const [device]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices WHERE id=${base.deviceId} AND "revokedAt" IS NULL FOR UPDATE`;
+    if(!device)return {status:'WAITING_AGENT' as const};
+    const {loadDesktopMaster}=await import('./desktop-master');
+    const current=await loadDesktopMaster(tx,scope);
+    if(!current?.adjustments.length)return {status:'WAITING_SOURCE' as const};
+    const {desktopMasterHashes}=await import('./desktop-workbook');
+    const pinned=desktopMasterHashes(current);
+    const revision:Revision={baseId:base.id,sourceSha256:base.digest,sourceMode:mode,key:sha([base.id,base.digest,pinned.mappingSha256,pinned.adjustmentSha256].join(':'))};
+    const [same]=await tx.$queryRaw<{id:string;status:string}[]>`SELECT id,status FROM public.cost_tb_agent_jobs
+      WHERE "deviceId"=${base.deviceId} AND "requestedById"=${actor} AND "compactPlan"#>>'{workbookRevision,key}'=${revision.key} AND status IN ('REVIEW','RUNNING','QUEUED') LIMIT 1`;
+    if(same)return {status:same.status==='REVIEW'?'READY' as const:'QUEUED' as const,jobId:same.id};
+    // Newer adjustments supersede only pending revision jobs, never a SAP extract or archived review.
+    await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET status='FAILED',"leaseUntil"=NULL,"completedAt"=now(),summary='{"reason":"REVISION_SUPERSEDED"}'::jsonb
+      WHERE "deviceId"=${base.deviceId} AND "requestedById"=${actor} AND "companyCode"=${scope.companyCode}
+      AND "fiscalYear"=${scope.fiscalYear} AND "fiscalPeriod"=${scope.fiscalPeriod} AND status='QUEUED' AND "compactPlan" ? 'workbookRevision'`;
+    const plan=JSON.stringify({...current,workbookRevision:revision});
+    if(Buffer.byteLength(plan)>1_000_000)return {status:'RETRY_REQUIRED' as const};
+    const [job]=await tx.$queryRaw<{id:string}[]>`INSERT INTO public.cost_tb_agent_jobs (id,"deviceId","requestedById","companyCode","fiscalYear","fiscalPeriod","compactPlan")
+      VALUES (${randomUUID()}::uuid,${base.deviceId},${actor},${scope.companyCode},${scope.fiscalYear},${scope.fiscalPeriod},${plan}::jsonb)
+      ON CONFLICT DO NOTHING RETURNING id`;
+    return job?{status:'QUEUED' as const,jobId:job.id}:{status:'WAITING_AGENT' as const};
+  });
+}
+
+const validDigest=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 
 export async function tbHistory(tx:Queryable,id:string){
   return tx.$queryRaw<(Pending & {status:string; summary:unknown})[]>`SELECT id,"companyCode","fiscalYear","fiscalPeriod",status,"createdAt",summary FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} ORDER BY "createdAt" DESC LIMIT 60`;
@@ -41,13 +96,15 @@ export async function enqueueTb(id:string, actor:number, scope:TbJobScope){
   return out;
 }
 
-export async function claimTb(tx:Queryable,id:string,compactCapable=false){
+export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false){
   // The caller already holds the shared desktop_agent_devices row lock.
   await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET status='FAILED', "completedAt"=now(),"leaseUntil"=NULL,
     summary='{"reason":"LEASE_EXPIRED"}'::jsonb WHERE "deviceId"=${id} AND status='RUNNING' AND "leaseUntil"<=now()`;
   const lease=secret(),leaseUntil=new Date(Date.now()+25*60_000);
-  const [row]=await tx.$queryRaw<(Pending & {compactPlan:DesktopMaster|null})[]>`UPDATE public.cost_tb_agent_jobs SET status='RUNNING',"leaseHash"=${sha(lease)},"leaseUntil"=${leaseUntil}
-    WHERE id=(SELECT id FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED' AND ((NOT ${compactTbEnabled()} AND "compactPlan" IS NULL) OR (${compactCapable} AND "compactPlan" IS NOT NULL)) ORDER BY "createdAt",id LIMIT 1)
+  const [row]=await tx.$queryRaw<(Pending & {compactPlan:TbMaster|null})[]>`UPDATE public.cost_tb_agent_jobs SET status='RUNNING',"leaseHash"=${sha(lease)},"leaseUntil"=${leaseUntil}
+    WHERE id=(SELECT id FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED' AND ((NOT ${compactTbEnabled()} AND "compactPlan" IS NULL) OR (${compactCapable} AND "compactPlan" IS NOT NULL))
+       AND (${revisionCapable} OR NOT COALESCE("compactPlan" ? 'workbookRevision',false))
+       AND (NOT ${revisionOnly} OR "compactPlan" ? 'workbookRevision') ORDER BY "createdAt",id LIMIT 1)
     RETURNING id,"companyCode","fiscalYear","fiscalPeriod","createdAt","compactPlan"`;
   if(!row)return null;
   return {id:row.id, kind:TB_EXTRACT_KIND, parameters:{companyCode:row.companyCode,fiscalYear:row.fiscalYear,fiscalPeriod:row.fiscalPeriod,...(row.compactPlan?{compactPlan:row.compactPlan,...(archiveTbEnabled()?{archiveRequired:true}:{})}:{})},lease,leaseUntil:leaseUntil.toISOString()};
@@ -59,21 +116,32 @@ const MAX_TB=2*1024*1024;
 export async function handleTbAgent(id:string,b:Record<string,unknown>){
   if(!validTbId(b.jobId)||typeof b.lease!=='string'||! /^[a-f0-9]{64}$/.test(b.lease))throw new AgentError('Invalid TB job or lease',400);
   const jobId=b.jobId, leaseHash=sha(b.lease);
-  return prisma.$transaction(async tx=>{
+  let followup:{scope:TbJobScope;actor:number}|undefined;
+  const answer=await prisma.$transaction(async tx=>{
     const current=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{lastSeenAt:new Date()}});
     if(current.count!==1)throw new AgentError('Unauthorized',401);
     const [row]=await tx.$queryRaw<Result[]>`SELECT * FROM public.cost_tb_agent_jobs WHERE id=${jobId}::uuid AND "deviceId"=${id} FOR UPDATE`;
     if(!row?.leaseHash||!equalHash(row.leaseHash,leaseHash))throw new AgentError('Invalid TB job or lease',409);
     const complete=b.action==='complete';
     if(compactTbEnabled()&&!row.compactPlan)throw new AgentError('Compact preview requires a pinned job plan.',409);
+    const revision=row.compactPlan?.workbookRevision;
+    if(revision&&!tbRevisionEnabled())throw new AgentError('Revisi workbook staging tidak aktif.',404);
+    if(b.action==='revisionSource'){
+      if(!revision||!row.compactPlan||row.status!=='RUNNING'||!row.leaseUntil||row.leaseUntil.valueOf()<=Date.now())
+        throw new AgentError('Acuan revisi atau lease tidak aktif.',409);
+      const sourcePath=tbArchivePath(row.compactPlan.scope,revision.baseId,revision.sourceSha256);
+      return {sourceUrl:await signTbWorkbookDownload(sourcePath,'TB-asli.xlsx')};
+    }
     if(b.action==='prepareWorkbook'){
       if(!archiveTbEnabled()||!row.compactPlan||row.status!=='RUNNING'||!row.leaseUntil||row.leaseUntil.valueOf()<=Date.now())
         throw new AgentError('Workbook staging atau lease tidak aktif.',409);
-      if(typeof b.sourceSha256!=='string')throw new AgentError('Identitas workbook tidak valid.',400);
-      const path=tbArchivePath(row.compactPlan.scope,jobId,b.sourceSha256);
+      const archiveDigest=revision?b.workbookSha256:b.sourceSha256;
+      if(!validDigest(archiveDigest)||(revision&&(b.sourceSha256!==revision.sourceSha256||archiveDigest===revision.sourceSha256)))
+        throw new AgentError('Identitas workbook tidak valid.',400);
+      const path=tbArchivePath(row.compactPlan.scope,jobId,archiveDigest);
       const prior=(row.summary as {archiveDigest?:string}|null)?.archiveDigest;
-      if(prior&&prior!==b.sourceSha256)throw new AgentError('Sudah ada workbook berbeda untuk job ini.',409);
-      if(!prior)await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET summary=${JSON.stringify({archiveDigest:b.sourceSha256})}::jsonb WHERE id=${jobId}::uuid`;
+      if(prior&&prior!==archiveDigest)throw new AgentError('Sudah ada workbook berbeda untuk job ini.',409);
+      if(!prior)await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET summary=${JSON.stringify({archiveDigest})}::jsonb WHERE id=${jobId}::uuid`;
       return {id:jobId,...await signTbWorkbookUpload(path)};
     }
     if(row.compactPlan && complete){
@@ -89,14 +157,21 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
       if(row.status==='RUNNING'){
         const current=await loadDesktopMaster(tx,row.compactPlan.scope);
         const now=current?desktopMasterHashes(current):null;
-        if(!now||now.mappingSha256!==plan.mappingSha256||now.adjustmentSha256!==plan.adjustmentSha256)
-          throw new AgentError('Mapping or corrections changed; request a fresh job.',409);
+        if(!now||now.mappingSha256!==plan.mappingSha256||now.adjustmentSha256!==plan.adjustmentSha256){
+          if(!revision)throw new AgentError('Mapping or corrections changed; request a fresh job.',409);
+          await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET status='FAILED',"leaseUntil"=NULL,"completedAt"=now(),
+            summary='{"reason":"REVISION_SUPERSEDED"}'::jsonb WHERE id=${jobId}::uuid AND status='RUNNING'`;
+          if(now)followup={scope:row.compactPlan.scope,actor:row.requestedById};
+          return {id:jobId,status:'FAILED'};
+        }
       }
       const archive=archiveTbEnabled();
-      if(archive&&row.status==='REVIEW'&&(row.summary as {workbook?:ArchivedWorkbook}|null)?.workbook?.sha256!==b.sourceSha256)
+      const archiveDigest=revision?b.workbookSha256:b.sourceSha256;
+      if(!validDigest(archiveDigest)||(revision&&(b.sourceSha256!==revision.sourceSha256||b.mode!==revision.sourceMode||archiveDigest===revision.sourceSha256)))
+        throw new AgentError('Asal workbook revisi tidak cocok.',409);
+      if(archive&&row.status==='REVIEW'&&(row.summary as {workbook?:ArchivedWorkbook}|null)?.workbook?.sha256!==archiveDigest)
         throw new AgentError('Workbook untuk revisi ini belum tersedia.',409);
-      const sourceSha256=b.sourceSha256;
-      if(archive&&row.status==='RUNNING'&&(row.summary as {archiveDigest?:string}|null)?.archiveDigest!==sourceSha256)
+      if(archive&&row.status==='RUNNING'&&(row.summary as {archiveDigest?:string}|null)?.archiveDigest!==archiveDigest)
         throw new AgentError('Upload workbook belum disiapkan untuk job ini.',409);
       const {acceptCompactCostCandidate}=await import('./compact-candidate');
       try{
@@ -105,16 +180,18 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
           identity:{scope:row.compactPlan.scope,sourceSha256:b.sourceSha256,...plan}},b.compactJson,b.sha256,
           async({metadata,compactJson})=>{
             const workbook:ArchivedWorkbook|undefined=archive?{
-              sha256:sourceSha256,
-              size:await verifyTbWorkbook(tbArchivePath(row.compactPlan!.scope,jobId,sourceSha256)),
-              sourceWithSeparateAdjustments:row.compactPlan!.adjustments.length>0,
+              sha256:archiveDigest,
+              size:await verifyTbWorkbook(tbArchivePath(row.compactPlan!.scope,jobId,archiveDigest)),
+              sourceWithSeparateAdjustments:!revision&&row.compactPlan!.adjustments.length>0,
+              ...(revision?{revised:true}:{}),
             }:undefined;
             const written=await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs
               SET status='REVIEW',"leaseUntil"=NULL,"completedAt"=now(),"resultHash"=${metadata.digest},
-              "compactPacket"=${compactJson},summary=${JSON.stringify({...metadata,reviewOnly:true,sourceMode:b.mode,...(workbook?{workbook}:{})})}::jsonb
+              "compactPacket"=${compactJson},summary=${JSON.stringify({...metadata,reviewOnly:true,sourceMode:b.mode,...(revision?{revisionOf:revision.baseId}:{}),...(workbook?{workbook}:{})})}::jsonb
               WHERE id=${jobId}::uuid AND status='RUNNING' AND "leaseUntil">now()`;
             return written===1?'STAGED':'STALE';
           });
+        if(!revision&&row.compactPlan.adjustments.length>0&&tbRevisionEnabled())followup={scope:row.compactPlan.scope,actor:row.requestedById};
         return {id:jobId,...accepted};
       }catch(e){
         if(e instanceof AgentError||(e && typeof e==='object'&&'code' in e))throw e;
@@ -154,4 +231,9 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
     await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET status='REVIEW',"leaseUntil"=NULL,"completedAt"=now(),"resultHash"=${fileHash},"objectKey"=${objectKey},summary=${summary}::jsonb WHERE id=${jobId}::uuid`;
     return {id:jobId,status:'REVIEW'};
   },{timeout:30_000});
+  if(followup){
+    const revision=await enqueueTbRevision(followup.scope,followup.actor).catch(()=>({status:'RETRY_REQUIRED' as const}));
+    return {...answer,revision:revision.status};
+  }
+  return answer;
 }

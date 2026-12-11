@@ -9,6 +9,7 @@ import { computeDesktopCostPackage, verifyDesktopCostPackage, type ResolvedEngin
 import { parseWorkbook } from '../../lib/cost-structure/parsers/workbook';
 import { matchesNativeTbFiscalScope } from '../../lib/cost-structure/agent/tb-workbook-period';
 import { calculateLocalTbWorkbook } from '../../lib/cost-structure/agent/desktop-workbook';
+import {buildRevisedWorkbook} from '../../lib/cost-structure/agent/revised-workbook';
 import { parseTbJobScope } from '../../lib/cost-structure/agent/tb-preview';
 
 const auditCodes = new Set(['AUDIT_SI','AUDIT_GHOPO','AUDIT_DERIV']);
@@ -41,7 +42,16 @@ async function main() {
     if (!workbookPath) throw new Error('Desktop master mode requires the local SAP workbook.');
     const raw=resolve(workbookPath), rawStat=await stat(raw);
     if(!rawStat.isFile()||rawStat.size>50*1024*1024)throw new Error('Local workbook exceeds input contract.');
-    const packet=await calculateLocalTbWorkbook(await readFile(raw),manifest.desktopMaster);
+    const bytes=await readFile(raw);
+    const {workbookRevision}=manifest.desktopMaster;
+    if(workbookRevision&&createHash('sha256').update(bytes).digest('hex')!==workbookRevision.sourceSha256)
+      throw new Error('Excel sumber tidak cocok dengan arsip revisi.');
+    const packet=await calculateLocalTbWorkbook(bytes,manifest.desktopMaster);
+    if(workbookRevision){
+      const base=await calculateLocalTbWorkbook(bytes,{...manifest.desktopMaster,adjustments:[]});
+      const revised=buildRevisedWorkbook(bytes,manifest.desktopMaster,base.body,packet.body);
+      await writeFile(join(out,'cost-revision.xlsx'),revised,{flag:'wx',mode:0o600});
+    }
     await save(out,packet);
     return;
   }

@@ -15,7 +15,7 @@ export type DesktopMaster = {
   scope: TbJobScope; revision: number;
   coaDirectory: Array<{ id:number;code:string }>;
   mappings: AdapterMapping[];
-  natures: Company7000NatureTarget[];
+  natures: Array<Company7000NatureTarget & {natureLabel?:string;groupLabel?:string}>;
   adjustments: Array<Omit<ResolvedAdjustment,'amount'> & {amount:string}>;
 };
 export const sha = (x: Uint8Array|string) => createHash('sha256').update(x).digest('hex');
