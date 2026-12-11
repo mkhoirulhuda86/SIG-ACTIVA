@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Prisma } from '@prisma/client';
 import { calculateCompany7000, COMPANY_7000_RULES } from './company-7000';
 import type { Company7000Input } from './company-7000';
+import { computeDesktopCostPackage,verifyDesktopCostPackage } from '../agent/compact-engine';
 import type { Company7000NatureTarget, ResolvedSourceLine } from './types';
 
 const d = (value: string | number) => new Prisma.Decimal(value);
@@ -121,4 +122,17 @@ test('new corrections on mapped HPP subgroups derive the total exactly once with
  const legacy=golden();
  legacy.adjustments=[{...p.adjustments[0],impactKind:'NATURE'}];
  assert.equal(calculateCompany7000(legacy).groupTotals.HPP.toFixed(2),base.groupTotals.HPP.toFixed(2));
+});
+
+test('desktop compact transport reproduces the Company 7000 golden and keeps formula lineage', () => {
+  const input = golden();
+  input.sourceLines = input.sourceLines.map(x => ({...x,coaCode:x.coaCode.padEnd(8,'0')}));
+  const identity = {scope:{companyCode:'7000' as const,fiscalYear:2026,fiscalPeriod:7},
+    sourceSha256:'a'.repeat(64),mappingSha256:'b'.repeat(64),adjustmentSha256:'c'.repeat(64)};
+  const p=computeDesktopCostPackage(identity,{companyCode:'7000',input});
+  assert.equal(p.body.companyTotal,'506478693855.00');
+  assert.equal(p.body.groupTotals.find(x=>x.group==='HPP')?.amount,'413169722810.00');
+  assert.equal(p.body.detail.find(x=>x.rule===COMPANY_7000_RULES.coal)?.sourceAmount,null);
+  assert.match(p.evidenceJson, /910,911|910.*911/);
+  assert.doesNotThrow(()=>verifyDesktopCostPackage(p.packageJson,p.packageSha256,identity));
 });

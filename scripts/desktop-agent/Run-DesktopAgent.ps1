@@ -20,6 +20,7 @@ $catalog=Get-Content -LiteralPath $CatalogPath -Raw | ConvertFrom-Json
 if($catalog.protocol -ne 1){throw 'Unsupported local catalog protocol.'}
 $tbEntry=$catalog.handlers.PSObject.Properties['COST_TB_EXTRACT']
 $tbCapable=$false
+$tbCompactCapable=$false
 if($null -ne $tbEntry){
  $tbConfig=$tbEntry.Value
  if($tbConfig.previewOrigin -cne $uri.AbsoluteUri -or $uri.Host -ieq 'sigactiva.vercel.app' -or -not $TokenFile -or -not $SapProfilePath){
@@ -30,6 +31,15 @@ if($null -ne $tbEntry){
   throw 'Cost TB requires a local PowerShell adapter.'
  }
  $tbCapable=$true
+ $compactEntry=$tbConfig.PSObject.Properties['engineEntry']
+ if($null -ne $compactEntry){
+   $engineEntry=[string]$compactEntry.Value
+   if(-not [IO.Path]::IsPathFullyQualified($engineEntry) -or [IO.Path]::GetFileName($engineEntry) -cne 'build-cost-structure-package.mjs' -or -not (Test-Path -LiteralPath $engineEntry -PathType Leaf)){
+    throw 'Compact TB requires the approved local Engine 1 entry point.'
+   }
+   $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+   $tbCompactCapable=$true
+ }
 }
 if($SaveToken -and -not $TokenFile){throw 'Specify TokenFile when saving a token.'}
 if($SaveToken){
@@ -53,6 +63,7 @@ if($PreviewBypassFile){
 }
 function Send-Request($payload){
  $payload.protocol=1
+ $payload.tbCompactCapable=$tbCompactCapable
  if($tbCapable){$payload.tbCapable=$true}
  $json=ConvertTo-Json -InputObject $payload -Depth 15 -Compress
  Invoke-RestMethod -Method Post -Uri $endpoint -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 15 -MaximumRedirection 0
@@ -198,11 +209,37 @@ try{
        if(-not $tbProcess.HasExited){try{$tbProcess.Kill()}catch{}}
        $tbProcess.Dispose()
       }
-      if(-not (Test-Path -LiteralPath $out -PathType Leaf) -or (Get-Item -LiteralPath $out).Length -gt 2MB){throw 'INVALID_OUTPUT'}
-      $bytes=[IO.File]::ReadAllBytes($out)
-      $hash=[Security.Cryptography.SHA256]::Create()
-      try {$digest=([BitConverter]::ToString($hash.ComputeHash($bytes))).Replace('-','').ToLowerInvariant()} finally {$hash.Dispose()}
-      $result=@{scope=$tbScope;mode=$tbConfig.mode;sha256=$digest;workbook=[Convert]::ToBase64String($bytes)}
+      $plan=$tb.PSObject.Properties['compactPlan']
+      if($null -ne $plan){
+       if(-not $tbCompactCapable -or -not (Test-Path -LiteralPath $out -PathType Leaf)){throw 'INVALID_OUTPUT'}
+       $masterPath=Join-Path $jobDir 'compact-master.json'
+       @{desktopMaster=$plan.Value} | ConvertTo-Json -Depth 30 -Compress | Set-Content -LiteralPath $masterPath -Encoding UTF8
+       $engineArgs=@(('"' + $engineEntry + '"'),('"' + $masterPath + '"'),('"' + $jobDir + '"'),('"' + $out + '"'))
+       $engineProcess=Start-Process -FilePath $node -ArgumentList $engineArgs -WindowStyle Hidden -PassThru
+       try{
+        $engineDeadline=[Diagnostics.Stopwatch]::StartNew()
+        while(-not $engineProcess.WaitForExit(12000)){
+         if($engineDeadline.Elapsed.TotalMinutes -ge 2){throw 'SCRIPT_TIMEOUT'}
+         try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}
+        }
+        if($engineProcess.ExitCode -ne 0){throw 'INVALID_OUTPUT'}
+       } finally {
+        if(-not $engineProcess.HasExited){try{$engineProcess.Kill()}catch{}}
+        $engineProcess.Dispose()
+       }
+       $packet=Join-Path $jobDir 'cost-package.json'
+       if(-not (Test-Path -LiteralPath $packet -PathType Leaf) -or (Get-Item -LiteralPath $packet).Length -gt 900000){throw 'INVALID_OUTPUT'}
+       $compactJson=Get-Content -LiteralPath $packet -Raw -Encoding UTF8
+       $sourceHash=(Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant()
+       $digest=(Get-FileHash -LiteralPath $packet -Algorithm SHA256).Hash.ToLowerInvariant()
+       $result=@{scope=$tbScope;mode=$tbConfig.mode;sha256=$digest;sourceSha256=$sourceHash;compactJson=$compactJson}
+      }else{
+       if(-not (Test-Path -LiteralPath $out -PathType Leaf) -or (Get-Item -LiteralPath $out).Length -gt 2MB){throw 'INVALID_OUTPUT'}
+       $bytes=[IO.File]::ReadAllBytes($out)
+       $hash=[Security.Cryptography.SHA256]::Create()
+       try {$digest=([BitConverter]::ToString($hash.ComputeHash($bytes))).Replace('-','').ToLowerInvariant()} finally {$hash.Dispose()}
+       $result=@{scope=$tbScope;mode=$tbConfig.mode;sha256=$digest;workbook=[Convert]::ToBase64String($bytes)}
+      }
      }else{
      if($null -eq $entry -or $job.kind -ne 'HPP_EXTRACT'){throw 'INVALID_OUTPUT'}
      $handler=$entry.Value
@@ -260,7 +297,11 @@ try{
     }
     if($null -ne $result){
      if($job.kind -ceq 'COST_TB_EXTRACT'){
-      $ack=Send-Result @{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;scope=$result.scope;mode=$result.mode;sha256=$result.sha256;workbook=$result.workbook}
+      if($result.ContainsKey('compactJson')){
+       $ack=Send-Result @{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;scope=$result.scope;mode=$result.mode;sha256=$result.sha256;sourceSha256=$result.sourceSha256;compactJson=$result.compactJson}
+      }else{
+       $ack=Send-Result @{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;scope=$result.scope;mode=$result.mode;sha256=$result.sha256;workbook=$result.workbook}
+      }
      }else{
       $ack=Send-Result @{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;result=$result}
      }

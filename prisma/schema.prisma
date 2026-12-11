@@ -1809,6 +1809,8 @@ model CostTbAgentJob {
   completedAt    DateTime? @db.Timestamptz(6)
   objectKey      String?
   summary        Json?
+  compactPlan    Json?
+  compactPacket  String? @db.Text
   device         DesktopAgentDevice @relation(fields: [deviceId], references: [id], onDelete: NoAction)
   requestedBy    User @relation(fields: [requestedById], references: [id], onDelete: NoAction)
 

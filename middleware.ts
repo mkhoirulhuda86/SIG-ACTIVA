@@ -109,14 +109,18 @@ export async function middleware(request: NextRequest) {
     if (pathname === '/' || pathname === '/cost-structure/monthly') {
       return applySecurityHeaders(NextResponse.redirect(new URL(adjustmentPage, request.url)));
     }
-    if (![adjustmentPage, '/api/cost-structure/periods/1/adjustments',
+    const compact=process.env.COST_TB_COMPACT_ENABLED==='true';
+    const compactPath=compact && (pathname==='/api/desktop-agent'||pathname==='/cost-structure/upload'||
+      pathname==='/api/cost-structure/tb-sync'||/^\/api\/cost-structure\/tb-sync\/[a-f0-9-]{36}\/compact$/.test(pathname));
+    if (!compactPath && ![adjustmentPage, '/api/cost-structure/periods/1/adjustments',
       '/login', '/api/auth/login', '/api/auth/logout'].includes(pathname)) {
       return applySecurityHeaders(new NextResponse('Tidak tersedia di preview ini.', { status: 404 }));
     }
   }
 
   // Upload-only release: agent routes are opt-in, independent of HPP Excel import.
-  if (process.env.NEXT_PUBLIC_HPP_AGENT_ENABLED !== 'true') {
+  if (process.env.NEXT_PUBLIC_HPP_AGENT_ENABLED !== 'true' &&
+      !(process.env.VERCEL_ENV==='preview'&&process.env.COST_TB_PREVIEW==='true'&&process.env.COST_TB_COMPACT_ENABLED==='true'&&pathname==='/api/desktop-agent')) {
     if (startsWithPath(pathname, '/api/desktop-agent') || startsWithPath(pathname, '/api/hpp/sync')) {
       return applySecurityHeaders(NextResponse.json({ error: 'SAP Sync belum diaktifkan' }, { status: 404 }));
     }

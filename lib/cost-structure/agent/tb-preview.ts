@@ -41,3 +41,13 @@ export function parseTbJobScope(value: unknown): TbJobScope | null {
 export function parseTbSourceMode(value:unknown): 'SAP_LIVE' | 'LOCAL_FIXTURE' | null {
   return value==='SAP_LIVE'||value==='LOCAL_FIXTURE'?value:null;
 }
+
+export function tbCompactReady(env: PreviewConfig): boolean {
+  if(env.VERCEL_ENV !== 'preview'||env.COST_TB_PREVIEW!=='true'||env.COST_TB_COMPACT_ENABLED!=='true')return false;
+  try{
+    const u=new URL(env.COST_TB_PREVIEW_DATABASE_URL??'');
+    return u.protocol==='postgresql:'&&u.username==='sigactiva_tb_preview.hrphqahroytajufkfkxg'&&
+      /^aws-[0-9]+-ap-southeast-1\.pooler\.supabase\.com$/.test(u.hostname)&&u.port==='5432'&&
+      u.pathname==='/postgres'&&Boolean(u.password&&env.COST_TB_PREVIEW_DB_CA)&&!u.search&&!u.hash;
+  }catch{return false;}
+}

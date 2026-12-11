@@ -5,8 +5,14 @@ import {createHash,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import {once} from 'node:events';
 import ts from 'typescript';
 import * as XLSX from 'xlsx';
+import {createRequire} from 'node:module';
 import {PGlite} from '@electric-sql/pglite';
 
+const dynamicRequire=createRequire(import.meta.url);
+process.env.TS_NODE_COMPILER_OPTIONS=JSON.stringify({module:'CommonJS',moduleResolution:'node'});
+dynamicRequire('ts-node/register');
+const desktopLocal=dynamicRequire('../lib/cost-structure/agent/desktop-workbook.ts');
+const compactCandidate=dynamicRequire('../lib/cost-structure/agent/compact-candidate.ts');
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const read=p=>readFileSync(new URL(p,new URL('../',import.meta.url)),'utf8');
 function load(p, imports={}){
@@ -27,6 +33,8 @@ await database.exec(`
  INSERT INTO hpp_guard_fixture VALUES(1,'original');
 `);
 await database.exec(read('./prisma/migrations/20261211225900_tb_agent_preview/migration.sql'));
+await database.exec(read('./prisma/migrations/20261212060300_tb_compact_candidate/migration.sql'));
+let assignedMaster=null;
 const deviceId=randomUUID(), otherDeviceId=randomUUID();
 const token=randomBytes(32).toString('hex'), otherToken=randomBytes(32).toString('hex');
 for(const [id,t] of [[deviceId,token],[otherDeviceId,otherToken]])await database.query(
@@ -43,7 +51,9 @@ function adapter(db){
    update:async({where,data})=>query('update desktop_agent_devices set "runtimeState"=$2 where id=$1',[where.id,data.runtimeState]),
   },
   hppSyncJob:{updateMany:async()=>({count:0}),count:async()=>0,findFirst:async()=>null,findMany:async()=>[]},
-  costTbAgentJob:{findUnique:async({where})=>(await query('select "objectKey","companyCode","fiscalYear","fiscalPeriod",status from cost_tb_agent_jobs where id=$1',[where.id])).rows[0]??null},
+  costTbAgentJob:{
+   findFirst:async({where})=>(await query('select "compactPacket","resultHash" from cost_tb_agent_jobs where id=$1 and "requestedById"=$2 and status=$3',[where.id,where.requestedById,where.status])).rows[0]??null,
+   findUnique:async({where})=>(await query('select "objectKey","companyCode","fiscalYear","fiscalPeriod",status from cost_tb_agent_jobs where id=$1',[where.id])).rows[0]??null},
   $queryRaw:async(parts,...params)=>(await query(sql(parts,params),params)).rows,
   $executeRaw:async(parts,...params)=>(await query(sql(parts,params),params)).affectedRows,
  };
@@ -68,7 +78,7 @@ const costStructureStorage={
 const tbQueue=load('./lib/cost-structure/agent/tb-queue.ts',{
  'node:crypto':{createHash,randomUUID},'./tb-workbook-period':period,'@/lib/prisma':{prisma},
  '@/lib/hpp/agent-server':agentServer,'@/lib/cost-structure/parsers':parser,
- '@/lib/cost-structure/storage/supabase-storage':{costStructureStorage},'./tb-preview':tbPreview,
+ '@/lib/cost-structure/storage/supabase-storage':{costStructureStorage},'./tb-preview':tbPreview,'./desktop-master':{loadDesktopMaster:async()=>assignedMaster},'./desktop-workbook':desktopLocal,'./compact-candidate':compactCandidate,
 });
 const common={
  '@/lib/prisma':{prisma},'@/lib/hpp/agent-server':agentServer,
@@ -77,6 +87,7 @@ const common={
  '@/lib/cost-structure/storage/supabase-storage':{costStructureStorage},
 };
 const human=load('./app/api/cost-structure/tb-sync/route.ts',common);
+const compactDownload=load('./app/api/cost-structure/tb-sync/[id]/compact/route.ts',{...common,'node:crypto':{createHash}});
 const workbook=load('./app/api/cost-structure/tb-sync/[id]/workbook/route.ts',common);
 const machine=load('./app/api/desktop-agent/route.ts',{...common,
  '@/lib/hpp/agent-model':model,'@/lib/hpp/agent-presence':presence,'@/lib/hpp/access':{},'@/lib/hpp/agent-publish':{},
@@ -91,7 +102,8 @@ const server=createServer(async (req,res)=>{
   const url=new URL(req.url,`http://127.0.0.1:${server.address().port}`);
   const q=new Request(url,{method:req.method,headers:req.headers,body:chunks.length?Buffer.concat(chunks):undefined});q.nextUrl=url;
   const m=url.pathname.match(/^\/api\/cost-structure\/tb-sync\/([^/]+)\/workbook$/);
-  const response=m?await workbook.GET(q,{params:Promise.resolve({id:m[1]})}):url.pathname==='/api/desktop-agent'?await machine.POST(q):await human[req.method](q);
+  const k=url.pathname.match(/\/tb-sync\/([^/]+)\/compact$/);
+  const response=k?await compactDownload.GET(q,{params:Promise.resolve({id:k[1]})}):m?await workbook.GET(q,{params:Promise.resolve({id:m[1]})}):url.pathname==='/api/desktop-agent'?await machine.POST(q):await human[req.method](q);
   res.writeHead(response.status,Object.fromEntries(response.headers));res.end(Buffer.from(await response.arrayBuffer()));
  }catch(e){res.writeHead(500);res.end(e.message);}
 });
@@ -126,9 +138,44 @@ async function run(){
  const got=await fetch(`${base}${humanPath}/${job.id}/workbook`,{headers:fin});assert.equal(got.status,200);assert.equal(sha(Buffer.from(await got.arrayBuffer())),sha(bytes));
  assert.equal((await fetch(`${base}${humanPath}/${job.id}/workbook`)).status,401);
  assert.equal((await database.query('select value from hpp_guard_fixture where id=1')).rows[0].value,'original');
+ const compactScope={...scope,fiscalPeriod:10};
+ assignedMaster={scope:compactScope,revision:5,adjustments:[],coaDirectory:[{id:1,code:'61110001'}],natures:[],
+  mappings:['ADUM','PASAR'].map((g,i)=>({id:i+1,sourceLogicalCode:'CC_'+g,coaId:1,mappingAction:'INCLUDE',
+    costGroupId:i+1,natureId:i+11,groupCode:g,natureCode:'N01',targetActive:true,natureCalculationType:'MAPPED'}))};
+ Object.assign(process.env,{COST_TB_PREVIEW:'true',COST_TB_COMPACT_ENABLED:'true',COST_TB_PREVIEW_DB_CA:'fixture only',
+  COST_TB_PREVIEW_DATABASE_URL:'postgresql://sigactiva_tb_preview.hrphqahroytajufkfkxg:fixture@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres'});
+ const compact=await post(humanPath,{deviceId,scope:compactScope},fin);
+ assert.equal(compact.status,201,JSON.stringify(compact));
+ assert.equal((await ask('poll')).data.job,null);
+ const claimed=await ask('poll',{tbCompactCapable:true});
+ assert.equal(claimed.status,200,JSON.stringify(claimed));const cj=claimed.data.job;
+ assert.equal(cj.id,compact.data.job.id);
+ const compactBook=XLSX.read(fixture(compactScope),{type:'buffer'});
+ compactBook.Sheets['Rincian Biaya']=XLSX.utils.aoa_to_sheet([['G/L acc','ADM','PSR'],['61110001',1,1]]);
+ XLSX.utils.book_append_sheet(compactBook,XLSX.utils.aoa_to_sheet([
+   ['Umum & Administrasi'],['Bahan Penolong','0.001'],['Total Adum','0.001'],
+   ['Pemasaran'],['Perniagaan','0.001'],['Total Perniagaan','0.001'],
+ ]),'SI');
+ const raw=XLSX.write(compactBook,{type:'buffer',bookType:'xlsx'});
+ const packet=await desktopLocal.calculateLocalTbWorkbook(raw,cj.parameters.compactPlan);
+ assert.equal(packet.body.companyTotal,'2.00');
+ const cb={kind:'COST_TB_EXTRACT',jobId:cj.id,lease:cj.lease,mode:'LOCAL_FIXTURE',
+   compactJson:packet.packageJson,sha256:packet.packageSha256,sourceSha256:sha(raw)};
+ assert.equal((await ask('complete',cb,otherToken)).status,409);
+ assignedMaster.adjustments=[{adjustmentId:1,amount:'1.00'}];
+ assert.equal((await ask('complete',cb)).status,409);
+ assignedMaster.adjustments=[];
+ const saved=await ask('complete',cb);
+ assert.equal(saved.status,200,JSON.stringify(saved));
+ assert.deepEqual(saved.data,{id:cj.id,status:'REVIEW',duplicate:false});
+ assert.deepEqual((await ask('complete',cb)).data,{id:cj.id,status:'REVIEW',duplicate:true});
+ const dl=await fetch(base+humanPath+'/'+cj.id+'/compact',{headers:fin});
+ assert.equal(dl.status,200);assert.equal(await dl.text(),packet.packageJson);
+ assert.equal(files.size,1,'compact job must not write to workbook storage');
+ assert.equal((await database.query('select count(*) as n from cost_tb_agent_jobs where "compactPacket" is not null')).rows[0].n,1);
  process.env.VERCEL_ENV='production';
  assert.equal((await post(humanPath,{deviceId,scope},fin)).status,404);
  assert.equal((await ask('complete',result)).status,404);
- console.log('HTTP_SMOKE_PASS: request → queue → device poll → workbook → review → byte-identical download; no activation; retries and isolation enforced');
+ console.log('HTTP_SMOKE_PASS: request → queue → device poll → workbook → review → byte-identical download; compact: workbook parsed locally → packet → one review result (no Excel upload); no activation; retries and isolation enforced');
 }
 try{await run();}finally{await new Promise(r=>server.close(r));await database.close();}

@@ -212,3 +212,38 @@ test('authoritative Rincian OA fails closed when a non-zero authoritative row ca
   ];
   assert.throws(() => deriveCompany7000OaFromRincian(rows), /non-zero amount without an 8-digit COA/);
 });
+
+test('Company 7000 local SAP workbook lands as a compact review candidate without server-side Excel parsing',async()=>{
+  const XLSX=await import('xlsx');
+  const {calculateLocalTbWorkbook}=await import('../agent/desktop-workbook');
+  const w=XLSX.utils.book_new();
+  const append=(name:string,rows:unknown[][])=>XLSX.utils.book_append_sheet(w,XLSX.utils.aoa_to_sheet(rows),name);
+  const f=fixture();
+  append('TB',[[null,'FY 2026 1 - 8','FY 2026 1 - 7','Variance'],['FS Item/Account','1 IDR','1 IDR','1 IDR'],
+    ...f.rows.filter(r=>r.logicalSourceCode==='TB').map(r=>['Beban Uji SGG /'+r.coaCode,r.amount!.toNumber(),0,r.amount!.toNumber()])]);
+  for(const code of ['CC_PROD','CC_ADUM','CC_PASAR','CC_WHRPG']){
+    const lines=code==='CC_PROD'?[['62100001',500] as const]:f.rows.filter(r=>r.logicalSourceCode===code)
+      .map(r=>[r.coaCode!,r.amount!.toNumber()] as const);
+    append(code,[['Cost Elements','Act. Costs'],...lines.map(([gl,value])=>[gl+' Uji',value]),['* Debit',lines.reduce((sum,[,v])=>sum+v,0)]]);
+  }
+  const coal:unknown[][]=Array.from({length:18},()=>[]);coal[0]=['Coal detail'];coal[9]=[null,null,null,null,null,null,null,'100.111','30.111'];coal[17]=[null,null,null,null,null,null,null,'0','0'];
+  append('COAL',coal);
+  const clinker:unknown[][]=Array.from({length:69},()=>[]);clinker[0]=['Local clinker receipt detail'];
+  for(let i=62;i<69;i++)clinker[i]=[null,null,null,null,null,0];
+  append('CLINKER PURCHASE',clinker);
+  append('SOLAR_PP_ORDER',[['Material','Plant','Cost Element Text','Value in Obj Crcy'],['112-200001','7702','Consumption Production CKM3n',7]]);
+  append('OA_STAT',[['68110001','1'],['68140005','2'],['68140006','4'],['DER'],['68140005','6'],
+    ['Company Code','G/L Account','Posting Period','Amount in Local Currency'],['7000','68140005','8','3'],['7000','68140006','8','5']]);
+  append('GHOPO',[['BEBAN POKOK PENJUALAN'],['Bahan Bakar','0.1'],['Total HPP','0.1']]);
+  append('DERIV',[['BEBAN POKOK PENJUALAN'],['Bahan Bakar','0.0'],['Total HPP','0.0']]);
+  const coaDirectory=[...new Map(f.rows.filter(r=>r.coaId&&r.coaCode).map(r=>[r.coaId!,r.coaCode!]))]
+    .map(([id,code])=>({id,code}));
+  const packet=await calculateLocalTbWorkbook(XLSX.write(w,{type:'buffer',bookType:'xlsx'}),{
+    scope:{companyCode:'7000',fiscalYear:2026,fiscalPeriod:8},revision:5,coaDirectory,
+    mappings:f.mappings,natures:f.natures,adjustments:[],
+  });
+  const expected=calculateCompany7000(buildCompany7000Input(f));
+  assert.equal(packet.body.companyTotal,expected.companyTotal.toFixed(2));
+  assert.equal(packet.body.groupTotals.find(x=>x.group==='HPP')?.amount,'1000.00');
+  assert.ok(packet.body.auditRows.some(x=>x.source==='AUDIT_DERIV'));
+});

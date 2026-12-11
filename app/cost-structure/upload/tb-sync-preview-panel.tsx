@@ -6,7 +6,11 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/app/components/ui/ca
 
 const api='/api/cost-structure/tb-sync';
 type Device={id:string;name:string;lastSeenAt:string|null;runtimeState:string|null};
-type Job={id:string;companyCode:string;fiscalYear:number;fiscalPeriod:number;status:string;summary?:{reason?:string;sourceMode?:string}};
+type Job={id:string;companyCode:string;fiscalYear:number;fiscalPeriod:number;status:string;summary?:{reason?:string;sourceMode?:string;kind?:string;detailCount?:number;companyTotal?:string;groupTotals?:Array<{group:string;amount:string}>}};
+function rupiah(amount:string){
+ const [whole,cents]=amount.split('.');
+ return 'Rp '+whole.replace(/\B(?=(\d{3})+(?!\d))/g,'.')+','+(cents??'00');
+}
 const stateLabel:Record<string,string>={QUEUED:'Dalam antrean',RUNNING:'Sedang diproses',REVIEW:'Siap diperiksa',FAILED:'Gagal'};
 const reason:Record<string,string>={LEASE_EXPIRED:'Waktu proses habis',FISCAL_HEADER_INVALID:'Periode workbook tidak sesuai',WORKBOOK_NOT_READY:'Sumber workbook belum lengkap'};
 
@@ -63,7 +67,7 @@ export default function TbSyncPreviewPanel(){
    </form>
    <p className="my-3 min-h-5 text-sm" role="status">{message}</p>
    <div className="max-h-[36vh] overflow-auto rounded-md border"><table className="w-full text-left text-sm"><thead className="sticky top-0 bg-muted"><tr><th className="p-2">Company / Periode</th><th className="p-2">Status</th><th className="p-2">File</th></tr></thead>
-   <tbody>{items.map(j=><tr key={j.id} className="border-t"><td className="p-2">{j.companyCode} · {String(j.fiscalPeriod).padStart(2,'0')}/{j.fiscalYear}</td><td className="p-2">{stateLabel[j.status]??j.status}{j.summary?.sourceMode==='LOCAL_FIXTURE'?<div className="text-xs text-muted-foreground">File uji lokal, bukan tarikan SAP baru</div>:null}{j.summary?.reason&&reason[j.summary.reason]?<div className="text-xs text-muted-foreground">{reason[j.summary.reason]}</div>:null}</td><td className="p-2">{j.status==='REVIEW'?<a className="inline-flex items-center gap-1 text-primary hover:underline" href={`${api}/${j.id}/workbook`}><Download className="h-4 w-4"/>Unduh XLSX</a>:null}</td></tr>)}</tbody>
+   <tbody>{items.map(j=><tr key={j.id} className="border-t"><td className="p-2">{j.companyCode} · {String(j.fiscalPeriod).padStart(2,'0')}/{j.fiscalYear}</td><td className="p-2">{stateLabel[j.status]??j.status}{j.summary?.sourceMode==='LOCAL_FIXTURE'?<div className="text-xs text-muted-foreground">File uji lokal, bukan tarikan SAP baru</div>:null}{j.summary?.kind==='compact'&&j.summary.companyTotal?<details className="mt-1 text-xs text-muted-foreground"><summary className="cursor-pointer">{rupiah(j.summary.companyTotal)} · {j.summary.detailCount} ringkasan GL</summary><ul className="mt-1">{j.summary.groupTotals?.map(g=><li key={g.group}>{g.group}: {rupiah(g.amount)}</li>)}</ul></details>:null}{j.summary?.reason&&reason[j.summary.reason]?<div className="text-xs text-muted-foreground">{reason[j.summary.reason]}</div>:null}</td><td className="p-2">{j.status==='REVIEW'?<a className="inline-flex items-center gap-1 text-primary hover:underline" href={`${api}/${j.id}/${j.summary?.kind==='compact'?'compact':'workbook'}`}><Download className="h-4 w-4"/>{j.summary?.kind==='compact'?'Unduh hasil olahan':'Unduh XLSX'}</a>:null}</td></tr>)}</tbody>
    </table>{!items.length&&<p className="p-3 text-sm text-muted-foreground">Belum ada permintaan untuk perangkat ini.</p>}</div>
   </dialog>
  </CardContent></Card>;

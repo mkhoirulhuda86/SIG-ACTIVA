@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test": "node scripts/run-cost-structure-tests.mjs",
+    "cost:agent:package": "node scripts/desktop-agent/build-cost-structure-package.mjs",
     "smoke:cost-adjustments": "node scripts/smoke-cost-adjustments.mjs",
     "smoke:tb-agent-http": "node scripts/smoke-tb-agent-http.mjs",
     "test:tb-agent": "node --experimental-strip-types --test lib/cost-structure/agent/*.test.mjs",

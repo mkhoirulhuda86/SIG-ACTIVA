@@ -8,17 +8,41 @@ import {readSapReview,writeSapReview} from '@/lib/hpp/agent-publish';
 import {autoSapDisposition} from '@/lib/hpp/agent-publish-policy';
 import {AUTO_FILL_NOTE} from '@/lib/hpp/agent-history';
 import {actualConfig,actualDesktopHistory,actualDesktopState} from '@/lib/settlement/actual-queue';
-import {claimTb, handleTbAgent, tbEnabled, tbHistory, tbState} from '@/lib/cost-structure/agent/tb-queue';
+import {claimTb, compactTbEnabled, handleTbAgent, tbEnabled, tbHistory, tbState} from '@/lib/cost-structure/agent/tb-queue';
 import {TB_EXTRACT_KIND} from '@/lib/cost-structure/agent/tb-preview';
 import type { Prisma } from '@prisma/client';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 export async function POST(req:NextRequest){
- if(process.env.NEXT_PUBLIC_HPP_AGENT_ENABLED!=='true')return reply({error:'SAP Sync belum diaktifkan'},404);
+ if(process.env.NEXT_PUBLIC_HPP_AGENT_ENABLED!=='true'&&!compactTbEnabled())return reply({error:'SAP Sync belum diaktifkan'},404);
  try{
   const id=await device(req), b=await body(req);
   if(b.protocol!==1)throw new AgentError('Unsupported protocol',400);
   const now=new Date();
+  if(compactTbEnabled()){
+   if(b.kind===TB_EXTRACT_KIND)return reply(await handleTbAgent(id,b));
+   if(b.action==='listJobs'){
+    const items=(await tbHistory(prisma,id)).map(j=>({kind:TB_EXTRACT_KIND,year:j.fiscalYear,period:j.fiscalPeriod,
+      status:j.status,requestedAt:j.createdAt.toISOString()}));
+    return reply({ok:true,items});
+   }
+   if(b.action!=='poll'&&b.action!=='heartbeat')throw new AgentError('Invalid compact agent action',400);
+   if(b.action==='heartbeat'&&!isAgentState(b.state))throw new AgentError('Invalid agent state',400);
+   const capable=b.tbCapable===true&&b.tbCompactCapable===true;
+   return reply(await prisma.$transaction(async tx=>{
+    const active=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{lastSeenAt:now,
+      runtimeState:b.action==='heartbeat'?String(b.state):'READY'}});
+    if(active.count!==1)throw new AgentError('Unauthorized',401);
+    const queue=await tbState(tx,id,capable);
+    if(b.action==='heartbeat')return {ok:true,hasQueued:Boolean(queue.oldest)&&capable,
+      nextKind:queue.active||!queue.oldest||!capable?null:TB_EXTRACT_KIND};
+    if(!capable||queue.active||!queue.oldest)return {job:null};
+    const job=await claimTb(tx,id,true);
+    if(job)await tx.desktopAgentDevice.update({where:{id},data:{runtimeState:'RUNNING'}});
+    return {job};
+   }));
+  }
+
   const tb=tbEnabled();
   const tbCapable=tb&&b.tbCapable===true;
   if(b.kind===TB_EXTRACT_KIND){

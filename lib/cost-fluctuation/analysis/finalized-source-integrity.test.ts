@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Prisma } from '@prisma/client';
 import { buildFinalizedMonthlySnapshot, FluctuationIntegrityError } from './snapshot';
+import { computeDesktopCostPackage, verifyDesktopCostPackage, type CompactAuditRow } from '../../cost-structure/agent/compact-engine';
+import type { ResolvedSourceLine } from '../../cost-structure/calculations/types';
+import { projectDesktopCostToFluctuation } from './desktop-cost-projection';
 import type { PersistedLine, PersistedPeriod, PersistedResult, PersistedSourceRow } from './types';
 
 const d = (value: Prisma.Decimal.Value) => new Prisma.Decimal(value);
@@ -86,4 +89,42 @@ test('Company 7000 accepts formula redistribution and represents an absent histo
   assert.deepEqual(snapshot.bases.map((basis) => [basis.code, basis.amount.toFixed(2)]), [['GHOPO', '200.00'], ['DERIV', '0.00']]);
   assert.deepEqual(snapshot.lineage.map((line) => line.basisCode), ['GHOPO']);
   assert.equal(snapshot.bases[0].groups.find((candidate) => candidate.code === 'HPP')!.natures.find((candidate) => candidate.code === 'H04')!.amount.toFixed(2), '0.00');
+});
+
+test('compact agent packet yields the same Engine 2 snapshot and G/L drill-down as the legacy database path', () => {
+  const legacy=company2000(), run=legacy.activeRun!;
+  const src=run.actualLines.map((l,i):ResolvedSourceLine=>{
+    const group=run.results.find(x=>x.costGroupId===l.costGroupId&&x.costGroup)!.costGroup!;
+    const nature=run.results.find(x=>x.natureId===l.natureId&&x.nature)!.nature!;
+    l.coa!.coaCode=l.coa!.coaCode.padStart(8,'0');
+    return {sourceRowId:i+1,uploadId:run.uploadId,uploadVersion:1,logicalSourceCode:'CC_'+group.code,
+      sourceRowNumber:i+3,coaId:l.coaId,coaCode:l.coa!.coaCode,amount:l.finalAmount,
+      disposition:'MAPPED',costGroupId:l.costGroupId,groupCode:group.code,natureId:l.natureId,
+      natureCode:nature.code,targetActive:true,natureCalculationType:'MAPPED',applicableMappingCount:1};
+  });
+  const audit:CompactAuditRow[]=run.sourceRows.map(r=>{
+    const fields=r.rawDataJson as {COLUMN_1:string;COLUMN_2:string};
+    return {source:'AUDIT_SI',rowNumber:r.sourceRowNumber,label:fields.COLUMN_1,value:fields.COLUMN_2||null};
+  });
+  const id={scope:{companyCode:'2000' as const,fiscalYear:legacy.fiscalYear,fiscalPeriod:legacy.fiscalPeriod},
+    sourceSha256:'1'.repeat(64),mappingSha256:'2'.repeat(64),adjustmentSha256:'3'.repeat(64)};
+  const produce=(auditRows:CompactAuditRow[])=>{
+    const P=computeDesktopCostPackage(id,{companyCode:'2000',input:{sourceLines:src}},auditRows);
+    return verifyDesktopCostPackage(P.packageJson,P.packageSha256,id);
+  };
+  const p=produce(audit);
+  const lineage={expectedDigest:p.digest,companyId:legacy.companyId,companyCode:'2000' as const,periodId:legacy.id,runId:run.id,
+    uploadId:run.uploadId,fiscalYear:legacy.fiscalYear,fiscalPeriod:legacy.fiscalPeriod,status:'FINALIZED',uploadIsActiveVersion:true};
+  const master={
+    groups:new Map(run.results.flatMap(r=>r.costGroupId&&r.costGroup?[[r.costGroupId,r.costGroup] as const]:[])),
+    natures:new Map(run.results.flatMap(r=>r.natureId&&r.nature?[[r.natureId,r.nature] as const]:[])),
+    glCodes:new Map(run.actualLines.map(r=>[r.coaId!,r.coa!.coaCode])),
+    glLabels:new Map(run.actualLines.map(r=>[r.coa!.coaCode,r.coa!.coaDescription!])),
+  };
+  assert.deepEqual(projectDesktopCostToFluctuation(p,lineage,master),buildFinalizedMonthlySnapshot(legacy));
+  assert.equal(projectDesktopCostToFluctuation(p,{...lineage,status:'CALCULATED'},master),null);
+  assert.throws(()=>projectDesktopCostToFluctuation(p,lineage,{...master,glCodes:new Map()}),/mapped master/);
+  assert.throws(()=>projectDesktopCostToFluctuation(p,{...lineage,fiscalPeriod:11},master),/finalized lineage/);
+  const a=produce(audit.filter(x=>x.label!== 'Total Adum'));
+  assert.throws(()=>projectDesktopCostToFluctuation(a,{...lineage,expectedDigest:a.digest},master),/required Total ADUM/);
 });
