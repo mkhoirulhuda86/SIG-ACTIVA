@@ -15,5 +15,26 @@ try{const context=await browser.newContext({viewport:{width:1440,height:900},acc
  const bytes=Array.from(XLSX.write(testBook,{bookType:'xlsx',type:'buffer',compression:true}));
  const result=await page.evaluate(async bytes=>new Promise((resolve,reject)=>{const w=new Worker('/balance-workers/app/balance-monitoring/hybrid-import.worker.mjs',{type:'module'});let count=0,manifest;const t=setTimeout(()=>{w.terminate();reject(Error('Hybrid worker timeout'));},15000);const end=(e,v)=>{clearTimeout(t);w.terminate();e?reject(Error(e)):resolve(v);};w.onerror=e=>end(e.message||'Worker failed');w.onmessage=({data})=>{if(data.type==='manifest'){manifest=data.manifest;w.postMessage({type:'ack'});}else if(data.type==='part'){count+=data.rows.length;w.postMessage({type:'ack'});}else if(data.type==='done')end(null,{count,total:manifest.total});else if(data.type==='error')end(data.message);};w.postMessage({type:'start',file:new File([new Uint8Array(bytes)],'synthetic.xlsx'),companies:'7000'});}),bytes);assert.deepEqual(result,{count:1,total:1});
  const master=await page.evaluate(async bytes=>new Promise((resolve,reject)=>{const w=new Worker('/balance-workers/app/balance-monitoring/import.worker.mjs',{type:'module'});const t=setTimeout(()=>{w.terminate();reject(Error('Master worker timeout'));},15000);const end=(e,v)=>{clearTimeout(t);w.terminate();e?reject(Error(e)):resolve(v);};w.onerror=e=>end(e.message||'Worker failed');w.onmessage=({data})=>{if(data.type==='master')end(null,data.valid.length);if(data.type==='error')end(data.message);};w.postMessage({type:'start',file:new File([new Uint8Array(bytes)],'synthetic.xlsx'),mode:'party'});}),bytes);assert.equal(master,1);
- await page.setViewportSize({width:390,height:844});await page.getByRole('button',{name:'Filter',exact:true}).click();assert.equal(await panel.isVisible(),true);assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Mobile page must not overflow');await page.keyboard.press('Escape');assert.equal(await panel.isVisible(),false);assert.deepEqual(errors,[]);console.log('PASS: native browser dashboard, compact filter, isolated trend toggle, real Summary export, synthetic raw worker full export and mobile layout');await context.close();
+ await page.setViewportSize({width:390,height:844});await page.getByRole('button',{name:'Filter',exact:true}).click();assert.equal(await panel.isVisible(),true);assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Mobile page must not overflow');await page.keyboard.press('Escape');assert.equal(await panel.isVisible(),false);assert.deepEqual(errors,[]);console.log('PASS: native browser dashboard, compact filter, isolated trend toggle, real Summary export, synthetic raw worker full export and mobile layout');// HPP tooltip regression using synthetic read fixtures (no writes to HPP data).
+ await page.setViewportSize({width:1440,height:900});
+ let explanationRequests=0;
+ await context.route('**/api/hpp/history*',route=>route.fulfill({json:{year:2026,years:[2026],periods:[{period:9,revision:1,publishedAt:null},{period:10,revision:1,publishedAt:null},{period:11,revision:1,publishedAt:null}],rows:[{code:'121-301-7008',name:'Synthetic HPP',plant:'7403',c:[null,null,null,null,null,null,null,null,200,100,150,null],q:[null,null,null,null,null,null,null,null,1234.5,0,null,null]}],observationCount:3}}));
+ await context.route('**/api/hpp/explanations?**',route=>{explanationRequests++;return route.fulfill({json:{canEdit:true,notes:[{fiscalPeriod:9,explanation:'September test',currentRevision:1,previousRevision:null,revision:1},{fiscalPeriod:10,explanation:'October test',currentRevision:1,previousRevision:1,revision:1}]}});});
+ await page.goto(base.origin+'/hpp-cost-intelligence');
+ const cogm=page.getByTestId('hpp-cogm-chart'),qty=page.getByTestId('hpp-quantity-chart');
+ await cogm.getByRole('button',{name:'Input Penjelasan',exact:true}).waitFor({timeout:30000});
+ const baselineRequests=explanationRequests;
+ const ct=cogm.getByRole('tooltip'),qt=qty.getByRole('tooltip');
+ await cogm.getByRole('button',{name:/^Sep 2026 COGM/}).hover();
+ assert.match(await ct.innerText(),/Delivery quantity: 1\.234,500/);assert.match(await ct.innerText(),/September test/);
+ await cogm.getByRole('button',{name:/^Okt 2026 COGM/}).hover();
+ assert.match(await ct.innerText(),/Delivery quantity: 0,000/);assert.match(await ct.innerText(),/October test/);assert.doesNotMatch(await ct.innerText(),/September test/);
+ await cogm.getByRole('button',{name:/^Nov 2026 COGM/}).hover();
+ assert.match(await ct.innerText(),/Delivery quantity: —/);
+ await qty.getByRole('button',{name:/^Sep 2026 Delivery quantity/}).hover();assert.match(await qt.innerText(),/Delivery quantity: 1\.234,500/);
+ await qty.getByRole('button',{name:/^Okt 2026 Delivery quantity/}).hover();assert.match(await qt.innerText(),/Delivery quantity: 0,000/);
+ await qty.getByRole('button',{name:/^Nov 2026 Delivery quantity/}).hover();assert.match(await qt.innerText(),/Delivery quantity: —/);
+ assert.equal(explanationRequests,baselineRequests,'Hover must not fetch explanations');
+ console.log('PASS: HPP COGM and quantity hover, independent monthly explanations, zero/null and no repeat fetch');
+ await context.close();
 }finally{await browser.close();}

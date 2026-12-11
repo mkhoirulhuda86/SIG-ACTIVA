@@ -30,20 +30,29 @@ function Rank({rows, value, label, onSelect, tone}: {rows: HppRow[]; value: (r:H
     <span className="min-w-[60px] text-right text-xs font-semibold tabular-nums" style={{color:tone(r)}}>{tone(r)===red||tone(r)===teal?pct(value(r)):fmt(value(r))}</span>
   </button>)}</div>;
 }
-function Trend({values,kind,current,base}:{values:Observation[];kind:'c'|'q';current:number;base:number}) {
+function Trend({values,current,base,year}:{values:Observation[];current:number;base:number;year:number|null}) {
+  const [hover,setHover]=useState<number|null>(null);
   const valid=values.filter((v):v is number=>v!==null);
   if(!valid.length)return <Empty>Tidak ada observasi.</Empty>;
   const W=600,H=245,L=84,R=16,T=19,B=32;
-  let max=Math.max(...valid),min=kind==='q'?Math.min(0,...valid):Math.min(...valid);
+  let max=Math.max(...valid),min=Math.min(0,...valid);
   const pad=(max-min)*.12||Math.max(Math.abs(max)*.1,1);
   min=min>=0?Math.max(0,min-pad):min-pad; max+=pad;
   const x=(i:number)=>L+i*(W-L-R)/11,y=(v:number)=>T+(max-v)/(max-min)*(H-T-B);
-  return <svg viewBox={'0 0 '+W+' '+H} className="h-auto w-full" role="img" aria-label={kind==='q'?'Delivery quantity per bulan':'COGM per bulan'}>
-    {Array.from({length:5},(_,i)=>{const v=min+(max-min)*i/4;return <g key={i}><line x1={L} x2={W-R} y1={y(v)} y2={y(v)} stroke="#e0e8ee"/><text x={L-8} y={y(v)+4} textAnchor="end" fill="#687c8b" fontSize="11">{fmt(v)}</text></g>;})}
-    <rect x={x(current)-10} y={T} width="20" height={H-B-T} fill="#dcebf3" opacity=".7"/>
-    {current!==base&&<line x1={x(base)} x2={x(base)} y1={T} y2={H-B} stroke="#9baeba" strokeDasharray="4 4"/>}
-    {months.map((m,i)=>{const v=values[i],prev=values[i-1];return <g key={m}><text x={x(i)} y={H-10} textAnchor="middle" fontSize="11" fill="#687c8b" fontWeight={i===current?700:400}>{m}</text>{v!==null&&(kind==='q'?<rect x={x(i)-11} y={Math.min(y(v),y(0))} width="22" height={Math.max(1,Math.abs(y(0)-y(v)))} fill={i===current?blue:'#5f96b5'}><title>{m}: {fmt(v,3)}</title></rect>:<>{i>0&&prev!==null&&<line x1={x(i-1)} y1={y(prev)} x2={x(i)} y2={y(v)} stroke={blue} strokeWidth="2.3"/>}<circle cx={x(i)} cy={y(v)} r={i===current?5:3.5} fill={blue} stroke="white" strokeWidth="1.4"><title>{m}: {fmt(v,3)}</title></circle></>)}</g>;})}
-  </svg>;
+  return <div className="relative" data-testid="hpp-quantity-chart" onMouseLeave={()=>setHover(null)}>
+    <svg viewBox={'0 0 '+W+' '+H} className="h-auto w-full" role="group" aria-label="Delivery quantity per bulan">
+      {Array.from({length:5},(_,i)=>{const v=min+(max-min)*i/4;return <g key={i}><line x1={L} x2={W-R} y1={y(v)} y2={y(v)} stroke="#e0e8ee"/><text x={L-8} y={y(v)+4} textAnchor="end" fill="#687c8b" fontSize="11">{fmt(v)}</text></g>;})}
+      <rect x={x(current)-10} y={T} width="20" height={H-B-T} fill="#dcebf3" opacity=".7"/>
+      {current!==base&&<line x1={x(base)} x2={x(base)} y1={T} y2={H-B} stroke="#9baeba" strokeDasharray="4 4"/>}
+      {hover!==null&&<line x1={x(hover)} x2={x(hover)} y1={T} y2={H-B} stroke={blue} strokeDasharray="3 3"/>}
+      {months.map((m,i)=>{const v=values[i];return <g key={m}><text x={x(i)} y={H-10} textAnchor="middle" fontSize="11" fill="#687c8b" fontWeight={i===current||i===hover?700:400}>{m}</text>{v!==null&&<rect x={x(i)-11} y={Math.min(y(v),y(0))} width="22" height={Math.max(1,Math.abs(y(0)-y(v)))} fill={i===current||i===hover?blue:'#5f96b5'}/>}</g>;})}
+      {months.map((m,i)=><rect key={m} x={x(i)-(W-L-R)/22} y={T} width={(W-L-R)/11} height={H-T} fill="transparent" className="cursor-pointer focus-visible:outline focus-visible:outline-2" tabIndex={0} role="button" aria-label={m+' '+year+' Delivery quantity '+fmt(values[i],3)} onPointerEnter={()=>setHover(i)} onFocus={()=>setHover(i)} onBlur={()=>setHover(null)} onClick={()=>setHover(i)} onKeyDown={e=>{if(e.key==='Escape')setHover(null);if(e.key==='Enter'||e.key===' '){e.preventDefault();setHover(i);}}}/>)}
+    </svg>
+    {hover!==null&&<div role="tooltip" className="pointer-events-none absolute top-0 z-10 w-[min(14rem,85%)] rounded-md border border-border bg-popover p-3 text-popover-foreground shadow-lg" style={{left:hover<6?'auto':0,right:hover<6?0:'auto'}}>
+      <p className="text-xs font-semibold">{months[hover]} {year}</p><p className="mt-1 text-xs">Delivery quantity: <b>{fmt(values[hover],3)}</b></p>
+      {hover>0&&<p className="mt-1 text-xs text-muted-foreground">vs {months[hover-1]}: {fmt(values[hover-1],3)}</p>}
+    </div>}
+  </div>;
 }
 
 export default function HppDashboard(){
@@ -204,7 +213,7 @@ export default function HppDashboard(){
       <div id="material-plant-analysis" ref={drill} className="scroll-mt-24"><Heading title="03 / Drill-down material & plant" sub="Tren tahunan dan benchmarking kode material yang sama"/></div>
       <Panel>{selected?<><div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-base font-semibold">{selected.name}</h3><p className={note}>{selected.code} · Plant {selected.plant} · {months[current]} {year}</p></div><button className={buttonStyle} onClick={()=>{setMaterial(selected.code);setPlant('all');setPrefix('all');setSelection(key(selected));setPage(0);}}>Filter material ini</button></div>
         <div className="my-3 grid grid-cols-2 gap-2 xl:grid-cols-4">{[{l:'COGM analisis',v:fmt(selected.c[current],2)},{l:'Deviasi vs '+months[base],v:pct(delta(selected,current,base)),tone:color(delta(selected,current,base))},{l:'Delivery Qty '+months[current],v:fmt(selected.q[current],2)},{l:'Delivery Qty YTD',v:fmt(selected.q.slice(0,current+1).some(v=>v!==null)?selected.q.slice(0,current+1).reduce<number>((a,b)=>a+(b??0),0):null,2)}].map(c=><div key={c.l} className="rounded-md border border-border bg-muted/30 p-3"><p className={note}>{c.l}</p><strong className="block break-words text-lg tabular-nums" style={{color:c.tone}}>{c.v}</strong></div>)}</div>
-        <div className="grid gap-3 xl:grid-cols-2"><CogmExplanationChart key={JSON.stringify([year,selected.code,selected.plant,sourceMode,publishedPeriods.map(p=>p.revision)])} row={selected} year={year} current={current} base={base} enabled={sourceMode==='database'} periods={publishedPeriods}/><div className="min-w-0 rounded-md border border-border p-3"><h4 className="font-semibold">Delivery quantity</h4><p className={note}>Kuantitas asli sumber · satuan belum terverifikasi</p><Trend values={selected.q} current={current} base={base} kind="q"/></div></div>
+        <div className="grid gap-3 xl:grid-cols-2"><CogmExplanationChart key={JSON.stringify([year,selected.code,selected.plant,sourceMode,publishedPeriods.map(p=>p.revision)])} row={selected} year={year} current={current} base={base} enabled={sourceMode==='database'} periods={publishedPeriods}/><div className="min-w-0 rounded-md border border-border p-3"><h4 className="font-semibold">Delivery quantity</h4><p className={note}>Kuantitas asli sumber · satuan belum terverifikasi</p><Trend key={JSON.stringify([year,selected.code,selected.plant,sourceMode])} values={selected.q} current={current} base={base} year={year}/></div></div>
         <h4 className="mt-4 font-semibold">Benchmark antar-plant</h4><p className={note}>Kode {selected.code} dengan COGM positif, termasuk di luar filter plant. Verifikasi UoM dan price unit.</p><Rank rows={peers} value={dvalue} tone={d=>d.plant===selected.plant?blue:'#90a9b9'} label={d=><>Plant {d.plant} {d.plant===selected.plant?'· terpilih':''}<span className="block font-normal text-muted-foreground">{pct(delta(d,current,base))} vs {months[base]}</span></>} onSelect={choosePeer}/>
       </>:<Empty>Tidak ada kombinasi.</Empty>}</Panel>
       <Heading id="detail-data-quality" title="04 / Detail & data quality" sub="Telusuri, urutkan, dan ekspor data hasil filter"/>
