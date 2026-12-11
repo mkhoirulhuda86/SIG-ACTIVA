@@ -12,4 +12,14 @@ CREATE TABLE IF NOT EXISTS public.hpp_variance_explanations (
   CONSTRAINT hpp_variance_explanations_pkey PRIMARY KEY ("fiscalYear", "materialCode", "plant", "fiscalPeriod")
 );
 ALTER TABLE public.hpp_variance_explanations ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.hpp_variance_explanations FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.hpp_variance_explanations FROM PUBLIC;
+-- Supabase API roles do not exist on standard PostgreSQL (including CI).
+DO $
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON TABLE public.hpp_variance_explanations FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON TABLE public.hpp_variance_explanations FROM authenticated';
+  END IF;
+END $;
