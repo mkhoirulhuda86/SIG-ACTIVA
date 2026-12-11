@@ -6,6 +6,30 @@ import type { ActualCompany, ActualScope } from './actual-result';
 
 export type ActualConfig = {deviceId:string; companies:ActualCompany[]; dailyEnabled?:boolean};
 type Row = ActualScope & {id:string; status:string; preparedOrderCount:number|null; postingGrantedAt:Date|null};
+type Queryable = Pick<typeof prisma,'$queryRaw'>;
+
+export async function actualDesktopState(tx:Queryable,cfg:ActualConfig) {
+  const [row]=await tx.$queryRaw<{active:boolean;oldest:Date|null}[]>`WITH today AS (SELECT (now() AT TIME ZONE 'Asia/Jakarta')::date AS date),
+  ready_schedule AS (SELECT ${cfg.dailyEnabled===true} AND EXISTS (SELECT 1 FROM public."SettlementScheduleControl" WHERE id=true AND NOT paused) AS yes)
+  SELECT EXISTS(SELECT 1 FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status IN ('RUNNING','POSTING') AND "leaseUntil">now()) AS active,
+    CASE WHEN EXISTS(SELECT 1 FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId}
+      AND (status='UNVERIFIED' OR (status IN ('RUNNING','POSTING') AND "leaseUntil"<=now()))) THEN NULL
+    ELSE (SELECT min(candidate.created) FROM (
+      SELECT j."createdAt" AS created FROM public."SettlementActualJob" j, today t, ready_schedule r
+        WHERE j."deviceId"=${cfg.deviceId} AND j.status='QUEUED' AND j."workDate"=t.date AND (j.source='MANUAL' OR r.yes)
+      UNION ALL
+      SELECT d."createdAt" FROM public."SettlementDailyIntent" d, today t, ready_schedule r
+        WHERE d.status='QUEUED' AND d."workDate"=t.date AND r.yes
+    ) candidate) END AS oldest`;
+  return row??{active:false,oldest:null};
+}
+
+export async function actualDesktopHistory(tx:Queryable,cfg:ActualConfig) {
+  return tx.$queryRaw<{company:string;year:number;period:number;status:string;outcome:string|null;createdAt:Date}[]>`SELECT
+    company,year,period,status,result->>'status' AS outcome,"createdAt" FROM public."SettlementActualJob"
+    WHERE "deviceId"=${cfg.deviceId} ORDER BY "createdAt" DESC LIMIT 30`;
+}
+
 const validId=(v:string)=>/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v);
 const validHash=(v:string)=>/^[a-f0-9]{64}$/.test(v);
 function productionDatabaseMatches(value: string | undefined) {
@@ -68,17 +92,27 @@ export async function claimActual(cfg:ActualConfig){
   const lease=secret(), allowed=JSON.stringify(cfg.companies);
   try {
     return await prisma.$transaction(async tx=>{
+      // All HPP and Settlement claims serialize on the paired device row.
+      const [device]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices
+        WHERE id=${cfg.deviceId} AND "revokedAt" IS NULL FOR UPDATE`;
+      if(!device)return null;
+      const state=await actualDesktopState(tx,cfg);
+      if(state.active||!state.oldest)return null;
+      const [hpp]=await tx.$queryRaw<{active:boolean;oldest:Date|null}[]>`SELECT
+        EXISTS(SELECT 1 FROM public.hpp_sync_jobs WHERE "deviceId"=${cfg.deviceId} AND status='RUNNING' AND "leaseUntil">now()) AS active,
+        (SELECT min("createdAt") FROM public.hpp_sync_jobs WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED') AS oldest`;
+      if(hpp?.active||(hpp?.oldest && new Date(hpp.oldest).valueOf()<=new Date(state.oldest).valueOf()))return null;
       let daily=false;
       if(cfg.dailyEnabled===true) {
         const [plan]=await tx.$queryRaw<{paused:boolean}[]>`SELECT paused FROM public."SettlementScheduleControl" WHERE id=true FOR UPDATE`;
         daily=plan?.paused===false;
         if(daily){
-          const [due]=await tx.$queryRaw<{workDate:Date;fiscalYear:number;fiscalPeriod:number;createdBy:number}[]>`SELECT "workDate","fiscalYear","fiscalPeriod","createdBy"
+          const [due]=await tx.$queryRaw<{workDate:Date;fiscalYear:number;fiscalPeriod:number;createdBy:number;createdAt:Date}[]>`SELECT "workDate","fiscalYear","fiscalPeriod","createdBy","createdAt"
             FROM public."SettlementDailyIntent" WHERE "workDate"=(now() AT TIME ZONE 'Asia/Jakarta')::date AND status='QUEUED' FOR UPDATE`;
           if(due){
             for(const company of cfg.companies) {
-              await tx.$executeRaw`INSERT INTO public."SettlementActualJob" (id,"deviceId","requestedBy",company,year,period,"workDate",source)
-                VALUES (${randomUUID()}::uuid,${cfg.deviceId},${due.createdBy},${company},${due.fiscalYear},${due.fiscalPeriod},${due.workDate}::date,'SCHEDULE')
+              await tx.$executeRaw`INSERT INTO public."SettlementActualJob" (id,"deviceId","requestedBy",company,year,period,"workDate",source,"createdAt")
+                VALUES (${randomUUID()}::uuid,${cfg.deviceId},${due.createdBy},${company},${due.fiscalYear},${due.fiscalPeriod},${due.workDate}::date,'SCHEDULE',${due.createdAt})
                 ON CONFLICT DO NOTHING`;
             }
             await tx.$executeRaw`UPDATE public."SettlementDailyIntent" SET status='DONE' WHERE "workDate"=${due.workDate}::date AND status='QUEUED'`;

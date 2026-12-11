@@ -7,6 +7,7 @@ import {canManageHpp} from '@/lib/hpp/access';
 import {readSapReview,writeSapReview} from '@/lib/hpp/agent-publish';
 import {autoSapDisposition} from '@/lib/hpp/agent-publish-policy';
 import {AUTO_FILL_NOTE} from '@/lib/hpp/agent-history';
+import {actualConfig,actualDesktopHistory,actualDesktopState} from '@/lib/settlement/actual-queue';
 import type { Prisma } from '@prisma/client';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
@@ -16,6 +17,8 @@ export async function POST(req:NextRequest){
   const id=await device(req), b=await body(req);
   if(b.protocol!==1)throw new AgentError('Unsupported protocol',400);
   const now=new Date();
+  const settle=actualConfig();
+  const cfg=settle?.deviceId===id?settle:null;
   if(b.action==='listJobs'){
    // Device-scoped and read-only. No heartbeat, lease or report contents are exposed.
    const scope={deviceId:id,device:{revokedAt:null}} as const;
@@ -25,11 +28,23 @@ export async function POST(req:NextRequest){
     prisma.hppSyncJob.findMany({where:{...scope,status:'QUEUED'},select,orderBy:{createdAt:'asc'},take:39}),
     prisma.hppSyncJob.findMany({where:{...scope,status:{notIn:['RUNNING','QUEUED']}},select,orderBy:{createdAt:'desc'},take:20}),
    ],{isolationLevel:'RepeatableRead'});
-   return reply({ok:true,items:[...running,...queued,...recent].map(job=>({
+   const hpp=[...running,...queued,...recent].map(job=>({
     kind:'HPP_EXTRACT',year:job.fiscalYear,period:job.fiscalPeriod,
     status:job.status==='RUNNING'&&!leaseValid(job.status,job.leaseUntil,now)?'LEASE_EXPIRED':job.status,
     requestedAt:job.createdAt.toISOString(),
-   }))});
+   }));
+   const settlement=cfg?await actualDesktopHistory(prisma,cfg).catch(()=>[]):[];
+   const merged=[...hpp,...settlement.map(job=>({
+    // Current installed panel uses a plain fallback label for new job kinds.
+    kind:'Settlement SAP',year:job.year,period:job.period,
+    status:job.status==='POSTING'?'RUNNING':job.status==='DONE'
+     ? job.outcome==='ACTUAL_COMPLETED'||job.outcome==='NO_ORDERS'?'PUBLISHED':job.outcome==='ACTUAL_EXCEPTION'?'REVIEW':'FAILED'
+     : job.status==='UNVERIFIED'?'REVIEW':job.status==='EXPIRED'?'CANCELLED':job.status,
+    requestedAt:job.createdAt.toISOString(),
+   }))];
+   const rank=(status:string)=>status==='RUNNING'?0:status==='QUEUED'?1:2;
+   merged.sort((a,b)=>rank(a.status)-rank(b.status)||(rank(a.status)===2?b.requestedAt.localeCompare(a.requestedAt):a.requestedAt.localeCompare(b.requestedAt)));
+   return reply({ok:true,items:merged.slice(0,60)});
   }
 
   if(b.action==='heartbeat'){
@@ -37,8 +52,10 @@ export async function POST(req:NextRequest){
    const result=await prisma.$transaction(async tx=>{
     const active=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{lastSeenAt:now,runtimeState:b.state as string}});
     if(active.count!==1)throw new AgentError('Unauthorized',401);
-    const pending=await tx.hppSyncJob.count({where:{deviceId:id,status:'QUEUED'}});
-    return {ok:true,hasQueued:pending>0};
+    const hpp=await tx.hppSyncJob.findFirst({where:{deviceId:id,status:'QUEUED'},select:{createdAt:true},orderBy:{createdAt:'asc'}});
+    const actual=cfg?await actualDesktopState(tx,cfg):null;
+    const settlementIsFirst=!!actual?.oldest&&(!hpp||new Date(actual.oldest).valueOf()<hpp.createdAt.valueOf());
+    return {ok:true,hasQueued:!!hpp||!!actual?.oldest,nextKind:actual?.active?null:settlementIsFirst?'SETTLEMENT_ACTUAL':hpp?'HPP_EXTRACT':null};
    });
    return reply(result);
   }
@@ -51,6 +68,8 @@ export async function POST(req:NextRequest){
     if(await tx.hppSyncJob.count({where:{deviceId:id,status:'RUNNING'}}))return {job:null};
     const job=await tx.hppSyncJob.findFirst({where:{deviceId:id,status:'QUEUED'},orderBy:{createdAt:'asc'}});
     if(!job)return {job:null};
+    const actual=cfg?await actualDesktopState(tx,cfg):null;
+    if(actual?.active||(actual?.oldest&&new Date(actual.oldest).valueOf()<job.createdAt.valueOf()))return {job:null};
     const lease=secret(),until=new Date(now.getTime()+AGENT_LEASE_MS);
     const updated=await tx.hppSyncJob.updateMany({where:{id:job.id,status:'QUEUED'},data:{status:'RUNNING',startedAt:now,leaseHash:sha(lease),leaseUntil:until}});
     if(updated.count!==1)throw new AgentError('Job conflict',409);

@@ -129,6 +129,7 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
             pilotStatus === "demo" ? "Preview · Data contoh. Jadwal belum aktif dan tidak ada posting SAP." :
             pilotStatus === "error" ? "Koneksi atau akses pilot belum tersedia. Tidak ada job yang dikirim." : "Memeriksa status antrean pilot…"}
         </p>}
+        {isProduction && <button type="button" className="rounded-lg border px-3 py-2 text-sm font-semibold" onClick={()=>document.getElementById("settlement-actual-queue")?.scrollIntoView({block:"start"})}>Lihat antrean &amp; histori job</button>}
         <SettlementScheduleControl open={open}/>
         <form className="space-y-3" onSubmit={event => {
           event.preventDefault();

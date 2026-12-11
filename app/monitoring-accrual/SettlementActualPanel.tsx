@@ -1,9 +1,13 @@
 "use client";
 import {useEffect,useState} from 'react';
 type Scope={company:string;year:number;period:number};
-type Job=Scope&{id:string;status:string;result?:{status:string;orders:number|null;exceptionOrders:string[];reason?:string}};
+type Job=Scope&{id:string;status:string;source?:string;createdAt?:string;result?:{status:string;orders:number|null;exceptionOrders:string[];reason?:string}};
 type Actual={companies:string[];jobs:Job[]};
 const label:Record<string,string>={QUEUED:'Antrean',RUNNING:'Berjalan',POSTING:'Izin posting diberikan',DONE:'Hasil diterima',EXPIRED:'Kedaluwarsa tanpa posting',UNVERIFIED:'Perlu verifikasi SAP',HELD:'Ditahan sebelum posting',NO_ORDERS:'Tidak ada order',ACTUAL_COMPLETED:'KO8G selesai',ACTUAL_EXCEPTION:'Ada exception',ACTUAL_UNVERIFIED:'Posting belum terverifikasi'};
+function when(value?:string){
+  const time=value?new Date(value):null;
+  return time&&Number.isFinite(time.valueOf())?new Intl.DateTimeFormat('id-ID',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Jakarta'}).format(time):'–';
+}
 export default function SettlementActualPanel({open,year,period}:{open:boolean;year:string;period:string}){
  const [data,setData]=useState<Actual|null>(null);
  const [company,setCompany]=useState('');
@@ -43,7 +47,7 @@ export default function SettlementActualPanel({open,year,period}:{open:boolean;y
   }catch(e){setMessage(e instanceof Error?e.message:'Koneksi terputus. Periksa antrean sebelum mengulang.');}
   finally{setBusy(false);}
  }
- if(!data)return null;
+ if(!data)return <section id="settlement-actual-queue" className="rounded-lg border border-slate-200 p-3" aria-label="Antrean dan histori Settlement"><h3 className="font-semibold">Antrean &amp; histori job</h3><p className="text-sm text-slate-600">{message||"Antrean Production Run belum tersedia."}</p></section>;
  const running=data.jobs.some(j=>['RUNNING','POSTING','UNVERIFIED','QUEUED'].includes(j.status));
  return <section className="space-y-3 rounded-xl border border-red-200 bg-white p-3" aria-label="Production Run">
   <h3 className="font-semibold">Production Run</h3>
@@ -61,11 +65,32 @@ export default function SettlementActualPanel({open,year,period}:{open:boolean;y
   </div>}
   {message&&<p role="status" className="text-sm">{message}</p>}
   {running&&<p className="text-sm text-slate-700">Selesaikan atau verifikasi job yang masih terbuka lebih dulu.</p>}
-  <ul className="divide-y text-sm">{data.jobs.map(j=><li key={j.id} className="py-2">
-    <div><strong>{j.company} · {String(j.period).padStart(2,'0')}/{j.year}</strong> · {label[j.status]||j.status}</div>
-    {j.result && <div>{label[j.result.status]||j.result.status}{j.result.orders!==null?' · '+j.result.orders+' order':''}</div>}
-    {!!j.result?.exceptionOrders?.length&&<div>Order perlu diperiksa: {j.result.exceptionOrders.join(', ')}</div>}
-    {j.result?.status==='ACTUAL_EXCEPTION'&&!j.result.exceptionOrders?.length&&<div>Nomor order belum teridentifikasi. Periksa log SAP.</div>}
-  </li>)}</ul>
+  <section className="space-y-2 rounded-lg border border-slate-200" id="settlement-actual-queue" aria-label="Antrean dan histori Settlement">
+    <header className="px-3 pt-3"><h4 className="font-semibold">Antrean &amp; histori job</h4>
+      <p className="text-xs text-slate-600">Job Production Run terbaru, diperbarui otomatis setiap 10 detik.</p></header>
+    <div className="max-h-64 overflow-auto">
+      <table className="w-full text-left text-xs">
+        <thead className="sticky top-0 z-[1] bg-slate-100 text-slate-700"><tr>
+          {['Periode','Company','Status','Sumber','Diminta (WIB)','Catatan'].map(h=><th scope="col" className="whitespace-nowrap px-3 py-2" key={h}>{h}</th>)}
+        </tr></thead>
+        <tbody className="divide-y divide-slate-100">
+          {data.jobs.map(j=><tr key={j.id}>
+            <td className="whitespace-nowrap px-3 py-2 font-medium">{String(j.period).padStart(2,'0')}/{j.year}</td>
+            <td className="px-3 py-2">{j.company}</td>
+            <td className="whitespace-nowrap px-3 py-2"><span className={'rounded-full px-2 py-1 font-medium '+(j.status==='UNVERIFIED'?'bg-amber-100 text-amber-900':j.status==='DONE'?'bg-emerald-50 text-emerald-900':'bg-slate-100 text-slate-800')}>{label[j.status]||j.status}</span></td>
+            <td className="px-3 py-2">{j.source==='SCHEDULE'?'Jadwal':j.source==='MANUAL'?'Manual':'–'}</td>
+            <td className="whitespace-nowrap px-3 py-2">{when(j.createdAt)}</td>
+            <td className="min-w-40 px-3 py-2">
+              {j.result ? <><p>{label[j.result.status]||j.result.status}{j.result.orders!==null?' · '+j.result.orders+' order':''}</p>
+                {!!j.result.exceptionOrders?.length&&<p className="break-words">Order perlu diperiksa: {j.result.exceptionOrders.join(', ')}</p>}
+                {j.result.status==='ACTUAL_EXCEPTION'&&!j.result.exceptionOrders?.length&&<p>Nomor order belum teridentifikasi. Periksa log SAP.</p>}</> :
+                j.status==='QUEUED'?'Menunggu Desktop Agent':j.status==='RUNNING'?'Menyiapkan order SAP':j.status==='POSTING'?'Menunggu hasil SAP':j.status==='UNVERIFIED'?'Cek log SAP sebelum melanjutkan':'–'}
+            </td>
+          </tr>)}
+          {!data.jobs.length&&<tr><td className="px-3 py-4 text-center text-slate-600" colSpan={6}>Belum ada job Settlement.</td></tr>}
+        </tbody>
+      </table>
+    </div>
+  </section>
  </section>;
 }
