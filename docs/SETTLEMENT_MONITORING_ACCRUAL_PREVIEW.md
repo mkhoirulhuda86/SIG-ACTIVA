@@ -1,6 +1,6 @@
 # Settlement SAP in Monitoring Accrual
 
-Preview only. Set `NEXT_PUBLIC_SETTLEMENT_PREVIEW=1` on a dedicated preview or local build. This slice has no API call, auth bypass, SAP write, posting, queue, or downloaded SAP data. Production must not set this flag.
+Preview only. The Vercel preview is enabled on the Settlement branch only. For local development set `NEXT_PUBLIC_SETTLEMENT_PREVIEW=1`. This slice has no API call, auth bypass, SAP write, posting, queue, or downloaded SAP data. Production must not set this flag.
 
 ## Desktop-agent handoff after preview approval
 
