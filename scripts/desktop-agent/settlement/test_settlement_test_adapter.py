@@ -1,7 +1,7 @@
 import unittest
 
 from settlement_test_adapter import (
-    Hold, classify_basic_list, koc_output, parse_orders, validate, validate_variant, verify_saved,
+    Hold, classify_basic_list, koc_output, order_keys, parse_orders, table_orders, validate, validate_variant, verify_saved,
 )
 
 
@@ -36,6 +36,40 @@ class SettlementTestAdapterTests(unittest.TestCase):
             validate_variant([line("Company code", "2000")], "7000")
         with self.assertRaises(Hold):
             verify_saved(before, [line("Company code", "7000"), line("Order", "00007"), line("Plant", "2*")], ["7"], "7000")
+
+    def test_paged_table_keeps_2500_orders_including_last_clamped_page(self):
+        values = [str(i).zfill(12) for i in range(1, 2501)] + [""] * 3
+
+        class Bar:
+            value = 0
+
+            @property
+            def Position(self):
+                return self.value
+
+            @Position.setter
+            def Position(self, requested):
+                self.value = min(requested, len(values) - 8)
+
+        class Cell:
+            def __init__(self, value):
+                self.Text = value
+
+        class Table:
+            RowCount = len(values)
+            VisibleRowCount = 8
+            VerticalScrollbar = Bar()
+
+            def GetCell(self, index, column):
+                assert column == 1 and index < self.VisibleRowCount
+                return Cell(values[index + self.VerticalScrollbar.Position])
+
+        table = Table()
+        actual = table_orders(lambda: table)
+        self.assertEqual(actual, values[:-3])
+        self.assertEqual(len(order_keys(actual)), 2500)
+        with self.assertRaises(Hold):
+            order_keys(actual + ["1"])
 
     def test_never_infers_success_from_title_only_or_conflicting_evidence(self):
         self.assertEqual(classify_basic_list({"Text": "Actual Settlement: Orders Basic list"}), "TEST_UNVERIFIED")

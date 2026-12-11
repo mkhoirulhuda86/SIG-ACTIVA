@@ -2,6 +2,7 @@
 from __future__ import annotations
 import argparse
 from collections import Counter
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -14,7 +15,6 @@ from zipfile import ZipFile
 
 KOC_SHA = "1576aa06fa8d66bb85238bd27a9a4da7009e7643cd21474b6ef04f998847830f"
 COMPANIES = {"7000", "2000"}
-MAX_LIVE_TEST_ORDERS = 7  # Current verified SAP GUI table path; larger results are held.
 VAR = "wnd[0]/usr/subBLOCK1:SAPLKASS:0100/"
 COLS = ("SCREEN", "TEXT", "KIND", "SIGN", "OPTION", "LOW", "HIGH")
 
@@ -64,7 +64,7 @@ def validate_variant(rows, company):
     require(len(company_rows) == 1 and company_rows[0][3:] == ["I", "EQ", company, ""],
             "PM_SI_COMPANY_MISMATCH")
     orders = fields(rows, "Order")
-    require(len(orders) <= MAX_LIVE_TEST_ORDERS and all(
+    require(all(
         r[3:5] == ["I", "EQ"] and re.fullmatch(r"[0-9]{1,12}", r[5]) and not r[6] for r in orders),
         "PM_SI_ORDER_CRITERIA_UNSUPPORTED")
     return [r[5] for r in orders]
@@ -97,6 +97,84 @@ def classify_basic_list(tree):
         ("processing completed with errors" in v or "completed with error" in v)
         and "no errors" not in v for v in messages)
     return "TEST_PASSED" if clean and not errors else ("TEST_EXCEPTION" if errors and not clean else "TEST_UNVERIFIED")
+
+
+def order_keys(orders):
+    require(all(re.fullmatch(r"[0-9]{1,12}", x) and int(x) > 0 for x in orders), "INVALID_SAP_ORDER_ENTRY")
+    keys = {int(order) for order in orders}
+    require(len(keys) == len(orders), "DUPLICATE_SAP_ORDER_ENTRY")
+    return keys
+
+
+def grid_values(grid, columns):
+    total = grid.RowCount
+    step = grid.VisibleRowCount
+    require(step > 0 or total == 0, "SAP_GRID_PAGING_UNVERIFIED")
+    rows = []
+    for pos in range(0, total, max(1, step)):
+        if total > step:
+            grid.FirstVisibleRow = pos
+            first = grid.FirstVisibleRow
+            require(first <= pos < first + step, "SAP_GRID_PAGING_UNVERIFIED")
+        rows.extend([[str(grid.GetCellValue(i, col)).strip() for col in columns]
+                     for i in range(pos, min(total, pos + step))])
+    require(grid.RowCount == total and len(rows) == total, "SAP_GRID_CHANGED")
+    return rows
+
+
+def table_orders(get_table):
+    """SAP table cells use viewport-relative indices; reacquire COM after scroll."""
+    t = get_table()
+    total = t.RowCount
+    result = []
+    cursor = 0
+    while cursor < total:
+        t.VerticalScrollbar.Position = cursor
+        t = get_table()
+        first = t.VerticalScrollbar.Position
+        visible = t.VisibleRowCount
+        require(t.RowCount == total and first <= cursor < first + visible, "SAP_ORDER_PAGING_UNVERIFIED")
+        stop = min(total, first + visible)
+        for index in range(cursor, stop):
+            value = str(t.GetCell(index - first, 1).Text).strip()
+            if value:
+                result.append(value)
+        cursor = stop
+    t.VerticalScrollbar.Position = 0
+    return result
+
+
+@contextmanager
+def sap_clipboard(orders):
+    """Preserve existing text; leave concurrent clipboard changes untouched."""
+    import win32clipboard as cb
+    import win32con
+    cb.OpenClipboard()
+    try:
+        allowed = {1, 7, 13, 16}  # standard text representations and locale
+        fmt = cb.EnumClipboardFormats(0)
+        while fmt:
+            require(fmt in allowed, "WINDOWS_CLIPBOARD_HAS_NON_TEXT_CONTENT")
+            fmt = cb.EnumClipboardFormats(fmt)
+        previous = cb.GetClipboardData(win32con.CF_UNICODETEXT) if cb.IsClipboardFormatAvailable(
+            win32con.CF_UNICODETEXT) else None
+        cb.EmptyClipboard()
+        cb.SetClipboardText("\r\n".join(orders), win32con.CF_UNICODETEXT)
+        written = cb.GetClipboardSequenceNumber()
+    finally:
+        cb.CloseClipboard()
+    try:
+        yield
+    finally:
+        if cb.GetClipboardSequenceNumber() == written:
+            cb.OpenClipboard()
+            try:
+                if cb.GetClipboardSequenceNumber() == written:
+                    cb.EmptyClipboard()
+                    if previous is not None:
+                        cb.SetClipboardText(previous, win32con.CF_UNICODETEXT)
+            finally:
+                cb.CloseClipboard()
 
 
 class Sap:
@@ -137,9 +215,9 @@ class Sap:
         require(str(i.Transaction).upper() == "KOC4", "KOC4_RESULT_SCREEN_UNVERIFIED")
         g = self.f("wnd[0]/usr/cntlGRID1/shellcont/shell/shellcont[1]/shell")
         # Multi-batch KOC4 leaves the last grid open. It must be a valid subset of the aggregate.
-        require(g.RowCount <= len(expected) + 1, "KOC4_RESULT_SCREEN_UNVERIFIED")
-        visible = [str(g.GetCellValue(k, "AUFNR")).strip() for k in range(g.RowCount)]
-        require(all(not v or (re.fullmatch(r"[0-9]{1,12}", v) and int(v) in set(map(int, expected))) for v in visible),
+        expected_keys = set(map(int, expected))
+        visible = [r[0] for r in grid_values(g, ("AUFNR",))]
+        require(all(not v or (re.fullmatch(r"[0-9]{1,12}", v) and int(v) in expected_keys) for v in visible),
                 "KOC4_RESULT_SCREEN_UNVERIFIED")
         self.command("/nKO8G")
         self.main()
@@ -158,7 +236,7 @@ class Sap:
         i = self.check()
         require((str(i.Program), int(i.ScreenNumber)) == ("SAPLSVAR", 279), "PM_SI_DISPLAY_UNVERIFIED")
         g = self.f("wnd[0]/usr/cntlALV_CONTAINER_3/shellcont/shell")
-        rows = [[str(g.GetCellValue(j, col)).strip() for col in COLS] for j in range(g.RowCount)]
+        rows = grid_values(g, COLS)
         self.f("wnd[0]/tbar[0]/btn[3]").Press()
         self.main()
         return rows
@@ -183,14 +261,17 @@ class Sap:
         self.f("wnd[0]/usr/btn%_AUFNR_%_APP_%-VALU_PUSH").Press()
         self.check(2)
         require(self.f("wnd[1]").Text == "Multiple Selection for Order", "PM_SI_ORDER_DIALOG_UNVERIFIED")
-        table = self.f("wnd[1]/usr/tabsTAB_STRIP/tabpSIVA/ssubSCREEN_HEADER:SAPLALDB:3010/tblSAPLALDBSINGLE")
-        require(table.VisibleRowCount >= 8 and table.VerticalScrollbar.Position == 0, "PM_SI_ORDER_TABLE_UNVERIFIED")
-        current = [table.GetCell(j, 1).Text.strip() for j in range(8)]
-        require([int(v) for v in current if v] == list(map(int, prior)), "PM_SI_CONCURRENT_CHANGE")
-        for j in range(8):
-            table.GetCell(j, 1).Text = expected[j] if j < len(expected) else ""
-        require([int(table.GetCell(j, 1).Text) for j in range(len(expected))] == list(map(int, expected)) and
-                all(not table.GetCell(j, 1).Text.strip() for j in range(len(expected), 8)), "PM_SI_ORDER_INPUT_MISMATCH")
+        table_path = "wnd[1]/usr/tabsTAB_STRIP/tabpSIVA/ssubSCREEN_HEADER:SAPLALDB:3010/tblSAPLALDBSINGLE"
+        table = lambda: self.f(table_path)
+        require(order_keys(table_orders(table)) == order_keys(prior), "PM_SI_CONCURRENT_CHANGE")
+        self.f("wnd[1]/tbar[0]/btn[16]").Press()
+        require(not table_orders(table), "PM_SI_OLD_ORDERS_NOT_CLEARED")
+        upload = self.f("wnd[1]/tbar[0]/btn[24]")
+        require("Upload from clipboard" in upload.Tooltip, "PM_SI_BULK_BUTTON_UNVERIFIED")
+        with sap_clipboard(expected):
+            upload.Press()
+        self.check(2)
+        require(order_keys(table_orders(table)) == order_keys(expected), "PM_SI_ORDER_INPUT_MISMATCH")
         self.f("wnd[1]/tbar[0]/btn[8]").Press()  # Copy selection, not KO8G Execute.
         i = self.check()
         require(str(i.Program) == "RKOSEL00", "PM_SI_EDIT_UNVERIFIED")
@@ -279,7 +360,7 @@ def run(args):
             require(z.testzip() is None and b'Order_Unik' in z.read("xl/workbook.xml"), "KOC4_WORKBOOK_UNVERIFIED")
         orders = parse_orders(order_file.read_text(encoding="utf-8-sig"), count)
         report["artifacts"] = [workbook[0].name, order_file.name]
-        require(count <= MAX_LIVE_TEST_ORDERS, "KO8G_BATCH_SIZE_NOT_VALIDATED")
+
         # No concurrent HPP/Settlement worker may use this SAP session. Queue integration must hold the device lock.
         report["status"] = sap.test(request, orders, args.work)
         report["artifacts"].append("ko8g-evidence.private.json")
