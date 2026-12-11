@@ -1700,3 +1700,19 @@ model BalanceFollowUp {
   updatedAt DateTime @default(now())
   @@map("balance_follow_up")
 }
+
+// Monthly explanations are independent of imported HPP versions.
+model HppVarianceExplanation {
+  fiscalYear Int
+  materialCode String @db.VarChar(80)
+  plant String @db.VarChar(40)
+  fiscalPeriod Int
+  explanation String @db.VarChar(4000)
+  currentRevision Int
+  previousRevision Int?
+  revision Int @default(1)
+  updatedBy Int
+  updatedAt DateTime @updatedAt
+  @@id([fiscalYear, materialCode, plant, fiscalPeriod], map: "hpp_variance_explanations_pkey")
+  @@map("hpp_variance_explanations")
+}
