@@ -30,5 +30,5 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules", "clear-accruals.ts", "check-data.js"]
+  "exclude": ["node_modules", "clear-accruals.ts", "check-data.js", "supabase/functions"]
 }

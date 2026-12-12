@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/prisma';
 import { AgentError, secret, sha } from '@/lib/hpp/agent-server';
 import { actualSummary } from './actual-result';
+import { productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
+import { tbState } from '@/lib/cost-structure/agent/tb-queue';
 import type { ActualCompany, ActualScope } from './actual-result';
 
 export type ActualConfig = {deviceId:string; companies:ActualCompany[]; dailyEnabled?:boolean};
@@ -98,6 +100,9 @@ export async function claimActual(cfg:ActualConfig){
       if(!device)return null;
       const state=await actualDesktopState(tx,cfg);
       if(state.active||!state.oldest)return null;
+      // The same transaction already owns the paired device lock. A direct
+      // Settlement claim cannot take SAP away from an active TB job.
+      if(productionTbArchiveConfig(process.env)?.deviceId===cfg.deviceId && (await tbState(tx,cfg.deviceId)).active)return null;
       const [hpp]=await tx.$queryRaw<{active:boolean;oldest:Date|null}[]>`SELECT
         EXISTS(SELECT 1 FROM public.hpp_sync_jobs WHERE "deviceId"=${cfg.deviceId} AND status='RUNNING' AND "leaseUntil">now()) AS active,
         (SELECT min("createdAt") FROM public.hpp_sync_jobs WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED') AS oldest`;

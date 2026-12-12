@@ -1,0 +1,4 @@
+# The endpoint uses a production-specific SHA-256 capability and never accepts
+# an unauthenticated request. Supabase gateway JWT verification is not its auth.
+[functions.tb-production-workbooks]
+verify_jwt = false

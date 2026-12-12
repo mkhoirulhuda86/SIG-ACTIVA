@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { matchesProductionTbScope, productionTbArchiveConfig, TB_PRODUCTION_SCOPE } from './tb-production-release';
+
+const ref = 'qkduwopjxagzcdvzsddf';
+const stage = 'hrphqahroytajufkfkxg';
+const config = {
+  VERCEL_ENV: 'production',
+  COST_TB_PRODUCTION_ENABLED: 'true',
+  COST_TB_PRODUCTION_PROJECT: ref,
+  COST_TB_PRODUCTION_DEVICE_ID: '00000000-0000-4000-8000-000000000001',
+  COST_TB_PRODUCTION_ARCHIVE_ACCESS: 'a'.repeat(64),
+  COST_TB_PRODUCTION_ARCHIVE_BUCKET: 'cost-tb-workbooks-production',
+  SUPABASE_URL: `https://${ref}.supabase.co`,
+  DATABASE_URL: `postgresql://postgres.${ref}:unit-test-placeholder@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres`,
+};
+
+test('explicit production release uses only the pinned production database and archive', () => {
+  assert.equal(productionTbArchiveConfig(config)?.origin, config.SUPABASE_URL);
+  assert.equal(productionTbArchiveConfig(config)?.bucket, config.COST_TB_PRODUCTION_ARCHIVE_BUCKET);
+  for (const override of [
+    { VERCEL_ENV:'preview' }, { COST_TB_PRODUCTION_ENABLED:'false' }, { COST_TB_PREVIEW:'true' },
+    { COST_TB_PREVIEW_DATABASE_URL:'unexpected' }, { COST_TB_PRODUCTION_PROJECT:stage },
+    { SUPABASE_URL:`https://${stage}.supabase.co` },
+    { DATABASE_URL:config.DATABASE_URL.replace(ref,stage) },
+    { COST_TB_PRODUCTION_ARCHIVE_BUCKET:'cost-tb-workbooks-preview' },
+    { COST_TB_PRODUCTION_ARCHIVE_ACCESS:'' },
+  ]) assert.equal(productionTbArchiveConfig({ ...config, ...override }), null);
+});
+
+test('release scope is only the approved November 2026 company 7000 run', () => {
+  assert.equal(matchesProductionTbScope(TB_PRODUCTION_SCOPE), true);
+  assert.equal(matchesProductionTbScope({...TB_PRODUCTION_SCOPE, companyCode:'2000'}), false);
+  assert.equal(matchesProductionTbScope({...TB_PRODUCTION_SCOPE, fiscalPeriod:12}), false);
+});
