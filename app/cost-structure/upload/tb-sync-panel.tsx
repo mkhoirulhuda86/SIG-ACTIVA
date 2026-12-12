@@ -1,0 +1,87 @@
+'use client';
+
+import { useCallback,useEffect,useRef,useState,type FormEvent } from 'react';
+import { Download, RefreshCcw } from 'lucide-react';
+import { Card, CardContent, CardHeader, CardTitle } from '@/app/components/ui/card';
+
+const api='/api/cost-structure/tb-sync';
+type Device={id:string;name:string;lastSeenAt:string|null;runtimeState:string|null};
+type Job={id:string;companyCode:string;fiscalYear:number;fiscalPeriod:number;status:string;createdAt:string;summary?:{reason?:string;sourceMode?:string;kind?:string;detailCount?:number;companyTotal?:string;workbook?:{sourceWithSeparateAdjustments:boolean;revised?:boolean};groupTotals?:Array<{group:string;amount:string}>}};
+function rupiah(amount:string){
+ const [whole,cents]=amount.split('.');
+ return 'Rp '+whole.replace(/\B(?=(\d{3})+(?!\d))/g,'.')+','+(cents??'00');
+}
+const stateLabel:Record<string,string>={QUEUED:'Dalam antrean',RUNNING:'Sedang diproses',REVIEW:'Siap diperiksa',FAILED:'Gagal'};
+const reason:Record<string,string>={LEASE_EXPIRED:'Waktu proses habis',FISCAL_HEADER_INVALID:'Periode workbook tidak sesuai',WORKBOOK_NOT_READY:'Sumber workbook belum lengkap',WORKBOOK_ARCHIVE_FAILED:'Workbook belum berhasil disimpan',REVISION_SUPERSEDED:'Digantikan oleh penyesuaian yang lebih baru'};
+
+export default function TbSyncPanel(){
+ const dialog=useRef<HTMLDialogElement>(null);
+ const [devices,setDevices]=useState<Device[]>([]);
+ const [device,setDevice]=useState('');
+ const [items,setItems]=useState<Job[]>([]);
+ const [message,setMessage]=useState('');
+ const [busy,setBusy]=useState(false);
+ const [isOpen,setIsOpen]=useState(false);
+ const refresh=useCallback(async(id:string)=>{
+  if(!id){setItems([]);return;}
+  const response=await fetch(`${api}?deviceId=${encodeURIComponent(id)}`,{cache:'no-store'});
+  if(!response.ok)throw new Error('Antrean belum bisa dibaca.');
+  setItems((await response.json()).items??[]);
+ },[]);
+ useEffect(()=>{
+  if(!isOpen||!device)return;
+  const tick=()=>void refresh(device).catch(()=>setMessage('Antrean belum bisa dibaca.'));
+  tick(); const timer=setInterval(tick,15000);return ()=>clearInterval(timer);
+ },[device,isOpen,refresh]);
+ async function open(){
+  setMessage('');dialog.current?.showModal();setIsOpen(true);
+  try{
+   const response=await fetch(api,{cache:'no-store'});if(!response.ok)throw new Error('Akses tarikan TB belum tersedia untuk akun ini.');
+   const found:Device[]=(await response.json()).devices??[];setDevices(found);
+   setDevice(current=>found.some(d=>d.id===current)?current:found[0]?.id??'');
+  }catch(e){setMessage(e instanceof Error?e.message:'Koneksi gagal.');}
+ }
+ async function submit(event:FormEvent<HTMLFormElement>){
+  event.preventDefault(); if(!device||busy)return;
+  setBusy(true);setMessage('');
+  try{
+   const response=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({deviceId:device,scope:{companyCode:'7000',fiscalYear:2026,fiscalPeriod:11}})});
+   const result=await response.json();if(!response.ok)throw new Error(result.error??'Gagal menambahkan antrean.');
+   await refresh(device);setMessage('Permintaan masuk antrean Desktop Agent.');
+  }catch(e){setMessage(e instanceof Error?e.message:'Koneksi gagal.');}finally{setBusy(false);}
+ }
+ async function accept(job:Job){
+  if(busy||!window.confirm('Gunakan hasil ini sebagai TB awal untuk November 2026? Data yang sudah ada tidak akan ditimpa. Finalisasi dilakukan terpisah.'))return;
+  setBusy(true);setMessage('');
+  try{
+   const res=await fetch(`${api}/${job.id}/accept`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirm:true})});
+   const data=await res.json();
+   if(!res.ok)throw new Error(data.error??'Hasil belum bisa digunakan.');
+   window.location.assign(`/cost-structure/monthly/${data.periodId}`);
+  }catch(e){setMessage(e instanceof Error?e.message:'Hasil belum bisa digunakan.');}
+  finally{setBusy(false);}
+ }
+ const selected=devices.find(d=>d.id===device);
+ return <Card data-cost-motion data-cost-hover className="transition-shadow hover:shadow-md"><CardHeader><CardTitle>Tarik Trial Balance dari SAP</CardTitle></CardHeader><CardContent>
+  <button className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-muted" type="button" onClick={()=>void open()}>Buka antrean TB</button>
+  <p className="mt-2 text-sm text-muted-foreground">Company 7000 · November 2026. Hasil masuk Review dan tidak mengganti periode aktif.</p>
+  <dialog ref={dialog} onClose={()=>setIsOpen(false)} aria-labelledby="tb-sync-title" className="m-auto w-[min(95vw,44rem)] rounded-xl border bg-card p-5 text-card-foreground shadow-xl backdrop:bg-black/50">
+   <div className="mb-4 flex items-center justify-between gap-3"><h2 id="tb-sync-title" className="text-lg font-semibold">Antrean Trial Balance SAP</h2><button type="button" onClick={()=>dialog.current?.close()} className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted">Tutup</button></div>
+   <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
+    <label className="text-sm">Desktop Agent<select className="mt-1 block w-full rounded-md border bg-background p-2" value={device} onChange={e=>{setItems([]);setDevice(e.target.value);}} required><option value="">Pilih perangkat</option>{devices.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select>{selected&&<span className="mt-1 block text-xs text-muted-foreground">Kontak terakhir: {selected.lastSeenAt?new Date(selected.lastSeenAt).toLocaleString('id-ID'):'belum terhubung'}</span>}</label>
+    <p className="self-center text-sm">Periode: November 2026 · Company 7000</p>
+    <button type="submit" disabled={busy||!device} className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">Masukkan antrean</button>
+    <button type="button" disabled={!device} onClick={()=>void refresh(device).catch(()=>setMessage('Antrean belum bisa dibaca.'))} className="inline-flex justify-center gap-2 rounded-md border px-4 py-2 text-sm disabled:opacity-50"><RefreshCcw className="h-4 w-4"/>Perbarui</button>
+   </form>
+   <p className="my-3 min-h-5 text-sm" role="status">{message}</p>
+   <div className="max-h-[36vh] overflow-auto rounded-md border"><table className="w-full text-left text-sm"><thead className="sticky top-0 bg-muted"><tr><th className="p-2">Company / Periode</th><th className="p-2">Status</th><th className="p-2">File</th></tr></thead>
+   <tbody>{items.map(j=><tr key={j.id} className="border-t"><td className="p-2">{j.companyCode} · {String(j.fiscalPeriod).padStart(2,'0')}/{j.fiscalYear}<div className="text-xs text-muted-foreground">{new Date(j.createdAt).toLocaleString('id-ID')}</div></td><td className="p-2">{stateLabel[j.status]??j.status}{j.summary?.sourceMode==='LOCAL_FIXTURE'?<div className="text-xs text-muted-foreground">File uji lokal, bukan tarikan SAP baru</div>:null}{j.summary?.kind==='compact'&&j.summary.companyTotal?<details className="mt-1 text-xs text-muted-foreground"><summary className="cursor-pointer">{rupiah(j.summary.companyTotal)} · {j.summary.detailCount} ringkasan GL</summary><ul className="mt-1">{j.summary.groupTotals?.map(g=><li key={g.group}>{g.group}: {rupiah(g.amount)}</li>)}</ul></details>:null}{j.summary?.reason&&reason[j.summary.reason]?<div className="text-xs text-muted-foreground">{reason[j.summary.reason]}</div>:null}</td><td className="p-2">{j.status==='REVIEW'&&<div className="grid gap-1">
+    {(j.summary?.kind!=='compact'||j.summary.workbook)&&<a className="inline-flex items-center gap-1 text-primary hover:underline" href={`${api}/${j.id}/workbook`}><Download className="h-4 w-4"/>{j.summary?.workbook?.sourceWithSeparateAdjustments?'Unduh TB sebelum penyesuaian':j.summary?.workbook?.revised?'Unduh TB revisi':'Unduh TB'}</a>}
+    {j.summary?.workbook?.sourceWithSeparateAdjustments&&<span className="text-xs text-muted-foreground">Excel revisi penyesuaian belum tersedia</span>}
+    {j.summary?.sourceMode==='SAP_LIVE'&&j.summary.workbook&&!j.summary.workbook.sourceWithSeparateAdjustments&&<button type="button" className="text-left text-xs text-primary hover:underline disabled:opacity-50" disabled={busy} onClick={()=>void accept(j)}>Gunakan untuk periode</button>}
+    {j.summary?.kind==='compact'&&<a className="text-xs text-primary hover:underline" href={`${api}/${j.id}/compact`}>Unduh hasil olahan</a>}
+   </div>}</td></tr>)}</tbody>
+   </table>{!items.length&&<p className="p-3 text-sm text-muted-foreground">Belum ada permintaan untuk perangkat ini.</p>}</div>
+  </dialog>
+ </CardContent></Card>;
+}
