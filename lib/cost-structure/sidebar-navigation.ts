@@ -10,20 +10,6 @@ export const costStructureNavigation: CostNavigationItem[] = [
   { id: 'cost-dashboard', label: 'Dashboard', href: '/cost-structure' },
   { id: 'cost-upload', label: 'Sumber Data TB', href: '/cost-structure/upload' },
   { id: 'cost-monthly', label: 'Cost Structure Bulanan', href: '/cost-structure/monthly' },
-  {
-    id: 'cost-cycle',
-    label: 'Update Cycle SAP',
-    children: [
-      { id: 'cost-cycle-process', label: 'Proses Cycle', href: '/cost-structure/cycle' },
-      { id: 'cost-cycle-history', label: 'Riwayat Cycle', href: '/cost-structure/cycle/history' },
-      {
-        id: 'cost-cycle-master',
-        label: 'Master CC & Reference',
-        href: '/cost-structure/cycle/master',
-        requireAdmin: true,
-      },
-    ],
-  },
   { id: 'cost-fluctuation', label: 'Analisis Fluktuasi', href: '/cost-fluctuation' },
   {
     id: 'cost-analysis-review',
@@ -33,6 +19,17 @@ export const costStructureNavigation: CostNavigationItem[] = [
       { id: 'cost-review', label: 'Review Analitis', href: '/cost-fluctuation/review' },
       { id: 'cost-readiness', label: 'Historical Readiness', href: '/cost-fluctuation/readiness' },
     ],
+  },
+];
+
+export const closingNavigation: CostNavigationItem[] = [
+  { id: 'cost-cycle-process', label: 'Proses Cycle', href: '/cost-structure/cycle' },
+  { id: 'cost-cycle-history', label: 'Riwayat Cycle', href: '/cost-structure/cycle/history' },
+  {
+    id: 'cost-cycle-master',
+    label: 'Master CC & Reference',
+    href: '/cost-structure/cycle/master',
+    requireAdmin: true,
   },
 ];
 

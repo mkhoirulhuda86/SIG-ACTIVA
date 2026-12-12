@@ -1,6 +1,6 @@
 'use client';
 
-import { LayoutDashboard, FileText, TrendingUp, Clock, Users, ShieldCheck, X, ChevronRight, ChevronDown, Layers3, Settings, ChartNoAxesCombined } from 'lucide-react';
+import { LayoutDashboard, FileText, TrendingUp, Clock, Users, ShieldCheck, X, Monitor, ChevronRight, ChevronDown, Layers3, Settings, ChartNoAxesCombined } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
@@ -13,6 +13,7 @@ import { ScrollArea } from './ui/scroll-area';
 import { Badge } from './ui/badge';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip';
 import {
+  closingNavigation,
   costStructureAdminNavigation,
   costStructureNavigation,
   navigationContainsPath,
@@ -29,7 +30,7 @@ interface SubMenuItem {
   children?: SubMenuItem[];
 }
 
-type MenuGroup = 'General' | 'Financial Accounting' | 'Cost Accounting' | 'Admin';
+type MenuGroup = 'General' | 'Financial Accounting' | 'Cost Accounting' | 'Proses Closing' | 'Admin';
 
 interface MenuItem {
   group: MenuGroup;
@@ -41,7 +42,7 @@ interface MenuItem {
   children?: SubMenuItem[];
 }
 
-const MENU_GROUPS: readonly MenuGroup[] = ['General', 'Financial Accounting', 'Cost Accounting', 'Admin'];
+const MENU_GROUPS: readonly MenuGroup[] = ['General', 'Financial Accounting', 'Cost Accounting', 'Proses Closing', 'Admin'];
 
 const menuItems: MenuItem[] = [
   { group: 'General', icon: LayoutDashboard, label: 'Dashboard', href: '/', requireAdmin: false, badge: null },
@@ -72,6 +73,15 @@ const menuItems: MenuItem[] = [
   { group: 'Cost Accounting', icon: TrendingUp, label: 'Monitoring Prepaid', href: '/monitoring-prepaid', requireAdmin: false, badge: null },
   { group: 'Cost Accounting', icon: Clock, label: 'Monitoring Accrual', href: '/monitoring-accrual', requireAdmin: false, badge: null },
   { group: 'Financial Accounting', icon: ChartNoAxesCombined, label: 'Balance Monitoring', href: '/balance-monitoring/dashboard', requireAdmin: false, badge: null },
+  {
+    group: 'Proses Closing',
+    icon: Clock,
+    label: 'Update Cycle SAP',
+    href: '/cost-structure/cycle',
+    requireAdmin: false,
+    badge: null,
+    children: closingNavigation,
+  },
   ...costStructureAdminNavigation.map((item) => ({
     group: 'Admin' as const,
     icon: Settings,
@@ -81,6 +91,7 @@ const menuItems: MenuItem[] = [
     badge: 'Admin',
     children: item.children,
   })),
+  { group: 'Admin', icon: Monitor, label: 'Desktop Agent', href: '/admin/desktop-agents', requireAdmin: true, badge: 'Admin' },
   { group: 'Admin', icon: Users, label: 'User Management', href: '/user-management', requireAdmin: true, badge: 'Admin' },
   { group: 'Admin', icon: ShieldCheck, label: 'Security Status', href: '/security-status', requireAdmin: true, badge: 'Admin' },
 ];

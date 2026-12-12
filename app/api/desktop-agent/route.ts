@@ -12,6 +12,7 @@ import { claimTb, handleTbAgent, tbHistory, tbRevisionEnabled, tbState } from '@
 import { TB_EXTRACT_KIND } from '@/lib/cost-structure/agent/tb-protocol';
 import { advertisedProductionTbCompanies, productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
 import { desktopQueueDecision } from '@/lib/cost-structure/agent/tb-queue-order';
+import {hasActiveSapLogin,recordSapLoginHeartbeat} from '@/lib/desktop-agent/sap-login-server';
 import type { Prisma } from '@prisma/client';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
@@ -70,7 +71,8 @@ export async function POST(req:NextRequest){
     const actual=cfg?await actualDesktopState(tx,cfg):null;
     const tbQueue=tb?await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbCompanies):null;
     const hppRunning=tb?(await tx.hppSyncJob.count({where:{deviceId:id,status:'RUNNING',leaseUntil:{gt:now}}}))>0:false;
-    return {ok:true,...desktopQueueDecision({hpp:{oldest:hpp?.createdAt,active:hppRunning},settlement:actual,tb:tbQueue,tbCapable})};
+    const hasSapLoginCommand=await recordSapLoginHeartbeat(tx,id,b.state,b.sapLoginCapable);
+    return {ok:true,...desktopQueueDecision({hpp:{oldest:hpp?.createdAt,active:hppRunning},settlement:actual,tb:tbQueue,tbCapable}),...(hasSapLoginCommand?{hasSapLoginCommand:true}:{})};
    });
    return reply(result);
   }
@@ -79,6 +81,7 @@ export async function POST(req:NextRequest){
     // Lock the device row: revoke and poll/submit are serialized for this device.
     const active=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{lastSeenAt:now,runtimeState:'READY'}});
     if(active.count!==1)throw new AgentError('Unauthorized',401);
+    if(await hasActiveSapLogin(tx,id))return {job:null};
     await tx.hppSyncJob.updateMany({where:{deviceId:id,status:'RUNNING',leaseUntil:{lte:now}},data:{status:'FAILED',errorCode:'LEASE_EXPIRED',completedAt:now,leaseHash:null,leaseUntil:null}});
     if(await tx.hppSyncJob.count({where:{deviceId:id,status:'RUNNING'}}))return {job:null};
     const job=await tx.hppSyncJob.findFirst({where:{deviceId:id,status:'QUEUED'},orderBy:{createdAt:'asc'}});

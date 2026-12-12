@@ -120,7 +120,18 @@ if($settlementOn -and (-not $TokenFile -or $uri.AbsoluteUri -cne 'https://sigact
  -not [IO.Path]::IsPathFullyQualified($SettlementConfigPath) -or -not [IO.Path]::IsPathFullyQualified($SettlementWorkRoot))){
  throw 'Settlement requires the approved production origin, stored token, and local configuration.'
 }
-$requiresSap=$tbCapable -or $settlementOn -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')
+. (Join-Path $PSScriptRoot 'RemoteSapLogin.ps1')
+. (Join-Path $PSScriptRoot 'StayOnlinePreference.ps1')
+$stayClock=[Diagnostics.Stopwatch]::StartNew()
+$stayLastAttempt=0.0
+$staySeen=$null
+$stayLastSuccessUtc=$null
+# Source checkout must not simulate a successful keepalive without the installed local gate.
+$stayGate=Get-Command -Name (Join-Path $PSScriptRoot 'Ensure-SapSession.ps1') -ErrorAction Stop
+$staySupported=$uri.AbsoluteUri -ceq 'https://sigactiva.vercel.app/' -and $TokenFile -and -not $PreviewBypassFile -and
+ $null -ne $stayGate.Parameters -and $stayGate.Parameters.ContainsKey('StayOnline')
+$remoteSapLoginConfigured=$null -ne (Get-RemoteSapLoginConfig)
+$requiresSap=$remoteSapLoginConfigured -or $tbCapable -or $settlementOn -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')
 if($requiresSap -and -not $SapProfilePath){throw 'Provide -SapProfilePath for SAP extraction.'}
 function Read-LocalSapProfile {
  if(-not (Test-Path -LiteralPath $SapProfilePath -PathType Leaf)){return $null}
@@ -132,7 +143,7 @@ function Read-LocalSapProfile {
  return $candidate
 }
 function Write-Status([string]$state,[bool]$sapLoginNeeded=$false){
- $status=@{state=$state;updatedUtc=[DateTime]::UtcNow.ToString('o');lastContactUtc=$script:lastContact;sapLoginNeeded=$sapLoginNeeded}
+ $status=@{state=$state;updatedUtc=[DateTime]::UtcNow.ToString('o');lastContactUtc=$script:lastContact;sapLoginNeeded=$sapLoginNeeded;stayOnlineLastSuccessUtc=$script:stayLastSuccessUtc}
  $swap=$statusPath+'.tmp'
  [IO.File]::WriteAllText($swap,(ConvertTo-Json $status -Compress))
  for($try=0;$try -lt 4;$try++){
@@ -143,7 +154,8 @@ function Write-Status([string]$state,[bool]$sapLoginNeeded=$false){
  }
 }
 function Heartbeat([string]$state){
- $reply=Send-Request @{action='heartbeat';state=$state}
+ $sapLoginCapable=$null -ne $script:profile -and $null -ne (Get-RemoteSapLoginConfig)
+ $reply=Send-Request @{action='heartbeat';state=$state;sapLoginCapable=$sapLoginCapable}
  if($reply.ok -ne $true){throw 'HEARTBEAT_REJECTED'}
  $script:lastContact=[DateTime]::UtcNow.ToString('o')
  $queued=$reply.PSObject.Properties['hasQueued']
@@ -181,6 +193,20 @@ try{
    $state=Get-SapReadiness
    $ping=Heartbeat $state
    if(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'pause-agent.flag')){break}
+   $loginCommand=$ping.PSObject.Properties['hasSapLoginCommand']
+   if($state -eq 'WAITING_LOGIN' -and $loginCommand -and $loginCommand.Value -is [bool] -and $loginCommand.Value -and
+      $null -ne $profile -and $null -ne (Get-RemoteSapLoginConfig)){
+    try {
+     if(Invoke-RemoteSapLoginJob){$state=Get-SapReadiness;$ping=Heartbeat $state}
+    } catch {Write-Warning 'Remote SAP login result could not be exchanged; no automatic login retry.'}
+   }
+   $stayFile=$null
+   if($staySupported){
+    try{$stayFile=Sync-StayOnlineFlag $PSScriptRoot ($state -eq 'READY' -and $requiresSap -and $null -ne $profile)}
+    catch{Write-Warning 'Stay Online tidak dapat membaca setelan lokal.'}
+   }
+   $stayNow=if($stayFile){$stayFile.LastWriteTimeUtc}else{$null}
+   if($stayNow -ne $staySeen){$stayLastAttempt=$stayClock.Elapsed.TotalSeconds;$staySeen=$stayNow}
    if($state -eq 'READY'){
     $opened=$false
     if($script:settlementQueued){
@@ -191,6 +217,23 @@ try{
     }else{
      $poll=Send-Request @{action='poll'}
      $job=$poll.job
+     if($null -eq $job -and $stayFile -and (Test-StayOnlinePreference $PSScriptRoot) -and
+       $ping.PSObject.Properties['hasQueued'] -and $ping.hasQueued -is [bool] -and -not $ping.hasQueued -and
+       ($stayClock.Elapsed.TotalSeconds-$stayLastAttempt) -ge 300 -and
+       -not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'pause-agent.flag'))){
+      $stayLastAttempt=$stayClock.Elapsed.TotalSeconds
+      try{
+       $stayResult=& (Join-Path $PSScriptRoot 'Ensure-SapSession.ps1') -Connection $profile.connection -System $profile.system -Client $profile.client -SapUser $profile.sapUser -TimeoutSeconds 8 -StayOnline
+       if($stayResult -cne 'SAP_STAY_OK'){throw 'SAP_STAY_RETURN_FAILED'}
+       $script:stayLastSuccessUtc=[DateTime]::UtcNow.ToString('o')
+       Write-Status 'READY'
+      }catch{
+       if($_.Exception.Message -notin @('SAP_STAY_DISABLED','SAP_GATE_ALREADY_RUNNING','SAP_NOT_IDLE','SAP_LOGIN_REQUIRED','SAP_NO_SESSION','SAP_LOGON_UNAVAILABLE')){
+        Set-StayOnlinePreference $PSScriptRoot $false
+        Write-Warning 'Stay Online dinonaktifkan: sesi tidak dapat dikembalikan dengan aman.'
+       }
+      }
+     }
     }
    }elseif($tbCompactCapable -and $null -ne $ping.PSObject.Properties['hasRevision'] -and $ping.hasRevision -eq $true){
     $poll=Send-Request @{action='poll';revisionOnly=$true}
@@ -394,5 +437,5 @@ try{
   if(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'pause-agent.flag')){break}
  }while(-not $Once)
 }finally{
- try{if($owns){Write-Status 'STOPPED'}}finally{if($owns){$mutex.ReleaseMutex()};$mutex.Dispose()}
+ try{if($owns){if($staySupported){try{$null=Sync-StayOnlineFlag $PSScriptRoot $false}catch{}};Write-Status 'STOPPED'}}finally{if($owns){$mutex.ReleaseMutex()};$mutex.Dispose()}
 }

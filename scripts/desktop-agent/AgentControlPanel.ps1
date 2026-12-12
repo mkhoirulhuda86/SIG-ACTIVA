@@ -14,6 +14,7 @@ if(-not $own){
  return
 }
 $d=$PSScriptRoot
+. (Join-Path $d 'StayOnlinePreference.ps1')
 $tokenFile=Join-Path $d 'device-token.dpapi'
 $runner=Join-Path $d 'Run-DesktopAgent.ps1'
 $catalog=Join-Path $d 'catalog.production.json'
@@ -268,6 +269,8 @@ function Refresh-Panel {
   }
   $trayStart.Enabled=$start.Enabled
   $trayStop.Enabled=$stop.Enabled
+  $trayStay.Checked=Test-StayOnlinePreference $d
+  $trayStay.Enabled=-not $script:shutdownRequested
  }
 }
 function Start-Worker {
@@ -331,6 +334,7 @@ $trayOpen=$menu.Items.Add('Buka status')
 $trayPair=$menu.Items.Add('Pairing perangkat')
 $trayStart=$menu.Items.Add('Mulai agent')
 $trayStop=$menu.Items.Add('Berhenti aman')
+$trayStay=$menu.Items.Add('Stay Online (saat SAP siap)')
 $null=$menu.Items.Add([Windows.Forms.ToolStripSeparator]::new())
 $trayExit=$menu.Items.Add('Matikan agent && tray')
 $tray.ContextMenuStrip=$menu
@@ -346,6 +350,15 @@ $trayOpen.Add_Click({Show-Panel})
 $trayPair.Add_Click({Show-Panel;if($inputBox.Enabled){$inputBox.Focus()|Out-Null}})
 $trayStart.Add_Click({if($start.Enabled){$start.PerformClick()}})
 $trayStop.Add_Click({if($stop.Enabled){$stop.PerformClick()}})
+$trayStay.Add_Click({
+ if($script:shutdownRequested){return}
+ try{
+  $next=-not (Test-StayOnlinePreference $d)
+  Set-StayOnlinePreference $d $next
+  $script:feedback=if($next){'Stay Online: aktif jika sesi SAP siap.'}else{'Stay Online: nonaktif.'}
+ }catch{$script:feedback='Tidak bisa mengubah Stay Online.'}
+ Refresh-Panel
+})
 function Worker-Starting {
  return $null -ne $script:newWorker -and -not $script:newWorker.HasExited -and ([DateTime]::UtcNow-$script:launchAt).TotalSeconds -lt 20
 }

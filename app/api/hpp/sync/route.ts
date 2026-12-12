@@ -1,15 +1,16 @@
 import { NextRequest } from 'next/server';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/prisma';
-import { AgentError, body, fail, reply, secret, sha, user } from '@/lib/hpp/agent-server';
+import { AgentError, body, fail, reply, user } from '@/lib/hpp/agent-server';
 import { canPublishSource, validatePeriod, validateScope } from '@/lib/hpp/agent-model';
 import {keepCurrentSapReview,readSapReview,writeSapReview} from '@/lib/hpp/agent-publish';
 import {hppJobHistory} from '@/lib/hpp/agent-history';
 import type {SapDisposition} from '@/lib/hpp/agent-publish-policy';
+import { deviceSummary,registerDesktopDevice } from '@/lib/desktop-agent/registry';
 import type { Prisma } from '@prisma/client';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
-const deviceSelect={id:true,name:true,createdAt:true,lastSeenAt:true,runtimeState:true,revokedAt:true} as const;
+const deviceSelect=deviceSummary;
 const jobSelect={id:true,fiscalYear:true,fiscalPeriod:true,baselineId:true,deviceId:true,status:true,sourceMode:true,createdAt:true,startedAt:true,completedAt:true,reviewedAt:true,reviewedById:true,publishedId:true,errorCode:true,leaseUntil:true,requestedById:true} as const;
 export async function GET(req:NextRequest){
  if(process.env.NEXT_PUBLIC_HPP_AGENT_ENABLED!=='true')return reply({error:'SAP Sync belum diaktifkan'},404);
@@ -39,10 +40,7 @@ export async function POST(req:NextRequest){
   const u=await user(req,true),b=await body(req);
   if(b.action==='register'){
    if(u.role!=='ADMIN_SYSTEM')throw new AgentError('Admin only',403);
-   if(typeof b.name!=='string'||!b.name.trim()||b.name.trim().length>80||/[\u0000-\u001f\u007f]/.test(b.name))throw new AgentError('Nama device tidak valid',400);
-   const token=secret();
-   const d=await prisma.desktopAgentDevice.create({data:{id:randomUUID(),name:b.name.trim(),tokenHash:sha(token),createdById:u.id},select:deviceSelect});
-   return reply({device:d,token},201);
+   return reply(await registerDesktopDevice(b.name,u.id),201);
   }
   if(b.action==='revoke'){
    if(u.role!=='ADMIN_SYSTEM')throw new AgentError('Admin only',403);

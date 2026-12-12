@@ -53,3 +53,7 @@ package-lock.json
 
 # Generated public, same-origin Balance worker modules
 /public/balance-workers/
+
+# Device-local opt-in; never commit production profile/helper pins.
+sap-login.production.local.json
+stay-online.off

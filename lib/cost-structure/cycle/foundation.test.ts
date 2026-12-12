@@ -9,6 +9,7 @@ import {
 } from './contracts';
 import {
   costStructureNavigation,
+  closingNavigation,
   navigationPathMatches,
   visibleNavigationItems,
 } from '../sidebar-navigation';
@@ -29,10 +30,9 @@ test('Cycle canonical codes and Indonesian output filename contract remain locke
 });
 
 test('Cycle navigation has process/history/admin master without parent-route false activation', () => {
-  const cycle = costStructureNavigation.find((item) => item.id === 'cost-cycle');
-  assert.ok(cycle);
+  assert.equal(costStructureNavigation.some((item) => item.id === 'cost-cycle'), false);
   assert.deepEqual(
-    cycle.children?.map((item) => item.href),
+    closingNavigation.map((item) => item.href),
     ['/cost-structure/cycle', '/cost-structure/cycle/history', '/cost-structure/cycle/master'],
   );
 
@@ -40,10 +40,8 @@ test('Cycle navigation has process/history/admin master without parent-route fal
   assert.equal(navigationPathMatches('/cost-structure/cycle', '/cost-structure/cycle/history'), false);
   assert.equal(navigationPathMatches('/cost-structure/cycle/history', '/cost-structure/cycle/history'), true);
 
-  const nonAdmin = visibleNavigationItems(costStructureNavigation, false)
-    .find((item) => item.id === 'cost-cycle');
-  assert.ok(nonAdmin);
-  assert.equal(nonAdmin.children?.some((item) => item.id === 'cost-cycle-master'), false);
+  const nonAdmin = visibleNavigationItems(closingNavigation, false);
+  assert.equal(nonAdmin.some((item) => item.id === 'cost-cycle-master'), false);
 });
 
 test('Cycle production CC seed contains 59 unique CC and keeps Plant 7302 process order', () => {

@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { AgentError, secret, sha } from '@/lib/hpp/agent-server';
 import { actualSummary } from './actual-result';
 import { productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
+import { hasActiveSapLogin } from '@/lib/desktop-agent/sap-login-server';
 import { tbState } from '@/lib/cost-structure/agent/tb-queue';
 import type { ActualCompany, ActualScope } from './actual-result';
 
@@ -97,7 +98,7 @@ export async function claimActual(cfg:ActualConfig){
       // All HPP and Settlement claims serialize on the paired device row.
       const [device]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices
         WHERE id=${cfg.deviceId} AND "revokedAt" IS NULL FOR UPDATE`;
-      if(!device)return null;
+      if(!device||await hasActiveSapLogin(tx,cfg.deviceId))return null;
       const state=await actualDesktopState(tx,cfg);
       if(state.active||!state.oldest)return null;
       // The same transaction already owns the paired device lock. A direct
