@@ -116,7 +116,10 @@ export async function middleware(request: NextRequest) {
     const compactPath=compact && (pathname==='/api/desktop-agent'||pathname==='/cost-structure/upload'||
       pathname==='/api/cost-structure/tb-sync'||canReadResult);
     const pilotAdjustmentPath=/^\/(?:cost-structure\/monthly\/[12]|api\/cost-structure\/periods\/[12])\/adjustments$/.test(pathname);
-    if (!compactPath && !pilotAdjustmentPath &&
+    // The client AuthGuard calls this after login; normal cookie checks below
+    // must still run. Do not allow the rest of the auth endpoints.
+    const pilotSessionStatus=method==='GET'&&pathname==='/api/auth/me';
+    if (!compactPath && !pilotAdjustmentPath && !pilotSessionStatus &&
       !['/login', '/api/auth/login', '/api/auth/logout'].includes(pathname)) {
       return applySecurityHeaders(new NextResponse('Tidak tersedia di preview ini.', { status: 404 }));
     }

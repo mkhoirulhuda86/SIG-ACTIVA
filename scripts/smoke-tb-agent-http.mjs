@@ -209,6 +209,10 @@ async function run(){
     costGroupId:i+1,natureId:i+11,groupCode:g,natureCode:'N01',targetActive:true,natureCalculationType:'MAPPED'}))};
  Object.assign(process.env,{COST_TB_PREVIEW:'true',COST_TB_COMPACT_ENABLED:'true',COST_TB_PREVIEW_DB_CA:'fixture only',
   COST_TB_PREVIEW_DATABASE_URL:'postgresql://sigactiva_tb_preview.hrphqahroytajufkfkxg:fixture@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres'});
+ assert.equal((await gate('/api/auth/me')).status,401,'stage session status still requires authentication');
+ assert.equal((await gate('/api/auth/me','GET','fixture-only')).status,200,'client guard can verify a signed-in stage session');
+ assert.equal((await gate('/api/auth/me','POST','fixture-only')).status,404,'read-only allowlist must not allow POST');
+ assert.equal((await gate('/api/auth/register','POST','fixture-only')).status,404,'stage signup remains unavailable');
  const compact=await post(humanPath,{deviceId,scope:compactScope},fin);
  assert.equal(compact.status,201,JSON.stringify(compact));
  assert.equal((await ask('poll')).data.job,null);
