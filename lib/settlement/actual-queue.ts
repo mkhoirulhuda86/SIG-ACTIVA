@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/prisma';
 import { AgentError, secret, sha } from '@/lib/hpp/agent-server';
 import { actualSummary } from './actual-result';
+import { settlementDeviceIds } from './actual-device-policy';
 import type { ActualCompany, ActualScope } from './actual-result';
 
 export type ActualConfig = {deviceId:string; companies:ActualCompany[]; dailyEnabled?:boolean};
+export type ActualOperatorConfig = ActualConfig & {eligibleDeviceIds:string[]};
 type Row = ActualScope & {id:string; status:string; preparedOrderCount:number|null; postingGrantedAt:Date|null};
 type Queryable = Pick<typeof prisma,'$queryRaw'>;
 
@@ -12,8 +14,9 @@ export async function actualDesktopState(tx:Queryable,cfg:ActualConfig) {
   const [row]=await tx.$queryRaw<{active:boolean;oldest:Date|null}[]>`WITH today AS (SELECT (now() AT TIME ZONE 'Asia/Jakarta')::date AS date),
   ready_schedule AS (SELECT ${cfg.dailyEnabled===true} AND EXISTS (SELECT 1 FROM public."SettlementScheduleControl" WHERE id=true AND NOT paused) AS yes)
   SELECT EXISTS(SELECT 1 FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status IN ('RUNNING','POSTING') AND "leaseUntil">now()) AS active,
-    CASE WHEN EXISTS(SELECT 1 FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId}
-      AND (status='UNVERIFIED' OR (status IN ('RUNNING','POSTING') AND "leaseUntil"<=now()))) THEN NULL
+    CASE WHEN EXISTS(SELECT 1 FROM public."SettlementActualJob"
+      WHERE status='UNVERIFIED' OR (status IN ('RUNNING','POSTING')
+        AND ("deviceId"<>${cfg.deviceId} OR "leaseUntil"<=now()))) THEN NULL
     ELSE (SELECT min(candidate.created) FROM (
       SELECT j."createdAt" AS created FROM public."SettlementActualJob" j, today t, ready_schedule r
         WHERE j."deviceId"=${cfg.deviceId} AND j.status='QUEUED' AND j."workDate"=t.date AND (j.source='MANUAL' OR r.yes)
@@ -41,13 +44,15 @@ function productionDatabaseMatches(value: string | undefined) {
        (t.hostname.endsWith('.pooler.supabase.com') && decodeURIComponent(t.username).endsWith('.'+ref)));
   } catch {return false;}
 }
-export function actualConfig(env=process.env):ActualConfig|null {
+export function actualConfig(env=process.env):ActualOperatorConfig|null {
   if (env.VERCEL!=='1'||env.VERCEL_ENV!=='production'||env.SETTLEMENT_ACTUAL_ENABLED!=='1'||!productionDatabaseMatches(env.DATABASE_URL))return null;
   const deviceId=env.SETTLEMENT_ACTUAL_DEVICE_ID;
   // Scope must be explicit. A preview can never arm the actual runner.
   const values=env.SETTLEMENT_ACTUAL_COMPANIES?.split(',')??[];
-  if(!deviceId||!validId(deviceId)||!values.length||values.some(v=>v!=='2000'))return null;
-  return {deviceId,companies:[...new Set(values)] as ActualCompany[]};
+  if(!deviceId||!values.length||values.some(v=>v!=='2000'))return null;
+  const eligibleDeviceIds=settlementDeviceIds(deviceId,env.SETTLEMENT_ACTUAL_ADDITIONAL_DEVICE_IDS);
+  if(!eligibleDeviceIds)return null;
+  return {deviceId,eligibleDeviceIds,companies:[...new Set(values)] as ActualCompany[]};
 }
 function checkPeriod(cfg:ActualConfig, scope:ActualScope) {
   if(!cfg.companies.includes(scope.company)||!Number.isInteger(scope.year)||scope.year<2000||scope.year>2099||
@@ -60,20 +65,26 @@ async function expire(cfg:ActualConfig){
     WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED' AND "workDate"<(now() AT TIME ZONE 'Asia/Jakarta')::date`;
 
 }
-export async function readActual(cfg:ActualConfig) {
-  await expire(cfg);
-  return prisma.$queryRaw`SELECT id,company,year,period,source,status,result,"createdAt","updatedAt" FROM public."SettlementActualJob"
-    WHERE "deviceId"=${cfg.deviceId} ORDER BY "createdAt" DESC LIMIT 30`;
+export async function readActual(cfg:ActualOperatorConfig) {
+  await Promise.all(cfg.eligibleDeviceIds.map(deviceId=>expire({...cfg,deviceId})));
+  return prisma.$queryRaw`SELECT id,"deviceId",company,year,period,source,status,result,"createdAt","updatedAt" FROM public."SettlementActualJob"
+    WHERE "deviceId" IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.eligibleDeviceIds)}::jsonb))
+    ORDER BY "createdAt" DESC LIMIT 30`;
 }
 export async function enqueueActual(cfg:ActualConfig, actor:number, scope:ActualScope){
   checkPeriod(cfg,scope);await expire(cfg);
   const id=randomUUID();
-  const [row]=await prisma.$queryRaw<{id:string;status:string}[]>`INSERT INTO public."SettlementActualJob"
-    (id,"deviceId","requestedBy",company,year,period,"workDate")
-    VALUES (${id}::uuid,${cfg.deviceId},${actor},${scope.company},${scope.year},${scope.period},(now() AT TIME ZONE 'Asia/Jakarta')::date)
-    ON CONFLICT DO NOTHING RETURNING id,status`;
-  if(!row) throw new AgentError('Sudah ada permintaan posting untuk company dan periode ini hari ini. Periksa hasilnya, jangan kirim ulang.',409);
-  return row;
+  return prisma.$transaction(async tx=>{
+    const [target]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices
+      WHERE id=${cfg.deviceId} AND "revokedAt" IS NULL FOR UPDATE`;
+    if(!target)throw new AgentError('Perangkat Settlement tidak aktif.',409);
+    const [row]=await tx.$queryRaw<{id:string;status:string}[]>`INSERT INTO public."SettlementActualJob"
+      (id,"deviceId","requestedBy",company,year,period,"workDate")
+      VALUES (${id}::uuid,${cfg.deviceId},${actor},${scope.company},${scope.year},${scope.period},(now() AT TIME ZONE 'Asia/Jakarta')::date)
+      ON CONFLICT DO NOTHING RETURNING id,status`;
+    if(!row) throw new AgentError('Sudah ada permintaan posting untuk company dan periode ini hari ini. Periksa hasilnya, jangan kirim ulang.',409);
+    return row;
+  });
 }
 export async function heartbeatActual(cfg:ActualConfig) {
   await expire(cfg);
@@ -96,6 +107,14 @@ export async function claimActual(cfg:ActualConfig){
       const [device]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices
         WHERE id=${cfg.deviceId} AND "revokedAt" IS NULL FOR UPDATE`;
       if(!device)return null;
+      // Multiple authorized destinations do not authorize simultaneous Settlement runs.
+      // Acquire this lock AFTER the per-device lock, before checking/claiming any Actual job.
+      await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(2094253100, 1)`;
+      const [other]=await tx.$queryRaw<{active:boolean}[]>`SELECT EXISTS(
+        SELECT 1 FROM public."SettlementActualJob"
+        WHERE "deviceId"<>${cfg.deviceId} AND status IN ('RUNNING','POSTING','UNVERIFIED')
+      ) AS active`;
+      if(other?.active)return null;
       const state=await actualDesktopState(tx,cfg);
       if(state.active||!state.oldest)return null;
       const [hpp]=await tx.$queryRaw<{active:boolean;oldest:Date|null}[]>`SELECT

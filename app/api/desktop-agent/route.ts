@@ -8,6 +8,7 @@ import {readSapReview,writeSapReview} from '@/lib/hpp/agent-publish';
 import {autoSapDisposition} from '@/lib/hpp/agent-publish-policy';
 import {AUTO_FILL_NOTE} from '@/lib/hpp/agent-history';
 import {actualConfig,actualDesktopHistory,actualDesktopState} from '@/lib/settlement/actual-queue';
+import {scopeSettlementDevice} from '@/lib/settlement/actual-device-policy';
 import type { Prisma } from '@prisma/client';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
@@ -18,7 +19,7 @@ export async function POST(req:NextRequest){
   if(b.protocol!==1)throw new AgentError('Unsupported protocol',400);
   const now=new Date();
   const settle=actualConfig();
-  const cfg=settle?.deviceId===id?settle:null;
+  const cfg=settle?scopeSettlementDevice(settle,id):null;
   if(b.action==='listJobs'){
    // Device-scoped and read-only. No heartbeat, lease or report contents are exposed.
    const scope={deviceId:id,device:{revokedAt:null}} as const;

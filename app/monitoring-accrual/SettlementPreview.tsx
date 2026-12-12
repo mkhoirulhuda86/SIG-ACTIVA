@@ -42,6 +42,7 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
   const [posting, setPosting] = useState(false);
   const pilotBusy = pilot?.jobs.some(item => item.status !== "DONE") ?? false;
   const isProduction = process.env.NEXT_PUBLIC_SETTLEMENT_PRODUCTION === "1";
+  const devicePickerPreview = process.env.NEXT_PUBLIC_SETTLEMENT_DEVICE_PICKER_PREVIEW === "1";
   const scheduled = previewReport("scheduled", fiscalDefault(new Date()), examples, "daily-demo");
   const queue: Job[] = [
     ...jobs,
@@ -159,7 +160,7 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
           {pilotStatus === "live" && pilotBusy && <p className="text-sm text-slate-600">Selesaikan job aktif atau verifikasi hasil sebelumnya terlebih dahulu.</p>}
           {message && <p role="status" className="text-sm text-slate-700">{message}</p>}
         </form>
-        {isProduction && <SettlementActualPanel open={open} year={fiscal.year} period={fiscal.period}/>}
+        {(isProduction || devicePickerPreview) && <SettlementActualPanel open={open} year={fiscal.year} period={fiscal.period}/>}
         {!isProduction && pilotStatus === "live" && <div className="space-y-2" aria-live="polite">
           <h3 className="font-semibold">Antrean agen dan hasil Test Run</h3>
           {!pilot?.jobs.length && <p className="text-sm text-slate-600">Belum ada job pilot.</p>}
