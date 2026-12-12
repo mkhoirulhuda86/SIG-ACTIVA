@@ -250,6 +250,12 @@ async function run(){
  assert.equal((await gate(goodPath,'PUT','fixture-only')).status,404);
  assert.equal((await gate(goodPath+'/other','GET','fixture-only')).status,404);
  assert.equal((await gate('/api/cost-structure/production-only','GET','fixture-only')).status,404);
+ for(const id of [1,2]){
+  assert.equal((await gate('/cost-structure/monthly/'+id+'/adjustments','GET','fixture-only')).status,200);
+  assert.equal((await gate('/api/cost-structure/periods/'+id+'/adjustments','GET','fixture-only')).status,200);
+  assert.equal((await gate('/api/cost-structure/periods/'+id+'/adjustments')).status,401);
+ }
+ assert.equal((await gate('/api/cost-structure/periods/3/adjustments','GET','fixture-only')).status,404);
  process.env.COST_TB_ARCHIVE_ENABLED='false';
  assert.equal((await gate(goodPath,'GET','fixture-only')).status,404);
  process.env.COST_TB_ARCHIVE_ENABLED='true';

@@ -115,8 +115,9 @@ export async function middleware(request: NextRequest) {
       (resultPath?.[1]==='workbook'&&process.env.COST_TB_ARCHIVE_ENABLED==='true'));
     const compactPath=compact && (pathname==='/api/desktop-agent'||pathname==='/cost-structure/upload'||
       pathname==='/api/cost-structure/tb-sync'||canReadResult);
-    if (!compactPath && ![adjustmentPage, '/api/cost-structure/periods/1/adjustments',
-      '/login', '/api/auth/login', '/api/auth/logout'].includes(pathname)) {
+    const pilotAdjustmentPath=/^\/(?:cost-structure\/monthly\/[12]|api\/cost-structure\/periods\/[12])\/adjustments$/.test(pathname);
+    if (!compactPath && !pilotAdjustmentPath &&
+      !['/login', '/api/auth/login', '/api/auth/logout'].includes(pathname)) {
       return applySecurityHeaders(new NextResponse('Tidak tersedia di preview ini.', { status: 404 }));
     }
   }
