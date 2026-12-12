@@ -9,7 +9,7 @@ export async function loadDesktopMaster(db: MasterDb, scope: TbJobScope):Promise
   },include:{company:{include:{groups:{where:{active:true},include:{natures:{where:{active:true},orderBy:{id:'asc'}}},orderBy:{id:'asc'}}}},
     uploads:{where:{isActiveVersion:true},select:{id:true},take:1},
     adjustments:{where:{status:'APPROVED'},include:{costGroup:true,nature:true},orderBy:{id:'asc'}}}});
-  if(!p||p.status==='FINALIZED')return null;
+  if(!p)return null; // A closed period may be compared, never replaced by this read.
   const mappings=await db.costCoaMapping.findMany({where:{companyId:p.companyId,active:true,validFrom:{lte:p.periodStart},OR:[{validTo:null},{validTo:{gte:p.periodStart}}]},
     include:{costGroup:true,nature:true},orderBy:{id:'asc'}});
   if(!mappings.length)return null;

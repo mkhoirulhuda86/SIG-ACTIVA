@@ -21,6 +21,7 @@ if($catalog.protocol -ne 1){throw 'Unsupported local catalog protocol.'}
 $tbEntry=$catalog.handlers.PSObject.Properties['COST_TB_EXTRACT']
 $tbCapable=$false
 $tbCompactCapable=$false
+$tbCompanyCodes=@()
 if($null -ne $tbEntry){
  $tbConfig=$tbEntry.Value
  try {
@@ -45,6 +46,12 @@ if($null -ne $tbEntry){
       throw 'Approved local TB adapter hash did not match.'
    }
    & $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 7000 | Out-Null
+   $tbCompanyCodes=@('7000')
+   $companyConfig=$tbConfig.PSObject.Properties['companyCodes']
+   if($null -ne $companyConfig -and $companyConfig.Value -ccontains '2000'){
+    try {& $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 2000 | Out-Null; $tbCompanyCodes+='2000'}
+    catch {Write-Warning 'TB 2000 adapter not ready; TB 7000 remains available.'}
+   }
    $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
    $tbCompactCapable=$true
  } else { throw 'Production TB requires the local workbook engine.' }
@@ -79,7 +86,7 @@ function Send-Request($payload){
  $payload.tbCompactCapable=$tbCompactCapable
  $payload.tbArchiveCapable=$tbCompactCapable
  $payload.tbRevisionCapable=$tbCompactCapable
- if($tbCapable){$payload.tbCapable=$true;$payload.tbCompanyCode='7000'}
+ if($tbCapable){$payload.tbCapable=$true;$payload.tbCompanyCode='7000';$payload.tbCompanyCodes=@($tbCompanyCodes)}
  $json=ConvertTo-Json -InputObject $payload -Depth 15 -Compress
  Invoke-RestMethod -Method Post -Uri $endpoint -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 15 -MaximumRedirection 0
 }
@@ -212,7 +219,7 @@ try{
        $state=Get-SapReadiness
        if($state -ne 'READY'){throw 'SAP_DEFER'}
       }
-      if([string]$tb.companyCode -cne '7000' -or [int]$tb.fiscalYear -ne 2026 -or [int]$tb.fiscalPeriod -ne 11){throw 'INVALID_OUTPUT'}
+      if($tbCompanyCodes -cnotcontains [string]$tb.companyCode -or [int]$tb.fiscalYear -ne 2026 -or [int]$tb.fiscalPeriod -ne 11){throw 'INVALID_OUTPUT'}
       $tbScope=@{companyCode=[string]$tb.companyCode;fiscalYear=[int]$tb.fiscalYear;fiscalPeriod=[int]$tb.fiscalPeriod}
       $out=Join-Path $jobDir 'workbook.xlsx'
       if($null -ne $revision){
