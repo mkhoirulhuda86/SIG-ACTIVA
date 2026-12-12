@@ -6,6 +6,9 @@ on:
       - 'app/api/balance-monitoring/**'
       - 'lib/balance-monitoring/**'
       - 'scripts/balance-*'
+      - 'scripts/ci-disposable-postgres.sql'
+      - 'lib/cost-structure/agent/**'
+      - 'supabase/functions/tb-production-workbooks/**'
       - 'prisma/**'
       - '.github/workflows/balance-monitoring-validation.yml'
 permissions:
@@ -46,11 +49,16 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: node --test scripts/balance-*.test.mjs
+      - name: Initialize Supabase compatibility in disposable Postgres
+        run: docker exec -i '${{ job.services.postgres.id }}' psql -v ON_ERROR_STOP=1 -U balance_test -d balance_test < scripts/ci-disposable-postgres.sql
       - run: pnpm exec prisma migrate deploy
       - run: node scripts/balance-hybrid-db-smoke.mjs
       - run: pnpm exec prisma generate
       - name: Validate hybrid lifecycle and full synthetic volume
         run: BALANCE_SYNTHETIC_VOLUME=true node scripts/balance-hybrid-lifecycle-smoke.mjs
+      - run: pnpm test
+      - run: pnpm run test:hpp
+      - run: node --test supabase/functions/tb-production-workbooks/handler.test.mjs
       - run: pnpm exec tsc --noEmit
       - run: pnpm run build
       - name: Verify authenticated endpoints on disposable database
