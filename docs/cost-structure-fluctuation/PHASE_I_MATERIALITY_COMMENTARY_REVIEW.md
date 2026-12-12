@@ -46,7 +46,7 @@ Read uses existing finance read roles; draft/submit uses ADMIN_SYSTEM or STAFF_A
 
 ## APIs and UI
 
-Read materiality at `GET /api/cost-fluctuation/materiality`. Rule administration is under `/api/cost-fluctuation/materiality-rules`. Commentary overlay/draft/submit/return/review routes are under `/api/cost-fluctuation/commentary`; review readiness/completion is under `/api/cost-fluctuation/review`. `/cost-fluctuation` displays the workflow overlay, while `/cost-fluctuation/materiality-rules` provides the admin configuration form.
+Read materiality at `GET /api/cost-fluctuation/materiality`. Rule administration is under `/api/cost-fluctuation/materiality-rules`. Commentary overlay/draft/submit/return/review routes are under `/api/cost-fluctuation/commentary`; review readiness/completion is under `/api/cost-fluctuation/review`. `/cost-fluctuation` displays the workflow overlay, and offers an ADMIN_SYSTEM-only Parameter Materialitas tab at `/cost-fluctuation?tab=materialitas`. The former `/cost-fluctuation/materiality-rules` page redirects to that tab; the APIs and rule semantics are unchanged.
 
 ## Migration and validation
 

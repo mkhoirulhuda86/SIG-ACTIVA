@@ -8,3 +8,6 @@ The Login SAP command is off by default. It requires an exact production databas
 - the desktop must enable the explicit local option and have the approved Windows helper, which retrieves the SAP password only from Windows Credential Manager with the local user's authorization.
 
 Each command is attributable, expires in 90 seconds, is leased once, accepts only known outcomes and cannot run concurrently with HPP, TB or Settlement. No browser-entered SAP secrets, arbitrary remote commands, automatic retries, posting, or security-dialog automation. The preview intentionally keeps this live command disabled. Preview monitoring/registration requires SIG_DESKTOP_ADMIN_PREVIEW=true and the exact staging database; without those it is disabled rather than borrowing the production configuration. No extra production secrets or protection changes are needed for displaying the Admin menu.
+
+## Operational alarms and diagnostics
+The Admin sidebar no longer lists Security Status. The original authenticated Admin-only route at /security-status remains available for on-demand investigation. It is not a daily security audit. No scheduled probe calls the logout or other mutation endpoints, and no alarm creates a login request or changes the SAP queue.

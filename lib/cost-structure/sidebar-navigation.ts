@@ -33,21 +33,11 @@ export const closingNavigation: CostNavigationItem[] = [
   },
 ];
 
-export const costStructureAdminNavigation: CostNavigationItem[] = [
-  {
-    id: 'cost-settings',
-    label: 'Pengaturan Cost Structure',
-    requireAdmin: true,
-    children: [
-      {
-        id: 'cost-materiality-rules',
-        label: 'Materiality Rules',
-        href: '/cost-fluctuation/materiality-rules',
-        requireAdmin: true,
-      },
-    ],
-  },
-];
+export function isCostWorkspacePath(pathname: string): boolean {
+  if (pathname === '/cost-structure/cycle' || pathname.startsWith('/cost-structure/cycle/')) return false;
+  return pathname === '/cost-structure' || pathname.startsWith('/cost-structure/') ||
+    pathname === '/cost-fluctuation' || pathname.startsWith('/cost-fluctuation/');
+}
 
 const exactOnlyRoutes = new Set([
   '/cost-structure',

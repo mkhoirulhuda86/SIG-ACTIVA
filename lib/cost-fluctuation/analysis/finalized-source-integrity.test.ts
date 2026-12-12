@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Prisma } from '@prisma/client';
-import { buildFinalizedMonthlySnapshot, FluctuationIntegrityError } from './snapshot';
+import { buildFinalizedMonthlyTotal, buildFinalizedMonthlySnapshot, FluctuationIntegrityError } from './snapshot';
 import type { PersistedLine, PersistedPeriod, PersistedResult, PersistedSourceRow } from './types';
 
 const d = (value: Prisma.Decimal.Value) => new Prisma.Decimal(value);
@@ -86,4 +86,14 @@ test('Company 7000 accepts formula redistribution and represents an absent histo
   assert.deepEqual(snapshot.bases.map((basis) => [basis.code, basis.amount.toFixed(2)]), [['GHOPO', '200.00'], ['DERIV', '0.00']]);
   assert.deepEqual(snapshot.lineage.map((line) => line.basisCode), ['GHOPO']);
   assert.equal(snapshot.bases[0].groups.find((candidate) => candidate.code === 'HPP')!.natures.find((candidate) => candidate.code === 'H04')!.amount.toFixed(2), '0.00');
+});
+
+test('compact trend agrees with independent full analytical snapshot and refuses invalid audited data',()=>{
+  for(const period of [company2000(),company7000WithoutDeriv()]){
+    const full=buildFinalizedMonthlySnapshot(period);
+    const projection={...period,activeRun:{...period.activeRun!,actualLines:[]}};
+    assert.equal(buildFinalizedMonthlyTotal(projection)?.toFixed(2),full?.amount.toFixed(2));
+    assert.throws(()=>buildFinalizedMonthlySnapshot(projection),FluctuationIntegrityError);
+    assert.throws(()=>buildFinalizedMonthlyTotal({...projection,activeRun:{...projection.activeRun,sourceRows:[]}}),FluctuationIntegrityError);
+  }
 });

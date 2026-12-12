@@ -3,7 +3,7 @@ import test from 'node:test';
 import { existsSync } from 'node:fs';
 import {
   closingNavigation,
-  costStructureAdminNavigation,
+  isCostWorkspacePath,
   costStructureNavigation,
   navigationContainsPath,
   navigationPathMatches,
@@ -22,7 +22,6 @@ const expectedRoutes = [
   '/cost-fluctuation/commentary',
   '/cost-fluctuation/review',
   '/cost-fluctuation/readiness',
-  '/cost-fluctuation/materiality-rules',
 ];
 
 function routes(items: typeof costStructureNavigation): string[] {
@@ -30,7 +29,7 @@ function routes(items: typeof costStructureNavigation): string[] {
 }
 
 test('navigation retains every Cost Structure, Proses Closing, and fluctuation route', () => {
-  assert.deepEqual([...routes(costStructureNavigation), ...routes(closingNavigation), ...routes(costStructureAdminNavigation)].sort(), expectedRoutes.sort());
+  assert.deepEqual([...routes(costStructureNavigation), ...routes(closingNavigation)].sort(), expectedRoutes.sort());
 });
 
 test('analysis pages activate and expand both navigation levels', () => {
@@ -54,11 +53,6 @@ test('Raw SAP upload and its unused engine are retired while historic migrations
   assert.equal(existsSync('prisma/migrations/20260904120000_add_cost_raw_v2_skeleton/migration.sql'), true);
 });
 
-test('Materiality Rules is hidden from non-admin navigation and visible to admins', () => {
-  assert.deepEqual(visibleNavigationItems(costStructureAdminNavigation, false), []);
-  assert.deepEqual(routes(visibleNavigationItems(costStructureAdminNavigation, true)), ['/cost-fluctuation/materiality-rules']);
-});
-
 test('Update Cycle SAP leaves Cost Structure and retains the same routes in Proses Closing', () => {
   const cycleRoutes = ['/cost-structure/cycle', '/cost-structure/cycle/history', '/cost-structure/cycle/master'];
   assert.deepEqual(routes(closingNavigation), cycleRoutes);
@@ -71,4 +65,9 @@ test('Update Cycle SAP leaves Cost Structure and retains the same routes in Pros
 test('Proses Closing preserves admin-only Master CC & Reference visibility', () => {
   assert.deepEqual(routes(visibleNavigationItems(closingNavigation, false)), ['/cost-structure/cycle', '/cost-structure/cycle/history']);
   assert.equal(routes(visibleNavigationItems(closingNavigation, true)).includes('/cost-structure/cycle/master'), true);
+});
+
+test('one Cost Structure sidebar entry follows all internal tabs without claiming Proses Closing or OI/EXP',()=>{
+  for(const p of ['/cost-structure','/cost-fluctuation','/cost-fluctuation/review','/cost-structure/upload','/cost-structure/upload/7']) assert.equal(isCostWorkspacePath(p),true,p);
+  for(const p of ['/cost-structure/cycle','/cost-structure/cycle/master','/fluktuasi-oi']) assert.equal(isCostWorkspacePath(p),false,p);
 });

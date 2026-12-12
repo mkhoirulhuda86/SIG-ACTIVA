@@ -53,3 +53,12 @@ test('admin Preview cannot fall back to Production database',()=>{
  assert.equal(hasSafeDesktopAdminDataTarget(preview),false);
  assert.equal(hasSafeDesktopAdminDataTarget({...preview,DATABASE_URL:preview.DATABASE_URL.replace('qkduwopjxagzcdvzsddf','hrphqahroytajufkfkxg')}),true);
 });
+
+test('standalone security diagnostics are not a sidebar item and remain admin-only',()=>{
+ const sidebar=readFileSync('app/components/Sidebar.tsx','utf8');
+ const middleware=readFileSync('middleware.ts','utf8');
+ const diagnostics=readFileSync('app/security-status/page.tsx','utf8');
+ assert.doesNotMatch(sidebar,/href: '\/security-status'/);
+ assert.match(middleware,/ADMIN_PAGE_PATHS[^\n]*'\/security-status'/);
+ assert.match(diagnostics,/autoRefresh, setAutoRefresh\] = useState\(false\)/);
+});

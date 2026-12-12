@@ -1,6 +1,6 @@
 'use client';
 
-import { LayoutDashboard, FileText, TrendingUp, Clock, Users, ShieldCheck, X, Monitor, ChevronRight, ChevronDown, Layers3, Settings, ChartNoAxesCombined } from 'lucide-react';
+import { LayoutDashboard, FileText, TrendingUp, Clock, Users, X, Monitor, ChevronRight, ChevronDown, Layers3, ChartNoAxesCombined } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
@@ -14,8 +14,7 @@ import { Badge } from './ui/badge';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip';
 import {
   closingNavigation,
-  costStructureAdminNavigation,
-  costStructureNavigation,
+  isCostWorkspacePath,
   navigationContainsPath,
   openNavigationIds,
   visibleNavigationItems,
@@ -67,7 +66,6 @@ const menuItems: MenuItem[] = [
     href: '/cost-structure',
     requireAdmin: false,
     badge: null,
-    children: costStructureNavigation,
   },
   { group: 'Cost Accounting', icon: ChartNoAxesCombined, label: 'HPP – Cost Intelligence', href: HPP_ROUTE, requireAdmin: false, badge: null },
   { group: 'Cost Accounting', icon: TrendingUp, label: 'Monitoring Prepaid', href: '/monitoring-prepaid', requireAdmin: false, badge: null },
@@ -82,18 +80,8 @@ const menuItems: MenuItem[] = [
     badge: null,
     children: closingNavigation,
   },
-  ...costStructureAdminNavigation.map((item) => ({
-    group: 'Admin' as const,
-    icon: Settings,
-    label: item.label,
-    href: item.children?.[0]?.href ?? '/cost-structure',
-    requireAdmin: true,
-    badge: 'Admin',
-    children: item.children,
-  })),
   { group: 'Admin', icon: Monitor, label: 'Desktop Agent', href: '/admin/desktop-agents', requireAdmin: true, badge: 'Admin' },
   { group: 'Admin', icon: Users, label: 'User Management', href: '/user-management', requireAdmin: true, badge: 'Admin' },
-  { group: 'Admin', icon: ShieldCheck, label: 'Security Status', href: '/security-status', requireAdmin: true, badge: 'Admin' },
 ];
 
 interface SidebarProps {
@@ -216,7 +204,7 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
                 <ul className="space-y-0.5">
               {group.items.map((item) => {
                 const Icon = item.icon;
-                const isActive = item.href === HPP_ROUTE ? isHppPath(pathname) : pathname === item.href;
+                const isActive = item.href === HPP_ROUTE ? isHppPath(pathname) : item.href === '/cost-structure' ? isCostWorkspacePath(pathname) : pathname === item.href;
                 const hasChildren = !!item.children?.length;
                 const menuOpen = openMenus.has(item.href);
                 const isParentActive = isActive || (hasChildren && item.children!.some(c => navigationContainsPath(c as CostNavigationItem, pathname)));
