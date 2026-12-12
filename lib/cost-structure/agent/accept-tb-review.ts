@@ -5,18 +5,20 @@ import { projectDesktopCostToFluctuation } from '@/lib/cost-fluctuation/analysis
 import { verifyDesktopCostPackage } from './compact-engine';
 import { desktopMasterHashes, type DesktopMaster } from './desktop-workbook';
 import { loadDesktopMaster } from './desktop-master';
+import { compareTbToActive } from './tb-active-comparison';
+import { tbArchivePath } from './tb-archive';
 import { matchesProductionTbScope, productionTbArchiveConfig } from './tb-production-release';
 
 const digestPattern = /^[a-f0-9]{64}$/;
 type Plan = DesktopMaster & { workbookRevision?: { baseId: string; sourceSha256: string } };
 type Archive = { sha256: string; size: number; sourceWithSeparateAdjustments?: boolean };
 
-export async function acceptTbReview(id: string, actorId: number) {
+export async function acceptTbReview(id: string, actorId: number, replace?:{runId:number;uploadId:number}) {
   const config = productionTbArchiveConfig(process.env);
   if (!config) throw new AgentError('Sinkronisasi TB belum aktif.',404);
   return prisma.$transaction(async tx => {
-    const [job]=await tx.$queryRaw<{companyCode:'7000';fiscalYear:number;fiscalPeriod:number;compactPlan:Plan|null;
-      compactPacket:string|null;resultHash:string|null;summary:{sourceMode?:string;workbook?:Archive}|null}[]>`SELECT "companyCode","fiscalYear","fiscalPeriod",
+    const [job]=await tx.$queryRaw<{companyCode:'7000'|'2000';fiscalYear:number;fiscalPeriod:number;compactPlan:Plan|null;
+      compactPacket:string|null;resultHash:string|null;summary:{sourceMode?:string;workbook?:Archive;comparison?:{runId:number|null;uploadId:number|null;disposition:string};comparisonDecision?:string}|null}[]>`SELECT "companyCode","fiscalYear","fiscalPeriod",
       "compactPlan","compactPacket","resultHash",summary FROM public.cost_tb_agent_jobs
       WHERE id=${id}::uuid AND "deviceId"=${config.deviceId} AND status='REVIEW' FOR UPDATE`;
     const plan=job?.compactPlan, archive=job?.summary?.workbook;
@@ -24,6 +26,7 @@ export async function acceptTbReview(id: string, actorId: number) {
         !matchesProductionTbScope(job)||!matchesProductionTbScope(plan.scope)||!digestPattern.test(archive.sha256)||
         !Number.isSafeInteger(archive.size)||archive.size<4||archive.size>25*1024*1024)
       throw new AgentError('TB SAP terverifikasi tidak ditemukan.',404);
+    if(job.summary?.comparisonDecision==='KEEP_CURRENT')throw new AgentError('Perbandingan sudah ditutup; versi lama dipertahankan.',409);
     if(archive.sourceWithSeparateAdjustments)throw new AgentError('Gunakan Excel revisi setelah penyesuaian.',409);
     const periodId=plan.revision;
     await tx.$queryRaw`SELECT id FROM public.cost_periods WHERE id=${periodId} FOR UPDATE`;
@@ -32,11 +35,10 @@ export async function acceptTbReview(id: string, actorId: number) {
     }}});
     if(!period || period.fiscalYear!==job.fiscalYear||period.fiscalPeriod!==job.fiscalPeriod||period.company.companyCode!==job.companyCode)
       throw new AgentError('Periode job tidak cocok.',409);
-    const sourceKey=`7000/2026/11/${id}/${archive.sha256}.xlsx`;
+    const sourceKey=tbArchivePath(plan.scope,id,archive.sha256);
     if(period.activeCalculationRunId&&period.uploads[0]?.storageKey===sourceKey)
       return {periodId,runId:period.activeCalculationRunId,status:period.status,duplicate:true};
-    if(period.status!=='NOT_STARTED'||period.activeCalculationRunId||period.uploads.length)
-      throw new AgentError('Periode sudah berisi data. Tidak ada data yang ditimpa.',409);
+
     const current=await loadDesktopMaster(tx,plan.scope);
     const pinned=desktopMasterHashes(plan), live=current?desktopMasterHashes(current):null;
     if(!live||live.mappingSha256!==pinned.mappingSha256||live.adjustmentSha256!==pinned.adjustmentSha256)
@@ -45,13 +47,33 @@ export async function acceptTbReview(id: string, actorId: number) {
       scope:plan.scope,sourceSha256:plan.workbookRevision?.sourceSha256??archive.sha256,...pinned,
     });
     const data=verified.body;
+    const comparison=await compareTbToActive(tx,periodId,data.detail);
+    if(comparison.disposition==='PASS_IDENTICAL')
+      return {periodId,runId:comparison.runId,status:'PASS_IDENTICAL',duplicate:true};
+    if(comparison.disposition==='UNVERIFIED')
+      throw new AgentError('Data aktif tidak dapat dibandingkan dengan aman.',409);
+    if(comparison.locked)
+      throw new AgentError('Periode sudah final. Hasil baru tetap di arsip, tanpa mengganti data resmi.',409);
+    if(comparison.disposition==='REPLACE_CONFIRMATION'){
+      const viewed=job.summary?.comparison;
+      if(!replace||viewed?.disposition!=='REPLACE_CONFIRMATION'||viewed.runId!==replace.runId||viewed.uploadId!==replace.uploadId||
+           replace.runId!==comparison.runId||replace.uploadId!==comparison.uploadId)
+        throw new AgentError('Bandingkan hasil dan konfirmasi lagi jika versi aktif berubah.',409);
+      const bound=await tx.costAdjustment.count({where:{periodId,uploadId:replace.uploadId,status:'APPROVED'}});
+      if(bound)throw new AgentError('Versi aktif memiliki penyesuaian khusus. Selesaikan penyesuaian sebelum mengganti TB.',409);
+      const previousRun=await tx.costCalculationRun.updateMany({where:{id:replace.runId,periodId,isActive:true},data:{isActive:false}});
+      const previousUpload=await tx.costUpload.updateMany({where:{id:replace.uploadId,periodId,isActiveVersion:true},data:{isActiveVersion:false,supersededAt:new Date()}});
+      if(previousRun.count!==1||previousUpload.count!==1)throw new AgentError('Versi aktif telah berubah, tidak ada data yang diganti.',409);
+    }else if(replace){
+      throw new AgentError('Versi aktif berbeda dari yang dikonfirmasi.',409);
+    }
     const captions=new Map(plan.natures.map(n=>[n.natureId,{code:n.natureCode,name:n.natureLabel??n.natureCode,displayOrder:n.natureId}]));
     const groups=new Map(plan.natures.map(n=>[n.costGroupId,{code:n.groupCode,name:n.groupLabel??n.groupCode,displayOrder:n.costGroupId}]));
     const glCodes=new Map(plan.coaDirectory.map(g=>[g.id,g.code]));
     const version=(await tx.costUpload.aggregate({where:{periodId},_max:{version:true}}))._max.version??0;
     const lastRun=(await tx.costCalculationRun.aggregate({where:{periodId},_max:{runNumber:true}}))._max.runNumber??0;
     const upload=await tx.costUpload.create({data:{periodId,version:version+1,
-      originalFileName:'TB-7000-2026-11-SAP.xlsx',fileHashSha256:archive.sha256,fileSizeBytes:BigInt(archive.size),
+      originalFileName:`TB-${job.companyCode}-2026-11-SAP.xlsx`,fileHashSha256:archive.sha256,fileSizeBytes:BigInt(archive.size),
       storageProvider:'TB_SAP_ARCHIVE',storageKey:sourceKey,status:'VALIDATED',uploadedById:actorId,validatedAt:new Date()}});
     const run=await tx.costCalculationRun.create({data:{periodId,runNumber:lastRun+1,uploadId:upload.id,
       status:'SUCCESS',ruleSetVersion:data.engine,sourceSnapshotJson:{sourceMode:'SAP_LIVE',jobId:id,digest:verified.digest,
@@ -63,7 +85,7 @@ export async function acceptTbReview(id: string, actorId: number) {
       runId:run.id,uploadId:upload.id,companyCode:job.companyCode,fiscalYear:job.fiscalYear,fiscalPeriod:job.fiscalPeriod,
       status:'FINALIZED',uploadIsActiveVersion:true},{groups,natures:captions,glCodes});
     await tx.costSourceRow.createMany({data:data.auditRows.map(x=>({uploadId:upload.id,logicalSourceCode:x.source,
-      originalSheetName:x.source==='AUDIT_DERIV'?'Derivatif':'GHoPO',sourceRowNumber:x.rowNumber,
+      originalSheetName:x.source==='AUDIT_DERIV'?'Derivatif':x.source==='AUDIT_SI'?'CS SIG':'GHoPO',sourceRowNumber:x.rowNumber,
       descriptionRaw:x.label,amountRaw:x.value,mappingStatus:'MAPPED',rawDataJson:{AUDIT_LABEL:x.label,AUDIT_VALUE:x.value}}))});
     await tx.costActualLine.createMany({data:data.detail.map(x=>({calculationRunId:run.id,periodId,
       costGroupId:x.costGroupId,natureId:x.natureId,coaId:x.coaId,lineType:x.kind,
@@ -79,8 +101,30 @@ export async function acceptTbReview(id: string, actorId: number) {
         amount:x.amount,reconciliationDifference:x.difference,reconciliationStatus:'RECONCILED'})),
     ]});
     await tx.costPeriod.update({where:{id:periodId},data:{status:'CALCULATED',activeCalculationRunId:run.id}});
-    await tx.costAuditLog.create({data:{periodId,userId:actorId,action:'ACCEPT_SAP_TB_REVIEW',entityType:'CostUpload',
-      entityId:String(upload.id),newValueJson:{jobId:id,runId:run.id,workbookSha256:archive.sha256}}});
+    await tx.costAuditLog.create({data:{periodId,userId:actorId,action:replace?'REPLACE_SAP_TB_REVIEW':'ACCEPT_SAP_TB_REVIEW',entityType:'CostUpload',
+      entityId:String(upload.id),newValueJson:{jobId:id,runId:run.id,workbookSha256:archive.sha256,...(replace?{replacesRunId:replace.runId,replacesUploadId:replace.uploadId}:{})}}});
     return {periodId,runId:run.id,status:'CALCULATED',duplicate:false};
+  },{isolationLevel:'Serializable'});
+}
+
+export async function keepActiveTbReview(id:string,actorId:number,expected:{runId:number;uploadId:number}){
+  const cfg=productionTbArchiveConfig(process.env);
+  if(!cfg)throw new AgentError('Sinkronisasi TB belum aktif.',404);
+  return prisma.$transaction(async tx=>{
+    const [job]=await tx.$queryRaw<{compactPlan:Plan|null; summary:{comparison?:{disposition:string;runId:number;uploadId:number};comparisonDecision?:string;sourceMode?:string}|null}[]>`
+      SELECT "compactPlan",summary FROM public.cost_tb_agent_jobs
+      WHERE id=${id}::uuid AND "deviceId"=${cfg.deviceId} AND status='REVIEW' FOR UPDATE`;
+    const viewed=job?.summary?.comparison;
+    const plan=job?.compactPlan;
+    if(!job||!plan||!matchesProductionTbScope(plan.scope)||job.summary?.sourceMode!=='SAP_LIVE'||viewed?.disposition!=='REPLACE_CONFIRMATION'||
+      viewed.runId!==expected.runId||viewed.uploadId!==expected.uploadId)throw new AgentError('Perbandingan tidak cocok.',409);
+    if(job.summary?.comparisonDecision==='KEEP_CURRENT')return {status:'KEEP_CURRENT'};
+    await tx.$queryRaw`SELECT id FROM public.cost_periods WHERE id=${plan.revision} FOR UPDATE`;
+    const active=await tx.costPeriod.findUnique({where:{id:plan.revision},select:{activeCalculationRunId:true,uploads:{where:{isActiveVersion:true},select:{id:true},take:2}}});
+    if(active?.activeCalculationRunId!==expected.runId||active.uploads.length!==1||active.uploads[0].id!==expected.uploadId)
+      throw new AgentError('Versi aktif berubah; gunakan pembandingan baru.',409);
+    const decision={comparisonDecision:'KEEP_CURRENT',comparisonDecidedBy:actorId,comparisonDecidedAt:new Date().toISOString()};
+    await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET summary=summary||${JSON.stringify(decision)}::jsonb WHERE id=${id}::uuid`;
+    return {status:'KEEP_CURRENT'};
   },{isolationLevel:'Serializable'});
 }

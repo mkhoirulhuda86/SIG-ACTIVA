@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { matchesProductionTbScope, productionTbArchiveConfig, TB_PRODUCTION_SCOPE } from './tb-production-release';
+import { advertisedProductionTbCompanies, matchesProductionTbScope, productionTbArchiveConfig, TB_PRODUCTION_SCOPE } from './tb-production-release';
 
 const ref = 'qkduwopjxagzcdvzsddf';
 const stage = 'hrphqahroytajufkfkxg';
@@ -30,6 +30,16 @@ test('explicit production release uses only the pinned production database and a
 
 test('release scope is only the approved November 2026 company 7000 run', () => {
   assert.equal(matchesProductionTbScope(TB_PRODUCTION_SCOPE), true);
-  assert.equal(matchesProductionTbScope({...TB_PRODUCTION_SCOPE, companyCode:'2000'}), false);
+  assert.equal(matchesProductionTbScope({...TB_PRODUCTION_SCOPE, companyCode:'2000'}, {}), false);
   assert.equal(matchesProductionTbScope({...TB_PRODUCTION_SCOPE, fiscalPeriod:12}), false);
+});
+
+test('permits November 2000 only if flag and exact worker capability are present', () => {
+ const enabled={COST_TB_2000_PRODUCTION_ENABLED:'true'};
+ assert.equal(matchesProductionTbScope({...TB_PRODUCTION_SCOPE,companyCode:'2000'},enabled),true);
+ assert.equal(matchesProductionTbScope({...TB_PRODUCTION_SCOPE,companyCode:'2009'},enabled),false);
+ assert.equal(matchesProductionTbScope({...TB_PRODUCTION_SCOPE,companyCode:'2000',fiscalPeriod:12},enabled),false);
+ assert.deepEqual(advertisedProductionTbCompanies({tbCompanyCode:'7000'},enabled),['7000']);
+ assert.deepEqual(advertisedProductionTbCompanies({tbCompanyCodes:['7000','2000','2009']},enabled),['7000','2000']);
+ assert.deepEqual(advertisedProductionTbCompanies({tbCompanyCodes:['7000','2000']},{}),['7000']);
 });

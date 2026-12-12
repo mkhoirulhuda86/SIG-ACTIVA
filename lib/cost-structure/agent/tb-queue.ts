@@ -1,3 +1,4 @@
+import { compareTbToActive } from './tb-active-comparison';
 import {matchesNativeTbFiscalScope} from './tb-workbook-period';
 import { createHash, randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/prisma';
@@ -20,14 +21,15 @@ export const compactTbEnabled=()=>archiveTbEnabled();
 export const tbEnabled=()=>compactTbEnabled();
 export const validTbId=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(x);
 
-export async function tbState(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false) {
+export async function tbState(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,companies: readonly string[]=['7000']) {
   const [row]=await tx.$queryRaw<{active:boolean;oldest:Date|null;revisionQueued:boolean}[]>`SELECT
     EXISTS(SELECT 1 FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='RUNNING' AND "leaseUntil">now()) AS active,
     (SELECT min("createdAt") FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED'
       AND ((NOT ${compactTbEnabled()} AND "compactPlan" IS NULL) OR (${compactCapable} AND "compactPlan" IS NOT NULL))
       AND (${revisionCapable} OR NOT COALESCE("compactPlan" ? 'workbookRevision',false))
+      AND "companyCode"=ANY(${[...companies]}::text[])
       AND (NOT ${revisionOnly} OR "compactPlan" ? 'workbookRevision')) AS oldest,
-    EXISTS(SELECT 1 FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED' AND "compactPlan" ? 'workbookRevision') AS "revisionQueued"`;
+    EXISTS(SELECT 1 FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED' AND "companyCode"=ANY(${[...companies]}::text[]) AND "compactPlan" ? 'workbookRevision') AS "revisionQueued"`;
   return row??{active:false,oldest:null,revisionQueued:false};
 }
 
@@ -86,7 +88,7 @@ export async function tbHistory(tx:Queryable,id:string){
 }
 
 export async function enqueueTb(id:string, actor:number, scope:TbJobScope){
-  if(!matchesProductionTbScope(scope)||!tbEnabled())throw new AgentError('Tarikan SAP tersedia untuk TB 7000 November 2026.',400);
+  if(!matchesProductionTbScope(scope)||!tbEnabled())throw new AgentError('Tarikan SAP belum tersedia untuk company dan periode tersebut.',400);
   if(productionTbArchiveConfig(process.env)?.deviceId!==id)throw new AgentError('Desktop Agent belum diizinkan.',403);
   const paired=await prisma.desktopAgentDevice.findFirst({where:{id,revokedAt:null},select:{id:true}});
   if(!paired)throw new AgentError('Perangkat belum aktif.',409);
@@ -110,7 +112,7 @@ export async function enqueueTb(id:string, actor:number, scope:TbJobScope){
   return out;
 }
 
-export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false){
+export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,companies: readonly string[]=['7000']){
   // The caller already holds the shared desktop_agent_devices row lock.
   await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET status='FAILED', "completedAt"=now(),"leaseUntil"=NULL,
     summary='{"reason":"LEASE_EXPIRED"}'::jsonb WHERE "deviceId"=${id} AND status='RUNNING' AND "leaseUntil"<=now()`;
@@ -118,6 +120,7 @@ export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisi
   const [row]=await tx.$queryRaw<(Pending & {compactPlan:TbMaster|null})[]>`UPDATE public.cost_tb_agent_jobs SET status='RUNNING',"leaseHash"=${sha(lease)},"leaseUntil"=${leaseUntil}
     WHERE id=(SELECT id FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED' AND ((NOT ${compactTbEnabled()} AND "compactPlan" IS NULL) OR (${compactCapable} AND "compactPlan" IS NOT NULL))
        AND (${revisionCapable} OR NOT COALESCE("compactPlan" ? 'workbookRevision',false))
+       AND "companyCode"=ANY(${[...companies]}::text[])
        AND (NOT ${revisionOnly} OR "compactPlan" ? 'workbookRevision') ORDER BY "createdAt",id LIMIT 1)
     RETURNING id,"companyCode","fiscalYear","fiscalPeriod","createdAt","compactPlan"`;
   if(!row)return null;
@@ -192,7 +195,15 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
         const accepted=await acceptCompactCostCandidate({id:jobId,status:row.status==='REVIEW'?'REVIEW':'RUNNING',
           current:row.summary as Parameters<typeof acceptCompactCostCandidate>[0]['current'],
           identity:{scope:row.compactPlan.scope,sourceSha256:b.sourceSha256,...plan}},b.compactJson,b.sha256,
-          async({metadata,compactJson})=>{
+          async({metadata,compactJson,verified})=>{
+            const comparison=await compareTbToActive(tx,row.compactPlan!.revision,verified.body.detail);
+            const coas=new Map(row.compactPlan!.coaDirectory.map(x=>[String(x.id),x.code]));
+            const natures=new Map(row.compactPlan!.natures.map(x=>[String(x.natureId),x.natureLabel??x.natureCode]));
+            const labeledComparison={...comparison,sample:comparison.sample.map(d=>{
+              const [,nature,coa]=d.key.split(':');
+              const label=[coas.get(coa),natures.get(nature)].filter(Boolean).join(' · ');
+              return {...d,label:label||d.key};
+            })};
             const workbook:ArchivedWorkbook|undefined=archive?{
               sha256:archiveDigest,
               size:await verifyTbWorkbook(tbArchivePath(row.compactPlan!.scope,jobId,archiveDigest)),
@@ -201,7 +212,7 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
             }:undefined;
             const written=await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs
               SET status='REVIEW',"leaseUntil"=NULL,"completedAt"=now(),"resultHash"=${metadata.digest},
-              "compactPacket"=${compactJson},summary=${JSON.stringify({...metadata,reviewOnly:true,sourceMode:b.mode,...(revision?{revisionOf:revision.baseId}:{}),...(workbook?{workbook}:{})})}::jsonb
+              "compactPacket"=${compactJson},summary=${JSON.stringify({...metadata,comparison:labeledComparison,reviewOnly:comparison.disposition!=='PASS_IDENTICAL',sourceMode:b.mode,...(revision?{revisionOf:revision.baseId}:{}),...(workbook?{workbook}:{})})}::jsonb
               WHERE id=${jobId}::uuid AND status='RUNNING' AND "leaseUntil">now()`;
             return written===1?'STAGED':'STALE';
           });

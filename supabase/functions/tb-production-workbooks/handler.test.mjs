@@ -18,7 +18,7 @@ test('auth and period refusal make no storage call',async()=>{
   const handler=makeWorkbookArchiveHandler({accessDigest:hash(access),storageKey:'sb_secret_test',request:()=>{calls++;}});
   assert.equal((await handler(req('verify',path,'b'.repeat(64)))).status,401);
   assert.equal((await handler(req('verify',path.replace('/11/','/12/')))).status,400);
-  assert.equal((await handler(req('verify',path.replace('7000/','2000/')))).status,400);
+  assert.equal((await handler(req('verify',path.replace('7000/','2009/')))).status,400);
   assert.equal(calls,0);
 });
 
@@ -39,4 +39,13 @@ test('refuses cross-project signed URL even after valid auth',async()=>{
     return Response.json({signedURL:'https://preview.invalid/storage/v1/object/sign/'+bucket+'/'+path+'?token=unit'});
   }});
   assert.equal((await handler(req('download'))).status,502);
+});
+
+test('2000 November uses its own authenticated private archive path',async()=>{
+ const company2000=path.replace('7000/','2000/');
+ const handler=makeWorkbookArchiveHandler({accessDigest:hash(access),storageKey:'sb_secret_test',request:(url)=>{
+  assert.equal(url,origin+'/storage/v1/object/authenticated/'+bucket+'/'+company2000);
+  return new Response(bytes);
+ }});
+ assert.deepEqual(await (await handler(req('verify',company2000))).json(),{size:bytes.length});
 });

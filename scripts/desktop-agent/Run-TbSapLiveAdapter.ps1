@@ -6,7 +6,7 @@ param(
  [Parameter(Mandatory,ParameterSetName='Extract')][string]$WorkbookPath,
  [Parameter(Mandatory,ParameterSetName='Extract')][string]$SapProfilePath,
  [Parameter(Mandatory,ParameterSetName='Check')][switch]$CheckConfiguration,
- [Parameter(ParameterSetName='Check')][ValidateSet('7000')][string]$PilotCompanyCode
+ [Parameter(ParameterSetName='Check')][ValidateSet('2000','7000')][string]$PilotCompanyCode
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -33,6 +33,20 @@ function Resolve-LiveWrapper([string]$company) {
 if($CheckConfiguration){
  $companies=if($PilotCompanyCode){@($PilotCompanyCode)}else{@('7000')}
  foreach($company in $companies){$null=Resolve-LiveWrapper $company}
+ if($PilotCompanyCode -ceq '2000'){
+  $adib=$env:SIG_ACTIVA_TB2000_ADIB_ROOT
+  $python=$env:SIG_ACTIVA_TB2000_PYTHON
+  $pn=$env:SIG_ACTIVA_TB2000_PYTHON_SHA256
+  if(-not $adib -or -not $python -or $pn -cnotmatch '^[a-f0-9]{64}$' -or
+    (Get-FileHash -LiteralPath $python).Hash.ToLowerInvariant() -cne $pn){throw 'Approved TB 2000 toolchain is not configured.'}
+  $pins=Get-Content -LiteralPath (Join-Path $adib 'tb2000-input-hashes.json') -Raw | ConvertFrom-Json
+  foreach($component in @(@{File='runtime\sap_pull_runtime.vbs';Hash=$pins.runtimeSha256},@{File='tb_processor.ps1';Hash=$pins.processorSha256},@{File='TB_TEMPLATE_2000.xlsx';Hash=$pins.templateSha256})){
+   if($component.Hash -cnotmatch '^[a-f0-9]{64}$' -or
+      (Get-FileHash -LiteralPath (Join-Path $adib $component.File)).Hash.ToLowerInvariant() -cne $component.Hash){throw 'Unverified TB 2000 source component.'}
+  }
+  'TB_LIVE_ADAPTERS_PINNED'
+  return
+ }
  $approval=$env:SIG_ACTIVA_TB7000_DMO_APPROVAL
  $pin=$env:SIG_ACTIVA_TB7000_DMO_APPROVAL_SHA256
  if(-not $approval -or $pin -cnotmatch '^[a-f0-9]{64}$'){throw 'Approved production DMO inputs are not configured.'}
@@ -52,7 +66,7 @@ if($requestFile.PSIsContainer -or $profileFile.PSIsContainer -or $requestFile.Le
  throw 'Expected a typed job request and a local SAP profile.'
 }
 $job=Get-Content -LiteralPath $requestFile.FullName -Raw | ConvertFrom-Json
-if($job.companyCode -isnot [string] -or $job.companyCode -cne '7000' -or
+if($job.companyCode -isnot [string] -or $job.companyCode -cnotin @('2000','7000') -or
   ($job.fiscalYear -isnot [int] -and $job.fiscalYear -isnot [long]) -or $job.fiscalYear -ne 2026 -or
   ($job.fiscalPeriod -isnot [int] -and $job.fiscalPeriod -isnot [long]) -or $job.fiscalPeriod -ne 11){
  throw 'Invalid company or fiscal period.'

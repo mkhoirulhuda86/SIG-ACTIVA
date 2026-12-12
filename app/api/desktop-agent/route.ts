@@ -10,7 +10,7 @@ import {AUTO_FILL_NOTE} from '@/lib/hpp/agent-history';
 import {actualConfig,actualDesktopHistory,actualDesktopState} from '@/lib/settlement/actual-queue';
 import { claimTb, handleTbAgent, tbHistory, tbRevisionEnabled, tbState } from '@/lib/cost-structure/agent/tb-queue';
 import { TB_EXTRACT_KIND } from '@/lib/cost-structure/agent/tb-protocol';
-import { productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
+import { advertisedProductionTbCompanies, productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
 import { desktopQueueDecision } from '@/lib/cost-structure/agent/tb-queue-order';
 import type { Prisma } from '@prisma/client';
 export const runtime='nodejs';
@@ -22,7 +22,8 @@ export async function POST(req:NextRequest){
   if(b.protocol!==1)throw new AgentError('Unsupported protocol',400);
   const now=new Date();
   const tb=productionTbArchiveConfig(process.env)?.deviceId===id;
-  const tbCapable=tb&&b.tbCapable===true&&b.tbCompactCapable===true&&b.tbArchiveCapable===true&&b.tbCompanyCode==='7000';
+  const tbCompanies=tb ? advertisedProductionTbCompanies(b) : [];
+  const tbCapable=tb&&b.tbCapable===true&&b.tbCompactCapable===true&&b.tbArchiveCapable===true&&tbCompanies.length>0;
   const tbRevisionCapable=tbCapable&&tbRevisionEnabled()&&b.tbRevisionCapable===true;
   if(b.kind===TB_EXTRACT_KIND){
     if(!tb)throw new AgentError('Sinkronisasi TB belum aktif untuk perangkat ini.',404);
@@ -47,7 +48,7 @@ export async function POST(req:NextRequest){
    const settlement=cfg?await actualDesktopHistory(prisma,cfg).catch(()=>[]):[];
    const tbJobs=tb?await tbHistory(prisma,id):[];
    const merged=[...hpp,...tbJobs.map(job=>({kind:TB_EXTRACT_KIND,year:job.fiscalYear,period:job.fiscalPeriod,
-    status:job.status,requestedAt:job.createdAt.toISOString()})),...settlement.map(job=>({
+    status:job.status==='REVIEW'&&((job.summary as {comparison?:{disposition?:string}}|null)?.comparison?.disposition==='PASS_IDENTICAL'||(job.summary as {comparisonDecision?:string}|null)?.comparisonDecision==='KEEP_CURRENT')?'PUBLISHED':job.status,requestedAt:job.createdAt.toISOString()})),...settlement.map(job=>({
     // Current installed panel uses a plain fallback label for new job kinds.
     kind:'Settlement SAP',year:job.year,period:job.period,
     status:job.status==='POSTING'?'RUNNING':job.status==='DONE'
@@ -67,7 +68,7 @@ export async function POST(req:NextRequest){
     if(active.count!==1)throw new AgentError('Unauthorized',401);
     const hpp=await tx.hppSyncJob.findFirst({where:{deviceId:id,status:'QUEUED'},select:{createdAt:true},orderBy:{createdAt:'asc'}});
     const actual=cfg?await actualDesktopState(tx,cfg):null;
-    const tbQueue=tb?await tbState(tx,id,tbCapable,tbRevisionCapable):null;
+    const tbQueue=tb?await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbCompanies):null;
     const hppRunning=tb?(await tx.hppSyncJob.count({where:{deviceId:id,status:'RUNNING',leaseUntil:{gt:now}}}))>0:false;
     return {ok:true,...desktopQueueDecision({hpp:{oldest:hpp?.createdAt,active:hppRunning},settlement:actual,tb:tbQueue,tbCapable})};
    });
@@ -82,10 +83,10 @@ export async function POST(req:NextRequest){
     if(await tx.hppSyncJob.count({where:{deviceId:id,status:'RUNNING'}}))return {job:null};
     const job=await tx.hppSyncJob.findFirst({where:{deviceId:id,status:'QUEUED'},orderBy:{createdAt:'asc'}});
     const actual=cfg?await actualDesktopState(tx,cfg):null;
-    const tbQueue=tb?await tbState(tx,id,tbCapable,tbRevisionCapable):null;
+    const tbQueue=tb?await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbCompanies):null;
     const pick=desktopQueueDecision({hpp:{oldest:job?.createdAt},settlement:actual,tb:tbQueue,tbCapable});
     if(pick.nextKind===TB_EXTRACT_KIND){
-      const candidate=await claimTb(tx,id,true,tbRevisionCapable);
+      const candidate=await claimTb(tx,id,true,tbRevisionCapable,false,tbCompanies);
       if(candidate)await tx.desktopAgentDevice.update({where:{id},data:{runtimeState:'RUNNING'}});
       return {job:candidate};
     }

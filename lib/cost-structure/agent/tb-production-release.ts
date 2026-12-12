@@ -4,9 +4,17 @@ type TbScope = { companyCode: string; fiscalYear: number; fiscalPeriod: number }
 export const TB_PRODUCTION_SCOPE = { companyCode: '7000', fiscalYear: 2026, fiscalPeriod: 11 } as const;
 export const TB_PRODUCTION_STORAGE_BUCKET = 'cost-tb-workbooks-production';
 
-export function matchesProductionTbScope(scope: TbScope): boolean {
-  return scope.companyCode === TB_PRODUCTION_SCOPE.companyCode &&
-    scope.fiscalYear === TB_PRODUCTION_SCOPE.fiscalYear && scope.fiscalPeriod === TB_PRODUCTION_SCOPE.fiscalPeriod;
+export const TB_2000_PRODUCTION_SCOPE = { companyCode: '2000', fiscalYear: 2026, fiscalPeriod: 11 } as const;
+
+export function matchesProductionTbScope(scope: TbScope, env: Config = process.env): boolean {
+  return scope.fiscalYear === 2026 && scope.fiscalPeriod === 11 &&
+    (scope.companyCode === '7000' || (scope.companyCode === '2000' && env.COST_TB_2000_PRODUCTION_ENABLED === 'true'));
+}
+
+export function advertisedProductionTbCompanies(body: Record<string, unknown>, env: Config = process.env) {
+  const list = Array.isArray(body.tbCompanyCodes) ? body.tbCompanyCodes : [body.tbCompanyCode];
+  return (['7000','2000'] as const).filter(companyCode => list.includes(companyCode) &&
+    matchesProductionTbScope({companyCode, fiscalYear:2026, fiscalPeriod:11},env));
 }
 
 export function productionTbArchiveConfig(env: Config) {

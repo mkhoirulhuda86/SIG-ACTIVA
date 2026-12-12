@@ -8,7 +8,7 @@ type Job = {
   current: Completed | null;
   identity: Identity;
 };
-type CandidateWriter = (input: { job: Job; metadata: Completed; compactJson: string }) => Promise<'STAGED' | 'IDENTICAL' | 'STALE'>;
+type CandidateWriter = (input: { job: Job; metadata: Completed; compactJson: string; verified: ReturnType<typeof verifyDesktopCostPackage> }) => Promise<'STAGED' | 'IDENTICAL' | 'STALE'>;
 
 /** Authenticated queue code must supply the claimed job from the database.
  * The writer checks lease/device/scope-plan atomically again and dedupes by digest;
@@ -27,7 +27,7 @@ export async function acceptCompactCostCandidate(job: Job, json: string, digest:
     physicalLines:accepted.body.physicalLines,evidenceSha256:accepted.body.evidenceSha256,
     companyTotal:accepted.body.companyTotal,groupTotals:accepted.body.groupTotals,
   };
-  const save = await writeCandidate({ job, metadata, compactJson: json });
+  const save = await writeCandidate({ job, metadata, compactJson: json, verified: accepted });
   if (save === 'STALE') throw new Error('The job lease or input revision changed before review.');
   return { status:'REVIEW' as const, duplicate:save==='IDENTICAL' };
 }

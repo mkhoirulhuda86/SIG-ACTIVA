@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { requireCostStructurePrepare } from '@/lib/cost-structure/auth';
 import { enqueueTb,tbEnabled,tbHistory,validTbId } from '@/lib/cost-structure/agent/tb-queue';
-import { productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
+import { matchesProductionTbScope, productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
 import { parseTbJobScope } from '@/lib/cost-structure/agent/tb-protocol';
 import { body,fail,reply } from '@/lib/hpp/agent-server';
 import { prisma } from '@/lib/prisma';
@@ -15,7 +15,8 @@ export async function GET(request:NextRequest){
   if(id===null) {
     try{
       const devices=await prisma.desktopAgentDevice.findMany({where:{id:config.deviceId,revokedAt:null},select:{id:true,name:true,runtimeState:true,lastSeenAt:true},orderBy:{name:'asc'},take:30});
-      return reply({devices});
+      const companies=(['7000','2000'] as const).filter(companyCode=>matchesProductionTbScope({companyCode,fiscalYear:2026,fiscalPeriod:11}));
+      return reply({devices,companies});
     }catch(e){return fail(e);}
   }
   if(!validTbId(id)||id!==config.deviceId)return reply({error:'Perangkat tidak valid'},400);
