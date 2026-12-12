@@ -43,7 +43,11 @@ export async function POST(req:NextRequest){
       nextKind:queue.active||!queue.oldest||!capable?null:TB_EXTRACT_KIND};
     if(!capable||queue.active||!queue.oldest)return {job:null};
     const job=await claimTb(tx,id,true,revCapable,revOnly);
-    if(job)await tx.desktopAgentDevice.update({where:{id},data:{runtimeState:'RUNNING'}});
+    if(job){
+     // The staging role has column-level grants. Return only an affected-row count.
+     const running=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{runtimeState:'RUNNING'}});
+     if(running.count!==1)throw new AgentError('Unauthorized',401);
+    }
     return {job};
    }));
   }

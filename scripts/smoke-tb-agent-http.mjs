@@ -50,7 +50,11 @@ function adapter(db){
    findUnique:async({where})=>(await query('select id,"revokedAt" from desktop_agent_devices where "tokenHash"=$1',[where.tokenHash])).rows[0]??null,
    findMany:async()=> (await query('select id,name,"runtimeState","lastSeenAt" from desktop_agent_devices where "revokedAt" is null')).rows,
    updateMany:async({where,data})=>({count:(await query('update desktop_agent_devices set "lastSeenAt"=now(),"runtimeState"=coalesce($2,"runtimeState") where id=$1 and "revokedAt" is null',[where.id,data.runtimeState??null])).affectedRows}),
-   update:async({where,data})=>query('update desktop_agent_devices set "runtimeState"=$2 where id=$1',[where.id,data.runtimeState]),
+   update:async({where,data})=>{
+    // Prisma update() returns all model scalars by default. Preview can only select the granted columns.
+    if(process.env.COST_TB_COMPACT_ENABLED==='true')throw new Error('permission denied for table desktop_agent_devices');
+    return query('update desktop_agent_devices set "runtimeState"=$2 where id=$1',[where.id,data.runtimeState]);
+   },
   },
   costPeriod:{findUnique:async()=>assignedMaster?{company:{companyCode:assignedMaster.scope.companyCode},fiscalYear:assignedMaster.scope.fiscalYear,fiscalPeriod:assignedMaster.scope.fiscalPeriod}:null},
   hppSyncJob:{updateMany:async()=>({count:0}),count:async()=>0,findFirst:async()=>null,findMany:async()=>[]},
