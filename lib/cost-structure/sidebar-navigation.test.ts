@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { existsSync } from 'node:fs';
 import {
   costStructureAdminNavigation,
   costStructureNavigation,
@@ -13,8 +14,6 @@ const expectedRoutes = [
   '/cost-structure',
   '/cost-structure/upload',
   '/cost-structure/monthly',
-  '/cost-structure/raw-v2',
-  '/cost-structure/raw-v2/upload',
   '/cost-structure/cycle',
   '/cost-structure/cycle/history',
   '/cost-structure/cycle/master',
@@ -46,12 +45,12 @@ test('dynamic upload detail keeps Upload & Proses active without activating dash
   assert.equal(navigationContainsPath(costStructureNavigation.find((item) => item.id === 'cost-upload')!, pathname), true);
 });
 
-test('Raw V2 routes select only their exact nested entry and expand the Raw V2 group', () => {
-  assert.equal(navigationPathMatches('/cost-structure', '/cost-structure/raw-v2'), false);
-  assert.equal(navigationPathMatches('/cost-structure/raw-v2', '/cost-structure/raw-v2/upload'), false);
-  assert.equal(navigationPathMatches('/cost-structure/raw-v2/upload', '/cost-structure/raw-v2/upload'), true);
-  assert.deepEqual(openNavigationIds(costStructureNavigation, '/cost-structure/raw-v2'), ['cost-raw-v2']);
-  assert.deepEqual(openNavigationIds(costStructureNavigation, '/cost-structure/raw-v2/upload'), ['cost-raw-v2']);
+test('Raw SAP upload and its unused engine are retired while historic migrations remain', () => {
+  assert.equal(openNavigationIds(costStructureNavigation, '/cost-structure/raw-v2/upload').length, 0);
+  for (const dir of ['app/cost-structure/raw-v2','app/api/cost-structure/raw-v2','lib/cost-structure/raw-v2']) {
+    assert.equal(existsSync(dir), false, dir);
+  }
+  assert.equal(existsSync('prisma/migrations/20260904120000_add_cost_raw_v2_skeleton/migration.sql'), true);
 });
 
 test('Materiality Rules is hidden from non-admin navigation and visible to admins', () => {

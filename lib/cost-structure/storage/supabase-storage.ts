@@ -91,3 +91,24 @@ export const costStructureStorage: WorkbookStorage = {
     return data.some((item) => item.name === name);
   },
 };
+
+/** Sign an existing, database-resolved final workbook. No server download/re-upload. */
+export async function signUploadedTbWorkbook(objectKey: string, scope: string, version: number): Promise<string> {
+  if (!/^[a-z0-9_-]+\/\d{4}\/(0[1-9]|1[0-2])$/i.test(scope) || !Number.isSafeInteger(version) ||
+      version < 1 || !/^[a-z0-9_-]+$/i.test(bucket)) throw new Error('Invalid archive scope');
+  const prefix = `cost-structure/${scope}/`;
+  if (!objectKey.startsWith(prefix)) throw new Error('Archive outside its period');
+  const base = objectKey.slice(prefix.length);
+  if (!/^[a-z0-9 _().-]+\.(xlsx|xlsm)$/i.test(base) || base.includes('..')) throw new Error('Invalid archive file');
+  const path = `/object/sign/${bucket}/${objectKey.split('/').map(encodeURIComponent).join('/')}`;
+  const response = await storageFetch(path,{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({expiresIn:60}),redirect:'error',cache:'no-store'});
+  if(!response.ok)throw new Error('Archive is unavailable');
+  const payload = await response.json() as { signedURL?: string };
+  const api = new URL(config().url);
+  const url = new URL(resolveSupabaseStorageSignedUrl(api.href,payload.signedURL??''));
+  if(url.origin!==api.origin || url.pathname!==`/storage/v1${path}` || !url.searchParams.get('token') ||
+      url.username || url.password || url.hash)throw new Error('Unexpected archive destination');
+  url.searchParams.set('download',`TB-${scope.replaceAll('/','-')}-v${version}.${base.toLowerCase().endsWith('.xlsm')?'xlsm':'xlsx'}`);
+  return url.href;
+}

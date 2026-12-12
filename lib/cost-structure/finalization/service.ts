@@ -1,5 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { matchesProductionTbScope } from '@/lib/cost-structure/agent/tb-production-release';
+import { ENGINE1_7000_RULE_SET_VERSION as DESKTOP_ENGINE } from '@/lib/cost-structure/calculations/company-7000-desktop';
 import { getCurrentEngine1RuleSetVersion } from '@/lib/cost-structure/calculations/rule-set';
 import {
   assertFinalizationReady,
@@ -17,7 +19,7 @@ async function loadSnapshot(periodId: number, db: SnapshotDb = prisma): Promise<
     where: { id: periodId },
     include: {
       company: { select: { companyCode: true } },
-      activeCalculationRun: { select: { id: true, status: true, isActive: true, uploadId: true, ruleSetVersion: true, completedAt: true, upload: { select: { isActiveVersion: true } } } },
+      activeCalculationRun: { select: { id: true, status: true, isActive: true, uploadId: true, ruleSetVersion: true, completedAt: true, upload: { select: { isActiveVersion: true, storageProvider: true } } } },
     },
   });
   if (!period) return null;
@@ -37,7 +39,9 @@ async function loadSnapshot(periodId: number, db: SnapshotDb = prisma): Promise<
       where: { uploadId, issueCode: { in: ['CC_GROUP_NOT_RECONCILED', 'SOURCE_NOT_RECONCILED'] }, resolved: false },
     }) : 0,
   ]);
-  const currentRuleSetVersion = getCurrentEngine1RuleSetVersion(period.company.companyCode);
+  const currentRuleSetVersion = period.activeCalculationRun?.upload.storageProvider==='TB_SAP_ARCHIVE' &&
+      matchesProductionTbScope({companyCode:period.company.companyCode,fiscalYear:period.fiscalYear,fiscalPeriod:period.fiscalPeriod})
+    ? DESKTOP_ENGINE : getCurrentEngine1RuleSetVersion(period.company.companyCode);
 const runRequiresRecalculation = Boolean(period.activeCalculationRun && (
   period.activeCalculationRun.ruleSetVersion !== currentRuleSetVersion ||
   (period.reopenedAt && (!period.activeCalculationRun.completedAt || period.activeCalculationRun.completedAt < period.reopenedAt))

@@ -8,6 +8,10 @@ import {readSapReview,writeSapReview} from '@/lib/hpp/agent-publish';
 import {autoSapDisposition} from '@/lib/hpp/agent-publish-policy';
 import {AUTO_FILL_NOTE} from '@/lib/hpp/agent-history';
 import {actualConfig,actualDesktopHistory,actualDesktopState} from '@/lib/settlement/actual-queue';
+import { claimTb, handleTbAgent, tbHistory, tbRevisionEnabled, tbState } from '@/lib/cost-structure/agent/tb-queue';
+import { TB_EXTRACT_KIND } from '@/lib/cost-structure/agent/tb-protocol';
+import { productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
+import { desktopQueueDecision } from '@/lib/cost-structure/agent/tb-queue-order';
 import type { Prisma } from '@prisma/client';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
@@ -17,6 +21,13 @@ export async function POST(req:NextRequest){
   const id=await device(req), b=await body(req);
   if(b.protocol!==1)throw new AgentError('Unsupported protocol',400);
   const now=new Date();
+  const tb=productionTbArchiveConfig(process.env)?.deviceId===id;
+  const tbCapable=tb&&b.tbCapable===true&&b.tbCompactCapable===true&&b.tbArchiveCapable===true&&b.tbCompanyCode==='7000';
+  const tbRevisionCapable=tbCapable&&tbRevisionEnabled()&&b.tbRevisionCapable===true;
+  if(b.kind===TB_EXTRACT_KIND){
+    if(!tb)throw new AgentError('Sinkronisasi TB belum aktif untuk perangkat ini.',404);
+    return reply(await handleTbAgent(id,b));
+  }
   const settle=actualConfig();
   const cfg=settle?.deviceId===id?settle:null;
   if(b.action==='listJobs'){
@@ -34,7 +45,9 @@ export async function POST(req:NextRequest){
     requestedAt:job.createdAt.toISOString(),
    }));
    const settlement=cfg?await actualDesktopHistory(prisma,cfg).catch(()=>[]):[];
-   const merged=[...hpp,...settlement.map(job=>({
+   const tbJobs=tb?await tbHistory(prisma,id):[];
+   const merged=[...hpp,...tbJobs.map(job=>({kind:TB_EXTRACT_KIND,year:job.fiscalYear,period:job.fiscalPeriod,
+    status:job.status,requestedAt:job.createdAt.toISOString()})),...settlement.map(job=>({
     // Current installed panel uses a plain fallback label for new job kinds.
     kind:'Settlement SAP',year:job.year,period:job.period,
     status:job.status==='POSTING'?'RUNNING':job.status==='DONE'
@@ -54,8 +67,9 @@ export async function POST(req:NextRequest){
     if(active.count!==1)throw new AgentError('Unauthorized',401);
     const hpp=await tx.hppSyncJob.findFirst({where:{deviceId:id,status:'QUEUED'},select:{createdAt:true},orderBy:{createdAt:'asc'}});
     const actual=cfg?await actualDesktopState(tx,cfg):null;
-    const settlementIsFirst=!!actual?.oldest&&(!hpp||new Date(actual.oldest).valueOf()<hpp.createdAt.valueOf());
-    return {ok:true,hasQueued:!!hpp||!!actual?.oldest,nextKind:actual?.active?null:settlementIsFirst?'SETTLEMENT_ACTUAL':hpp?'HPP_EXTRACT':null};
+    const tbQueue=tb?await tbState(tx,id,tbCapable,tbRevisionCapable):null;
+    const hppRunning=tb?(await tx.hppSyncJob.count({where:{deviceId:id,status:'RUNNING',leaseUntil:{gt:now}}}))>0:false;
+    return {ok:true,...desktopQueueDecision({hpp:{oldest:hpp?.createdAt,active:hppRunning},settlement:actual,tb:tbQueue,tbCapable})};
    });
    return reply(result);
   }
@@ -67,9 +81,15 @@ export async function POST(req:NextRequest){
     await tx.hppSyncJob.updateMany({where:{deviceId:id,status:'RUNNING',leaseUntil:{lte:now}},data:{status:'FAILED',errorCode:'LEASE_EXPIRED',completedAt:now,leaseHash:null,leaseUntil:null}});
     if(await tx.hppSyncJob.count({where:{deviceId:id,status:'RUNNING'}}))return {job:null};
     const job=await tx.hppSyncJob.findFirst({where:{deviceId:id,status:'QUEUED'},orderBy:{createdAt:'asc'}});
-    if(!job)return {job:null};
     const actual=cfg?await actualDesktopState(tx,cfg):null;
-    if(actual?.active||(actual?.oldest&&new Date(actual.oldest).valueOf()<job.createdAt.valueOf()))return {job:null};
+    const tbQueue=tb?await tbState(tx,id,tbCapable,tbRevisionCapable):null;
+    const pick=desktopQueueDecision({hpp:{oldest:job?.createdAt},settlement:actual,tb:tbQueue,tbCapable});
+    if(pick.nextKind===TB_EXTRACT_KIND){
+      const candidate=await claimTb(tx,id,true,tbRevisionCapable);
+      if(candidate)await tx.desktopAgentDevice.update({where:{id},data:{runtimeState:'RUNNING'}});
+      return {job:candidate};
+    }
+    if(!job||pick.nextKind!=='HPP_EXTRACT')return {job:null};
     const lease=secret(),until=new Date(now.getTime()+AGENT_LEASE_MS);
     const updated=await tx.hppSyncJob.updateMany({where:{id:job.id,status:'QUEUED'},data:{status:'RUNNING',startedAt:now,leaseHash:sha(lease),leaseUntil:until}});
     if(updated.count!==1)throw new AgentError('Job conflict',409);

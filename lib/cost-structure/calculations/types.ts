@@ -29,6 +29,7 @@ export type ResolvedSourceLine = {
 
 export type ResolvedAdjustment = {
   adjustmentId: number;
+  impactKind?: 'NATURE' | 'HPP_BASIS_AND_NATURE';
   costGroupId: number;
   groupCode: string;
   natureId: number;
