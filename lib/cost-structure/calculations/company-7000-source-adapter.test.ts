@@ -246,4 +246,43 @@ test('Company 7000 local SAP workbook lands as a compact review candidate withou
   assert.equal(packet.body.companyTotal,expected.companyTotal.toFixed(2));
   assert.equal(packet.body.groupTotals.find(x=>x.group==='HPP')?.amount,'1000.00');
   assert.ok(packet.body.auditRows.some(x=>x.source==='AUDIT_DERIV'));
+  const solarDetail = packet.body.detail.filter(x=>x.gl==='62140001');
+  assert.equal(solarDetail.length,1);
+  assert.equal(solarDetail[0].finalAmount,'17.00');
+  const archive = JSON.parse(packet.evidenceJson) as { evidence: { key:string; reference:{ solarSupport?:{ additive:boolean; amount:string } } }[] };
+  const trace = archive.evidence.find(x=>x.key===solarDetail[0].key)?.reference.solarSupport;
+  assert.equal(trace?.additive,true);
+  assert.equal(trace?.amount,'7');
+});
+
+test('November 7000 includes verified CKM3N Solar once on GL 62140001 without increasing total HPP', () => {
+  const data = fixture();
+  data.fiscalPeriod = 11;
+  const baselineRow = data.rows.find(r => r.logicalSourceCode === 'TB' && r.coaCode === '62140001')!;
+  baselineRow.amount = new Prisma.Decimal('1350');
+  const adumTarget = data.natures.find(n => n.groupCode === 'ADUM' && n.calculationType === 'MAPPED')!;
+  data.rows.push({...baselineRow, id: 9860, coaId: 9860, logicalSourceCode: 'CC_ADUM', amount: new Prisma.Decimal('115')});
+  data.mappings.push({
+    id: 9860, coaId: 9860, sourceLogicalCode: 'CC_ADUM', groupCode: 'ADUM',
+    costGroupId: adumTarget.costGroupId, natureId: adumTarget.natureId, natureCode: adumTarget.natureCode,
+    targetActive: true, mappingAction: 'INCLUDE', natureCalculationType: 'MAPPED',
+  });
+  const solar = data.rows.find(r => r.logicalSourceCode === 'SOLAR_PP_ORDER')!;
+  solar.rawData = { MATERIAL: '112-200001', PLANT: '7702', 'COST ELEMENT TEXT': 'Consumption for Single-Level Orders', 'VALUE IN OBJ CRCY': '0' };
+  const before = calculateCompany7000(buildCompany7000Input(data));
+  solar.rawData = { ...solar.rawData as object, 'VALUE IN OBJ CRCY': '6400', 'TOTAL QUANTITY': '350' };
+  const after = calculateCompany7000(buildCompany7000Input(data));
+  const lines = after.actualLines.filter(l => l.coaId === baselineRow.coaId);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].finalAmount.toFixed(2), '7635.00');
+  assert.ok((lines[0].sourceReference?.sourceRowIds as number[]).includes(solar.id));
+  assert.equal((lines[0].sourceReference?.solarSupport as { differenceAgainstTbAllocation: string }).differenceAgainstTbAllocation, '-6400');
+  const amount = (r: typeof after) => r.natureTotals.find(n => n.natureCode === 'H06')!.amount;
+  assert.equal(amount(after).sub(amount(before)).toFixed(2), '6400.00');
+  assert.equal(after.formulaResults.inventoryDifference.sub(before.formulaResults.inventoryDifference).toFixed(2), '-6400.00');
+  assert.equal(after.groupTotals.HPP.toFixed(2), before.groupTotals.HPP.toFixed(2));
+  assert.equal(baselineRow.amount.toFixed(2), '1350.00');
+  assert.equal(after.controls.find(c => c.resultCode === 'HPP_NATURE_RECONCILIATION')?.difference.toFixed(2), '0.00');
+  data.rows.push({ ...solar, id: 9861 });
+  assert.throws(() => buildCompany7000Input(data), /missing or ambiguous/);
 });

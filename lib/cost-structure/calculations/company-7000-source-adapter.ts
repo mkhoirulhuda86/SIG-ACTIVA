@@ -376,6 +376,17 @@ export function buildCompany7000Input(input: Company7000AdapterInput): Company70
         pasarIncrease:transfer.release.toString()}:{}));
   }
 
+  // R1 adds the single verified CKM3N amount to GL 62140001 production only.
+  // The Company 7000 engine keeps total HPP anchored to the TB and recalculates H16.
+  const solarCoa = '62140001';
+  const solarRows = rowsFor(input, 'SOLAR_PP_ORDER').filter((row) => normalized(rawValue(row, 'Material')) === '112 200001' &&
+    normalized(rawValue(row, 'Plant')) === '7702' &&
+    ['CONSUMPTION PRODUCTION CKM3N', 'CONSUMPTION FOR SINGLE LEVEL ORDERS'].includes(normalized(rawValue(row, 'Cost element text'))));
+  if (solarRows.length !== 1) throw new Error('SOLAR_PP_ORDER support record 112-200001 / 7702 is missing or ambiguous.');
+  const solarAmount = money(decimal(rawValue(solarRows[0], 'Value in Obj Crcy', 'Amount'), 'SOLAR_PP_ORDER Value in Obj Crcy'));
+  if (!solarAmount.isFinite() || solarAmount.lt(0)) throw new Error('SOLAR_PP_ORDER valuation must be finite and non-negative.');
+  if (!tb.has(solarCoa)) throw new Error('HPP allocation COA 62140001 for SOLAR_PP_ORDER support is missing.');
+
   for (const coa of [...tb.keys()].filter((value) => value.startsWith('6'))) {
     const base = tb.get(coa)!;
     const adumAmount = adum.get(coa)?.amount ?? zero();
@@ -385,9 +396,13 @@ export function buildCompany7000Input(input: Company7000AdapterInput): Company70
     const pasarAmount = transfer?rawPasarAmount.add(transfer.release):(oaPasarAllocation?.amount ?? rawPasarAmount);
     const drv=detailedDerivative.get(coa);
     const derivative = drv?.amount??(coa==='68140005'?oa.derivative.amount:zero());
-    const amount = money(base.amount.sub(adumAmount).sub(pasarAmount).sub(derivative));
+    const baseAmount = money(base.amount.sub(adumAmount).sub(pasarAmount).sub(derivative));
+    const usesSolar = coa === solarCoa;
+    const amount = usesSolar ? money(baseAmount.add(solarAmount)) : baseAmount;
     const classifier = { ...base.rows[0], coaId: base.coaId };
     const mapping = resolveMapping(input, 'CC_PROD', classifier, 'HPP', amount);
+    if (usesSolar && !solarAmount.isZero() && (!mapping || mapping.mappingAction === 'EXCLUDE' || mapping.natureCode !== 'H06'))
+      throw new Error('Solar GL 62140001 requires the active HPP H06 mapping.');
     if (!mapping || mapping.mappingAction === 'EXCLUDE' || amount.isZero()) continue;
     const refs = uniqueRows([
       ...base.rows,
@@ -396,9 +411,21 @@ export function buildCompany7000Input(input: Company7000AdapterInput): Company70
       ...(oaPasarAllocation?.rows ?? []),
       ...(transfer?[transfer.row]:[]),
       ...(drv?[drv.row]:(coa==='68140005'?oa.derivative.rows:[])),
+      ...(usesSolar ? solarRows : []),
     ]);
     sourceLines.push(makeLine(classifier, mapping, amount, 'BASE_HPP_BY_COA_7000', refs, {
       tb: base.amount.toString(),
+      ...(usesSolar ? { solarSupport: {
+        ruleCode: 'SOLAR_PP_ORDER_SUPPORT_7000',
+        amount: solarAmount.toString(),
+        sourceRowIds: solarRows.map((row) => row.id),
+        additive: true,
+        hppBeforeSolar: baseAmount.toString(),
+        hppAfterSolar: amount.toString(),
+        differenceAgainstTbAllocation: baseAmount.sub(amount).toString(),
+        excelReference: 'solar PP order!J18',
+        components: solarRows.map(rowComponent),
+      } } : {}),
       adum: adumAmount.toString(),
       pasarRaw: rawPasarAmount.toString(),
       pasarFinal: pasarAmount.toString(),
@@ -458,16 +485,6 @@ export function buildCompany7000Input(input: Company7000AdapterInput): Company70
     coalInbound: sum(selectedCoal.inbound.map(x=>x.amount)).toString(),
     direction: 'REMOVE_COAL_FROM_OTHER_FUEL',
   }));
-
-  const solarRows = rowsFor(input, 'SOLAR_PP_ORDER').filter((row) => normalized(rawValue(row, 'Material')) === '112 200001' && normalized(rawValue(row, 'Plant')) === '7702' && normalized(rawValue(row, 'Cost element text')).includes('CONSUMPTION PRODUCTION CKM3N'));
-  if (solarRows.length !== 1) throw new Error('SOLAR_PP_ORDER support record 112-200001 / 7702 is missing or ambiguous.');
-  const solarAmount = decimal(rawValue(solarRows[0], 'Value in Obj Crcy', 'Amount'), 'SOLAR_PP_ORDER Value in Obj Crcy');
-  const solarLine = sourceLines.find((line) => line.coaCode === '62140001');
-  if (!solarLine) throw new Error('HPP allocation COA 62140001 for SOLAR_PP_ORDER support is missing.');
-  solarLine.sourceReference = {
-    ...solarLine.sourceReference,
-    solarSupport: { ruleCode: 'SOLAR_PP_ORDER_SUPPORT_7000', amount: solarAmount.toString(), sourceRowIds: solarRows.map((row) => row.id), additive: false, components: solarRows.map(rowComponent) },
-  };
 
   const clinkerRows = rowsFor(input, 'CLINKER_PURCHASE').filter((row) => row.sourceRowNumber >= 63 && row.sourceRowNumber <= 69);
   if (clinkerRows.length !== 7) throw new Error('CLINKER_PURCHASE F63:F69 dependency is incomplete.');
