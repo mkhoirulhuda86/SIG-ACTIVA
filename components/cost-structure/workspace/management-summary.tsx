@@ -1,8 +1,8 @@
 import Link from 'next/link';
-import { ArrowLeftRight, BarChart3, CalendarClock, CircleAlert } from 'lucide-react';
+import { ArrowLeftRight, BarChart3, CalendarClock, ChevronDown, CircleAlert } from 'lucide-react';
 import { formatIdr, formatPercent, periodLabel } from '@/components/cost-fluctuation/analysis/formatting';
 import { loadManagementComparison, loadTrend } from '@/lib/cost-fluctuation/ui/management-data';
-import { basisLabels, workspaceHref, type WorkspaceBasis, type WorkspacePeriod } from '@/lib/cost-fluctuation/ui/workspace';
+import { basisLabels, moneyCents, waterfallChangeScale, workspaceHref, type WorkspaceBasis, type WorkspacePeriod } from '@/lib/cost-fluctuation/ui/workspace';
 import { resolveComparisonMonths } from '@/lib/cost-fluctuation/analysis/periods';
 import type { ComparisonType, MonthRef } from '@/lib/cost-fluctuation/analysis/types';
 
@@ -54,26 +54,58 @@ export async function CostComparison({ period, periods, comparison,basis }: { pe
       <section className={`${panel} lg:col-span-2`}><h2 className="flex items-center gap-2 font-semibold"><CalendarClock aria-hidden="true" className="h-4 w-4"/>Pembanding {comparison} belum tersedia</h2><p className="mt-2 text-sm text-muted-foreground">{model.state==='error'?'Data perbandingan belum bisa diverifikasi. Angka selisih tidak ditampilkan.':model.missing.length?`${model.state==='basis-unavailable'?'Sumber Derivatif belum tersedia':'TB final belum lengkap'}: ${model.missing.map(label).join(', ')}.`:'Periode pembanding tidak dapat digunakan.'}</p><Link prefetch={false} href={workspaceHref('/cost-structure/upload',context)} className="mt-3 inline-block text-sm font-semibold text-primary hover:underline">Periksa data TB</Link></section>
     </div>;
   }
-  const waterfall=model.waterfall;
-  const points=(waterfall??[]).flatMap(item=>[Number(item.start),Number(item.end)]);
-  const min=Math.min(0,...points),max=Math.max(0,...points),span=max-min||1;
+  const changes=model.waterfall?.filter(row=>!row.total)??[];
+  const scale=waterfallChangeScale(model.previous,changes);
+  const periodRange=(months:MonthRef[])=>months.length>1?`${label(months[0])} – ${label(months[months.length-1])}`:label(months[0]);
+  const currentLabel=periodRange(compare.current),previousLabel=periodRange(compare.comparison);
+  const signed=(value:string)=>`${moneyCents(value)>BigInt(0)?'+':''}${formatIdr(value)}`;
   return <div className="space-y-4">
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       <Metric name={comparison==='YTD'?'Total biaya YTD':'Total biaya'} value={formatIdr(model.current)} detail={`${basisLabels[basis]} · ${model.label}`}/>
-      <Metric name="Biaya pembanding" value={formatIdr(model.previous)} detail={comparison}/>
+      <Metric name="Biaya pembanding" value={formatIdr(model.previous)} detail={previousLabel}/>
       <Metric name="Perubahan biaya" value={formatIdr(model.variance)} detail={formatPercent(model.variancePercent,model.variancePercentStatus)} className={tone(model.variance)}/>
       <Metric name="Jenis biaya material tanpa penjelasan" value={model.unevaluated&&model.unexplained===0?'—':String(model.unexplained)} detail={`${model.explained} sudah dijelaskan${model.unevaluated?` · ${model.unevaluated} belum bisa dinilai`:''}`} href={workspaceHref('/cost-fluctuation',context,{followUp:'1'})}/>
     </div>
     <section className={panel} aria-labelledby="waterfall-title">
-      <div className="flex flex-wrap items-start justify-between gap-2"><div><h2 id="waterfall-title" className="flex items-center gap-2 font-semibold"><BarChart3 aria-hidden="true" className="h-4 w-4"/>Penyumbang perubahan biaya</h2><p className="mt-1 text-xs text-muted-foreground">Waterfall · kelompok biaya dengan dampak terbesar · klik kelompok untuk telusuri</p></div><Link prefetch={false} href={workspaceHref('/cost-fluctuation',context)} className="inline-flex items-center gap-2 text-sm font-semibold text-primary hover:underline"><ArrowLeftRight className="h-4 w-4" aria-hidden="true"/>Buka analisis</Link></div>
-      {!waterfall?<p className="mt-4 flex items-center gap-2 rounded-md bg-muted p-3 text-sm"><CircleAlert className="h-4 w-4 shrink-0"/>Kelompok tidak merekonsiliasi tepat ke total. Lihat rincian analisis.</p>:<div className="mt-4 space-y-2">
-        {waterfall.map((item,i)=>{
-          const start=Number(item.start),end=Number(item.end),left=(Math.min(start,end)-min)*100/span,width=Math.abs(end-start)*100/span;
-          const body=<><span className="min-w-0 break-words font-medium">{item.label}</span><span className="relative h-6 overflow-hidden rounded bg-muted/70"><span className={`absolute top-0 h-full rounded ${item.total?'bg-slate-500':end>start?'bg-rose-600':'bg-emerald-600'}`} style={{left:`${left}%`,width:`${width}%`}}/></span><span className={`text-right font-semibold tabular-nums ${item.total?'':tone(item.variance)}`}>{formatIdr(item.variance)}</span></>;
-          const style='grid gap-2 rounded-md px-2 py-1.5 text-xs sm:grid-cols-[minmax(7rem,1fr)_minmax(7rem,2fr)_minmax(9rem,1fr)] sm:items-center';
-          return item.key?<Link key={item.key} prefetch={false} href={workspaceHref('/cost-fluctuation',context,{group:item.key})} className={`${style} hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary`}>{body}</Link>:<div className={style} key={i}>{body}</div>;
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 id="waterfall-title" className="flex items-center gap-2 font-semibold"><BarChart3 aria-hidden="true" className="h-4 w-4"/>Penyumbang perubahan biaya</h2>
+          <p className="mt-1 text-xs text-muted-foreground">Setiap batang menunjukkan selisih biaya per kelompok, bukan totalnya. Buka kelompok untuk melihat subbiaya.</p>
+        </div>
+        <Link prefetch={false} href={workspaceHref('/cost-fluctuation',context)} className="inline-flex items-center gap-2 text-sm font-semibold text-primary hover:underline"><ArrowLeftRight className="h-4 w-4" aria-hidden="true"/>Buka analisis</Link>
+      </div>
+      {!model.waterfall?<p className="mt-4 flex items-center gap-2 rounded-md bg-muted p-3 text-sm"><CircleAlert className="h-4 w-4 shrink-0"/>Kelompok tidak merekonsiliasi tepat ke total. Lihat rincian analisis.</p>:<div className="mt-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted p-3 text-sm">
+          <span>Pembanding · {previousLabel}</span><strong className="tabular-nums">{formatIdr(model.previous)}</strong>
+        </div>
+        {changes.length===0?<p className="px-2 text-sm text-muted-foreground">Tidak ada perubahan bersih per kelompok biaya.</p>:changes.map((item,i)=>{
+          const group=model.groups.find(group=>group.key===item.key)!;
+          const bar=scale.rows[i];
+          const reconciled=group.parts.reduce((sum,part)=>sum+moneyCents(part.variance),BigInt(0))===moneyCents(item.variance);
+          return <details key={item.key} className="group rounded-md border border-border">
+            <summary className="grid min-h-12 cursor-pointer list-none grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 rounded-md px-3 py-2 text-sm hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-primary sm:grid-cols-[minmax(7rem,1fr)_minmax(6rem,2fr)_auto] [&::-webkit-details-marker]:hidden">
+              <span className="flex min-w-0 items-center gap-2 break-words font-semibold"><ChevronDown aria-hidden="true" className="size-4 shrink-0 transition-transform group-open:rotate-180"/><span className="min-w-0">{item.label}</span></span>
+              <span className="relative order-last col-span-2 h-4 rounded bg-muted/70 sm:order-none sm:col-span-1" aria-hidden="true">
+                <span className="absolute inset-y-0 z-10 border-l border-dashed border-muted-foreground/70" style={{left:`${scale.baseline}%`}}/>
+                <span className={`absolute inset-y-0 rounded ${moneyCents(item.variance)>BigInt(0)?'bg-rose-600':'bg-emerald-600'}`} style={{left:`${bar.left}%`,width:`${bar.width}%`}}/>
+              </span>
+              <span className={`text-right font-semibold tabular-nums ${tone(item.variance)}`}>{signed(item.variance)}</span>
+            </summary>
+            <div className="space-y-2 border-t px-3 py-3">
+              <dl className="flex flex-wrap gap-x-5 gap-y-2 text-xs"><div><dt className="text-muted-foreground">{previousLabel}</dt><dd className="font-medium tabular-nums">{formatIdr(group.previous)}</dd></div><div><dt className="text-muted-foreground">{currentLabel}</dt><dd className="font-medium tabular-nums">{formatIdr(group.current)}</dd></div></dl>
+              {group.parts.length>0?<ul className="divide-y text-sm" aria-label={`Subbiaya ${item.label}`}>{group.parts.map(part=><li key={part.key} className="py-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><span className="font-medium">{part.label}</span><span className={`font-semibold tabular-nums ${tone(part.variance)}`}>{signed(part.variance)}</span></div>
+                <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums text-muted-foreground"><span>{previousLabel}: {formatIdr(part.previous)}</span><span>{currentLabel}: {formatIdr(part.current)}</span></div>
+              </li>)}</ul>:<p className="text-xs text-muted-foreground">Rincian subbiaya belum tersedia.</p>}
+              {!!group.parts.length&&!reconciled&&<p className="text-xs text-muted-foreground">Rincian yang tersedia tidak menjumlah tepat ke selisih kelompok.</p>}
+              <Link prefetch={false} href={workspaceHref('/cost-fluctuation',context,{group:item.key})} className="inline-block text-xs font-semibold text-primary hover:underline">Lihat analisis kelompok hingga GL</Link>
+            </div>
+          </details>;
         })}
-        <p className="px-2 pt-2 text-xs text-muted-foreground">Merah: kenaikan biaya · hijau: penurunan · abu-abu: total.</p>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted p-3 text-sm">
+          <span>Periode dipilih · {currentLabel}</span><strong className="tabular-nums">{formatIdr(model.current)}</strong>
+        </div>
+        {changes.length>0&&<p className="px-2 text-xs text-muted-foreground">Garis putus-putus = titik awal pembanding. Skala grafik hanya untuk perubahan kumulatif. Merah: kenaikan · hijau: penurunan.</p>}
       </div>}
     </section>
   </div>;

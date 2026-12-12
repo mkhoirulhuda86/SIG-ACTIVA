@@ -71,6 +71,26 @@ export function buildWaterfall(base: string, current: string, drivers: Driver[],
   ];
 }
 
+// Plot running changes relative to the comparison total, not from Rp0.
+export function waterfallChangeScale(base: string, rows: { start: string; end: string }[]) {
+  const baseline = moneyCents(base);
+  const offsets = rows.map(row => ({ start: moneyCents(row.start) - baseline, end: moneyCents(row.end) - baseline }));
+  const bounds = offsets.reduce(({ min, max }, { start, end }) => ({
+    min: [min, start, end].reduce((a, b) => a < b ? a : b),
+    max: [max, start, end].reduce((a, b) => a > b ? a : b),
+  }), { min: zero, max: zero });
+  const flat = bounds.max === bounds.min;
+  const position = (value: bigint) => flat ? 50 : Number(value - bounds.min) * 100 / Number(bounds.max - bounds.min);
+  return {
+    baseline: position(zero),
+    rows: offsets.map(({ start, end }) => ({
+      left: position(start < end ? start : end),
+      width: flat ? 0 : Number(magnitude(end - start)) * 100 / Number(bounds.max - bounds.min),
+      runningChange: centsMoney(end),
+    })),
+  };
+}
+
 export function parseAccountEvidenceKey(key: string | null) {
   const match=/^basis:(SI|GHOPO):group:([1-9]\d{0,9}):nature:([1-9]\d{0,9}):coa:([1-9]\d{0,9})$/.exec(key??'');
   if(!match) return null;

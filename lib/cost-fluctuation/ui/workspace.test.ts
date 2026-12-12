@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildWaterfall, parseAccountEvidenceKey, readWorkspaceContext, trailingMonths, workspaceHref } from './workspace';
+import { buildWaterfall, parseAccountEvidenceKey, readWorkspaceContext, trailingMonths, waterfallChangeScale, workspaceHref } from './workspace';
 
 const periods=[
   {id:7,companyCode:'7000',fiscalYear:2026,fiscalPeriod:11},
@@ -50,4 +50,34 @@ test('2000 is always SI; company 7000 may choose combined, GHoPO or Derivatif',(
   assert.equal(separate.basis,'DERIV');
   assert.equal(workspaceHref('/cost-fluctuation',separate),'/cost-fluctuation?company=7000&periodId=7&comparison=YOY&basis=DERIV');
   assert.equal(readWorkspaceContext({company:'7000',basis:'SI'},periods).basis,'COMBINED');
+});
+
+
+test('large synthetic GHoPO changes reconcile and are visible without plotting the absolute totals',()=>{
+  const base='500000000000.00';
+  const total='502000000000.00';
+  const waterfall=buildWaterfall(base,total,[
+    {key:'pasar',label:'PASAR',variance:'10000000000.00'},
+    {key:'hpp',label:'HPP',variance:'-7400000000.00'},
+    {key:'adum',label:'ADUM',variance:'-600000000.00'},
+  ]);
+  assert.ok(waterfall);
+  const chart=waterfallChangeScale(base,waterfall.filter(row=>!row.total));
+  assert.equal(chart.baseline,0);
+  assert.deepEqual(chart.rows.map(row=>row.runningChange),['10000000000.00','2600000000.00','2000000000.00']);
+  assert.equal(chart.rows[0].width,100);
+  assert.ok(chart.rows[1].width>=74);
+  assert.ok(chart.rows[2].width>5);
+});
+
+test('relative change scale supports negative excursions and avoids double precision loss',()=>{
+  const base='9007199254740993.11';
+  assert.deepEqual(waterfallChangeScale(base,[
+    {start:base,end:'9007199254740993.09'},
+    {start:'9007199254740993.09',end:'9007199254740993.12'},
+  ]),{baseline:200/3,rows:[
+    {left:0,width:200/3,runningChange:'-0.02'},
+    {left:0,width:100,runningChange:'0.01'},
+  ]});
+  assert.deepEqual(waterfallChangeScale(base,[]),{baseline:50,rows:[]});
 });

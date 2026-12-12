@@ -6,7 +6,7 @@ import CostStructureDashboard from '../cost-structure-dashboard';
 import { WorkspaceNavigation } from '@/components/cost-structure/workspace/navigation';
 import { periodLabel, formatIdr } from '@/components/cost-fluctuation/analysis/formatting';
 import { getActiveCostCompanies } from '@/lib/cost-structure/master-data';
-import { productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
+import { matchesProductionTbScope, productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
 import { isCostStructureAuthorized, verifyCostStructureReadSession } from '@/lib/cost-structure/auth';
 import { getSessionCookieName } from '@/lib/session';
 import { prisma } from '@/lib/prisma';
@@ -28,7 +28,11 @@ export default async function CostStructureUploadPage({ searchParams }: { search
   const canPrepare=!!user&&isCostStructureAuthorized(user.role,'PREPARE');
   const canReview=!!user&&isCostStructureAuthorized(user.role,'REVIEW');
   const canAdmin=!!user&&isCostStructureAuthorized(user.role,'ADMIN');
-  const agentEnabled=canPrepare&&!!productionTbArchiveConfig(process.env);
+  const archiveConfig=productionTbArchiveConfig(process.env);
+  const agentEnabled=canPrepare&&!!archiveConfig;
+  const agentDisabledReason=!canPrepare?'Akun ini tidak memiliki akses untuk meminta penarikan TB.':process.env.VERCEL_ENV==='preview'
+    ?'Preview tidak mengirim job ke SAP Production. Penarikan nyata tersedia di menu Kelola TB pada Production.'
+    :'Penarikan belum aktif di lingkungan ini.';
   const query=await searchParams;
   const periods=await prisma.costPeriod.findMany({
     select:{id:true,fiscalYear:true,fiscalPeriod:true,status:true,activeCalculationRunId:true,company:{select:{companyCode:true,companyName:true}},
@@ -47,7 +51,7 @@ export default async function CostStructureUploadPage({ searchParams }: { search
     select:{uploads:{orderBy:{version:'desc'},select:{id:true,version:true,originalFileName:true,uploadedAt:true,isActiveVersion:true,status:true,storageProvider:true}},adjustments:{orderBy:{id:'desc'},select:{id:true,amount:true,status:true,reason:true,costGroup:{select:{name:true}},nature:{select:{name:true}}}}},
   }):null;
   const source=(value?:string)=>value==='TB_SAP_ARCHIVE'?'SAP · Desktop Agent':value==='SUPABASE_STORAGE'?'Unggah TB final':value?'Arsip lama':'Belum tersedia';
-  const downloadable=(value:string)=>value==='TB_SAP_ARCHIVE'||value==='SUPABASE_STORAGE';
+  const sapArchiveAvailable=!!(archiveConfig&&chosen&&matchesProductionTbScope({companyCode:chosen.company.companyCode,fiscalYear:chosen.fiscalYear,fiscalPeriod:chosen.fiscalPeriod}));
 
   return <CostModuleFrame title="Kelola TB" contentClassName="p-4 sm:p-6 lg:p-8">
     <div className="mx-auto max-w-7xl space-y-5">
@@ -56,11 +60,12 @@ export default async function CostStructureUploadPage({ searchParams }: { search
         <div><h2 className="text-lg font-semibold">{view==='period'&&chosen?`TB ${chosen.company.companyCode} · ${periodLabel(chosen.fiscalYear,chosen.fiscalPeriod)}`:view==='upload'?'Unggah TB final':view==='archive'?'Pengelolaan arsip':'Daftar TB per periode'}</h2><p className="text-sm text-muted-foreground">Pantau kesiapan data dan akses versi yang digunakan untuk analisis.</p></div>
         <div className="flex flex-wrap gap-2">
           {view!=='list'&&<Link href={href()} prefetch={false} className={button}>Kembali ke daftar TB</Link>}
-          {view==='list'&&agentEnabled&&<TbSyncPanel compact initialCompany={context.company}/>}
+          {view==='list'&&(agentEnabled?<TbSyncPanel compact initialCompany={context.company}/>:<button type="button" disabled aria-describedby="tb-sap-disabled" className={`${button} cursor-not-allowed opacity-60`}><CloudDownload className="h-4 w-4" aria-hidden="true"/>Tarik dari SAP</button>)}
           {view==='list'&&canPrepare&&<Link href={href({view:'upload'})} prefetch={false} className={button}><FileUp className="h-4 w-4" aria-hidden="true"/>Unggah TB final</Link>}
           {view==='list'&&canAdmin&&<Link href={href({view:'archive'})} prefetch={false} className={button}>Kelola arsip</Link>}
         </div>
       </div>
+      {view==='list'&&!agentEnabled&&<p id="tb-sap-disabled" className="text-sm text-muted-foreground">{agentDisabledReason}</p>}
       {view==='upload'||view==='archive'?<UploadWorkspace companies={companies.map(c=>({companyCode:c.companyCode,name:c.companyName}))} mode={view} initialCompany={context.company} initialPeriod={chosen}/>:view==='period'&&chosen?
         <>
           <div className="flex flex-wrap gap-3 rounded-xl border bg-card p-4 text-sm"><span className="font-semibold">{statusLabel(chosen.status)}</span><span className="text-muted-foreground">{source(chosen.uploads[0]?.storageProvider)}</span>{chosen.uploads[0]&&<span>Versi aktif v{chosen.uploads[0].version}</span>}</div>
@@ -70,7 +75,8 @@ export default async function CostStructureUploadPage({ searchParams }: { search
               <span className="min-w-0 break-words"><strong>v{upload.version}{upload.isActiveVersion?' · Aktif':''}</strong> · {upload.originalFileName}<span className="block text-xs text-muted-foreground">{source(upload.storageProvider)} · {statusLabel(upload.status)} · {new Intl.DateTimeFormat('id-ID',{dateStyle:'medium',timeZone:'Asia/Jakarta'}).format(upload.uploadedAt)}</span></span>
               <span className="flex flex-wrap gap-2">
                 {upload.storageProvider!=='TB_SAP_ARCHIVE'&&<Link href={`/cost-structure/upload/${upload.id}`} prefetch={false} className={button}>Rincian unggahan</Link>}
-                {downloadable(upload.storageProvider)&&<a href={`/api/cost-structure/uploads/${upload.id}/workbook`} className={button}><ArrowDownToLine className="h-4 w-4" aria-hidden="true"/>Unduh TB utuh</a>}
+                {(upload.storageProvider==='SUPABASE_STORAGE'||(upload.storageProvider==='TB_SAP_ARCHIVE'&&sapArchiveAvailable))&&<a href={`/api/cost-structure/uploads/${upload.id}/workbook`} className={button}><ArrowDownToLine className="h-4 w-4" aria-hidden="true"/>Unduh TB utuh</a>}
+                {upload.storageProvider==='TB_SAP_ARCHIVE'&&!sapArchiveAvailable&&<span className="self-center text-xs text-muted-foreground">Unduh arsip SAP tidak tersedia di lingkungan ini.</span>}
               </span>
             </li>)}</ul>}
           </section>

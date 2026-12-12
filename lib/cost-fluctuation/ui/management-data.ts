@@ -90,8 +90,12 @@ export async function loadManagementComparison(periodId:number,comparison:Compar
   };
   visit(root);
   const bases=root.nodeType==='ANALYSIS_BASIS'?[root]:(root.children??[]);
-  const drivers=bases.flatMap(basis=>(basis.children??[]).filter(group=>group.nodeType==='COST_GROUP').map(group=>({
+  const groups=bases.flatMap(basis=>(basis.children??[]).filter(group=>group.nodeType==='COST_GROUP').map(group=>({
     key:group.key,label:bases.length>1?`${basis.code} · ${group.label}`:group.label,variance:group.varianceAmount,
+    current:group.currentAmount,previous:group.comparisonAmount,
+    parts:(group.children??[]).filter(part=>part.nodeType==='NATURE').map(part=>({
+      key:part.key,label:part.label,current:part.currentAmount,previous:part.comparisonAmount,variance:part.varianceAmount,
+    })),
   })));
-  return {state:'available' as const,label:analysis.comparisonLabel,current:root.currentAmount,previous:root.comparisonAmount,variance:root.varianceAmount,variancePercent:root.variancePercent,variancePercentStatus:root.variancePercentStatus,unexplained,explained,unevaluated,waterfall:buildWaterfall(root.comparisonAmount,root.currentAmount,drivers)};
+  return {state:'available' as const,label:analysis.comparisonLabel,current:root.currentAmount,previous:root.comparisonAmount,variance:root.varianceAmount,variancePercent:root.variancePercent,variancePercentStatus:root.variancePercentStatus,unexplained,explained,unevaluated,groups,waterfall:buildWaterfall(root.comparisonAmount,root.currentAmount,groups.map(({key,label,variance})=>({key,label,variance})),groups.length)};
 }
