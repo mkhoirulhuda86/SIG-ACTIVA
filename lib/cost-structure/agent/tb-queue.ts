@@ -18,14 +18,16 @@ export const compactTbEnabled=()=>tbCompactReady(process.env);
 export const tbEnabled=()=>compactTbEnabled()||tbPreviewReady(process.env);
 export const validTbId=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(x);
 
-export async function tbState(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false) {
+export async function tbState(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,companyCode:TbJobScope['companyCode']|null=null) {
   const [row]=await tx.$queryRaw<{active:boolean;oldest:Date|null;revisionQueued:boolean}[]>`SELECT
     EXISTS(SELECT 1 FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='RUNNING' AND "leaseUntil">now()) AS active,
     (SELECT min("createdAt") FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED'
+      AND (${companyCode}::text IS NULL OR "companyCode"=${companyCode})
       AND ((NOT ${compactTbEnabled()} AND "compactPlan" IS NULL) OR (${compactCapable} AND "compactPlan" IS NOT NULL))
       AND (${revisionCapable} OR NOT COALESCE("compactPlan" ? 'workbookRevision',false))
       AND (NOT ${revisionOnly} OR "compactPlan" ? 'workbookRevision')) AS oldest,
-    EXISTS(SELECT 1 FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED' AND "compactPlan" ? 'workbookRevision') AS "revisionQueued"`;
+    EXISTS(SELECT 1 FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED'
+      AND (${companyCode}::text IS NULL OR "companyCode"=${companyCode}) AND "compactPlan" ? 'workbookRevision') AS "revisionQueued"`;
   return row??{active:false,oldest:null,revisionQueued:false};
 }
 
@@ -96,13 +98,14 @@ export async function enqueueTb(id:string, actor:number, scope:TbJobScope){
   return out;
 }
 
-export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false){
+export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,companyCode:TbJobScope['companyCode']|null=null){
   // The caller already holds the shared desktop_agent_devices row lock.
   await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET status='FAILED', "completedAt"=now(),"leaseUntil"=NULL,
     summary='{"reason":"LEASE_EXPIRED"}'::jsonb WHERE "deviceId"=${id} AND status='RUNNING' AND "leaseUntil"<=now()`;
   const lease=secret(),leaseUntil=new Date(Date.now()+25*60_000);
   const [row]=await tx.$queryRaw<(Pending & {compactPlan:TbMaster|null})[]>`UPDATE public.cost_tb_agent_jobs SET status='RUNNING',"leaseHash"=${sha(lease)},"leaseUntil"=${leaseUntil}
     WHERE id=(SELECT id FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED' AND ((NOT ${compactTbEnabled()} AND "compactPlan" IS NULL) OR (${compactCapable} AND "compactPlan" IS NOT NULL))
+       AND (${companyCode}::text IS NULL OR "companyCode"=${companyCode})
        AND (${revisionCapable} OR NOT COALESCE("compactPlan" ? 'workbookRevision',false))
        AND (NOT ${revisionOnly} OR "compactPlan" ? 'workbookRevision') ORDER BY "createdAt",id LIMIT 1)
     RETURNING id,"companyCode","fiscalYear","fiscalPeriod","createdAt","compactPlan"`;

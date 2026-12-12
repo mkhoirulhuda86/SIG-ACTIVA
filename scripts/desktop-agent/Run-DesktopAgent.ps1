@@ -5,6 +5,8 @@ param(
  [string]$TokenFile,
  [string]$SapProfilePath,
  [string]$PreviewBypassFile,
+ [string]$PreviewShareFile,
+ [string]$PreviewEndsUtc,
  [string]$SettlementConfigPath,
  [string]$SettlementWorkRoot,
  [switch]$SaveToken,
@@ -21,6 +23,7 @@ if($catalog.protocol -ne 1){throw 'Unsupported local catalog protocol.'}
 $tbEntry=$catalog.handlers.PSObject.Properties['COST_TB_EXTRACT']
 $tbCapable=$false
 $tbCompactCapable=$false
+$tbCompanyCode=$null
 if($null -ne $tbEntry){
  $tbConfig=$tbEntry.Value
  if($tbConfig.previewOrigin -cne $uri.AbsoluteUri -or $uri.Host -ieq 'sigactiva.vercel.app' -or -not $TokenFile -or -not $SapProfilePath){
@@ -29,6 +32,22 @@ if($null -ne $tbEntry){
  if($tbConfig.mode -cnotmatch '^(SAP_LIVE|LOCAL_FIXTURE)$'){throw 'Select a locally configured Cost TB adapter mode.'}
  if(-not [IO.Path]::IsPathFullyQualified([string]$tbConfig.adapterPath) -or [IO.Path]::GetExtension([string]$tbConfig.adapterPath) -ine '.ps1'){
   throw 'Cost TB requires a local PowerShell adapter.'
+ }
+ if(-not (Test-Path -LiteralPath ([string]$tbConfig.adapterPath) -PathType Leaf)){
+  throw 'Configured Cost TB adapter is missing.'
+ }
+ if($tbConfig.mode -ceq 'SAP_LIVE'){
+  $liveAdapter=Join-Path $PSScriptRoot 'Run-TbSapLiveAdapter.ps1'
+  if(-not (Test-Path -LiteralPath $liveAdapter -PathType Leaf) -or
+     (Resolve-Path -LiteralPath ([string]$tbConfig.adapterPath)).Path -ine (Resolve-Path -LiteralPath $liveAdapter).Path){
+   throw 'SAP_LIVE must use the packaged live dispatcher, not a fixture.'
+  }
+  $scopeEntry=$tbConfig.PSObject.Properties['pilotCompanyCode']
+  if($null -ne $scopeEntry){
+   if([string]$scopeEntry.Value -cnotmatch '^(2000|7000)$'){throw 'Invalid TB pilot company.'}
+   $tbCompanyCode=[string]$scopeEntry.Value
+   $null=& $liveAdapter -CheckConfiguration -PilotCompanyCode $tbCompanyCode
+  }else{$null=& $liveAdapter -CheckConfiguration}
  }
  $tbCapable=$true
  $compactEntry=$tbConfig.PSObject.Properties['engineEntry']
@@ -55,6 +74,30 @@ function Reveal([Security.SecureString]$s){
 $token=Reveal $secure
 if($token -cnotmatch '^[a-f0-9]{64}$'){throw 'Invalid token format.'}
 $headers=@{Authorization=('Bearer '+$token)}
+$previewSession=$null
+$previewDeadline=$null
+if($tbCompanyCode){
+ if(-not $PreviewEndsUtc -or $PreviewEndsUtc -cnotmatch '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$' -or -not $Once){
+  throw 'A company-scoped preview requires one run and an explicit UTC expiry.'
+ }
+ $previewDeadline=[DateTimeOffset]::ParseExact($PreviewEndsUtc,'yyyy-MM-ddTHH:mm:ssZ',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AssumeUniversal)
+ if([DateTimeOffset]::UtcNow.AddMinutes(26) -ge $previewDeadline){throw 'Insufficient approved time for the preview run.'}
+}
+if($PreviewShareFile){
+ if(-not $tbCompanyCode -or $PreviewBypassFile -or $uri.Host -cnotmatch '^sig-activa-[a-z0-9]+-hudas-projects-b6a5213c\.vercel\.app$'){
+  throw 'Use a share file only for the exact scoped preview deployment.'
+ }
+ $share=Reveal (Get-Content -LiteralPath $PreviewShareFile | ConvertTo-SecureString)
+ if($share -cnotmatch '^[A-Za-z0-9_-]{16,256}$'){throw 'Invalid preview share credential.'}
+ $previewSession=[Microsoft.PowerShell.Commands.WebRequestSession]::new()
+ $bootstrap=$uri.GetLeftPart([UriPartial]::Authority)+'/login?_vercel_share='+[Uri]::EscapeDataString($share)
+ try{
+  $null=Invoke-WebRequest -Uri $bootstrap -WebSession $previewSession -MaximumRedirection 0 -SkipHttpErrorCheck -TimeoutSec 10
+ }catch{
+  if($previewSession.Cookies.Count -eq 0){throw 'Preview access was not established.'}
+ }finally{$share=$null;$bootstrap=$null}
+ if($previewSession.Cookies.Count -eq 0){throw 'Preview access was not established.'}
+}
 if($PreviewBypassFile){
  # Optional Vercel protection bypass, provided by authorized deployment owner.
  # Local DPAPI-encrypted SecureString file, never Git or command line secret.
@@ -62,13 +105,17 @@ if($PreviewBypassFile){
  $headers['x-vercel-protection-bypass']=$bypass
 }
 function Send-Request($payload){
+ if($previewDeadline -and [DateTimeOffset]::UtcNow -ge $previewDeadline){throw 'Preview access expired.'}
  $payload.protocol=1
  $payload.tbCompactCapable=$tbCompactCapable
  $payload.tbArchiveCapable=$tbCompactCapable
  $payload.tbRevisionCapable=$tbCompactCapable
  if($tbCapable){$payload.tbCapable=$true}
+ if($tbCompanyCode){$payload.tbCompanyCode=$tbCompanyCode}
  $json=ConvertTo-Json -InputObject $payload -Depth 15 -Compress
- Invoke-RestMethod -Method Post -Uri $endpoint -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 15 -MaximumRedirection 0
+ $sessionParameters=@{}
+ if($previewSession){$sessionParameters.WebSession=$previewSession}
+ Invoke-RestMethod -Method Post -Uri $endpoint -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 15 -MaximumRedirection 0 @sessionParameters
 }
 function Send-Result($payload){
  for($i=0;$i -lt 3;$i++){
@@ -78,6 +125,7 @@ function Send-Result($payload){
 }
 
 $workRoot=Join-Path $env:LOCALAPPDATA 'SIGActiva\DesktopAgent'
+if($tbCompanyCode){$workRoot=Join-Path $env:LOCALAPPDATA 'SIGActiva\TB-Live-Staging'}
 $null=New-Item -Path $workRoot -ItemType Directory -Force
 $statusPath=Join-Path $workRoot 'status.json'
 $mutex=[Threading.Mutex]::new($false,'Local\SIGActiva-DesktopAgent-Worker')
@@ -125,6 +173,12 @@ function Write-Status([string]$state,[bool]$sapLoginNeeded=$false){
 function Heartbeat([string]$state){
  $reply=Send-Request @{action='heartbeat';state=$state}
  if($reply.ok -ne $true){throw 'HEARTBEAT_REJECTED'}
+ if($tbCompanyCode){
+  $scopeReply=$reply.PSObject.Properties['tbCompanyCode']
+  if($null -eq $scopeReply -or [string]$scopeReply.Value -cne $tbCompanyCode){
+   throw 'Staging does not advertise scoped TB polling. No job was claimed.'
+  }
+ }
  $script:lastContact=[DateTime]::UtcNow.ToString('o')
  $queued=$reply.PSObject.Properties['hasQueued']
  $script:settlementQueued=$false
@@ -182,6 +236,7 @@ try{
    }
    if($null -ne $job){
     if([string]$job.id -notmatch '^[a-f0-9-]{36}$'){throw 'Invalid job ID'}
+    if($tbCompanyCode -and $job.kind -cne 'COST_TB_EXTRACT'){throw 'Unexpected job class from scoped staging.'}
     $jobDir=Join-Path $workRoot ([string]$job.id)
     $null=New-Item -Path $jobDir -ItemType Directory -Force
     $requestPath=Join-Path $jobDir 'request.json'
@@ -193,6 +248,7 @@ try{
      if($job.kind -ceq 'COST_TB_EXTRACT'){
       if(-not $tbCapable){throw 'INVALID_OUTPUT'}
       $tb=$job.parameters
+      if($tbCompanyCode -and [string]$tb.companyCode -cne $tbCompanyCode){throw 'INVALID_OUTPUT'}
       $plan=$tb.PSObject.Properties['compactPlan']
       $revision=if($null -ne $plan){$plan.Value.PSObject.Properties['workbookRevision']}else{$null}
       if($null -eq $revision){
@@ -220,7 +276,7 @@ try{
       try{
        $deadline=[Diagnostics.Stopwatch]::StartNew()
        while(-not $tbProcess.WaitForExit(12000)){
-        if($deadline.Elapsed.TotalMinutes -ge 23){throw 'SCRIPT_TIMEOUT'}
+        if($deadline.Elapsed.TotalMinutes -ge 23 -or ($previewDeadline -and [DateTimeOffset]::UtcNow.AddMinutes(3) -ge $previewDeadline)){throw 'SCRIPT_TIMEOUT'}
         try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}
        }
        if($tbProcess.ExitCode -ne 0){throw 'SCRIPT_FAILED'}

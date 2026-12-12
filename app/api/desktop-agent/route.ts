@@ -30,6 +30,9 @@ export async function POST(req:NextRequest){
    if(b.action!=='poll'&&b.action!=='heartbeat')throw new AgentError('Invalid compact agent action',400);
    if(b.action==='heartbeat'&&!isAgentState(b.state))throw new AgentError('Invalid agent state',400);
    const capable=b.tbCapable===true&&b.tbCompactCapable===true&&(!archiveTbEnabled()||b.tbArchiveCapable===true);
+   if(b.tbCompanyCode!==undefined&&b.tbCompanyCode!=='2000'&&b.tbCompanyCode!=='7000')
+    throw new AgentError('Invalid TB pilot company scope',400);
+   const companyCode=b.tbCompanyCode==='2000'||b.tbCompanyCode==='7000'?b.tbCompanyCode:null;
    const revCapable=tbRevisionEnabled()&&capable&&b.tbRevisionCapable===true;
    const revOnly=b.action==='poll'&&b.revisionOnly===true;
    if(revOnly&&!revCapable)return reply({job:null});
@@ -37,12 +40,12 @@ export async function POST(req:NextRequest){
     const active=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{lastSeenAt:now,
       runtimeState:b.action==='heartbeat'?String(b.state):'READY'}});
     if(active.count!==1)throw new AgentError('Unauthorized',401);
-    const queue=await tbState(tx,id,capable,revCapable,revOnly);
-    if(b.action==='heartbeat')return {ok:true,hasQueued:Boolean(queue.oldest)&&capable,
+    const queue=await tbState(tx,id,capable,revCapable,revOnly,companyCode);
+    if(b.action==='heartbeat')return {ok:true,...(companyCode?{tbCompanyCode:companyCode}:{}),hasQueued:Boolean(queue.oldest)&&capable,
       hasRevision:revCapable&&queue.revisionQueued,
       nextKind:queue.active||!queue.oldest||!capable?null:TB_EXTRACT_KIND};
     if(!capable||queue.active||!queue.oldest)return {job:null};
-    const job=await claimTb(tx,id,true,revCapable,revOnly);
+    const job=await claimTb(tx,id,true,revCapable,revOnly,companyCode);
     if(job){
      // The staging role has column-level grants. Return only an affected-row count.
      const running=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{runtimeState:'RUNNING'}});

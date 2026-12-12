@@ -1,0 +1,14 @@
+{
+  "protocol": 1,
+  "mode": "SAP_LIVE",
+  "companies": {
+    "2000": {
+      "script": "Tb2000-AdibFinal.ps1",
+      "sha256": "REPLACE_WITH_VERIFIED_SCRIPT_SHA256"
+    },
+    "7000": {
+      "script": "Tb7000-AdibFinal.ps1",
+      "sha256": "REPLACE_WITH_VERIFIED_SCRIPT_SHA256"
+    }
+  }
+}
