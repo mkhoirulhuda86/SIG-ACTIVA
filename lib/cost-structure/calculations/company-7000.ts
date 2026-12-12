@@ -5,7 +5,7 @@ import { isMappingBlockingAmount } from '../reconciliation/money';
 import { DERIVATIVE_SOURCE_CODES } from './constants';
 import type { Company7000GroupCode, Company7000NatureTarget, EngineActualLine, FormulaDependency, ResolvedAdjustment, ResolvedSourceLine } from './types';
 
-export const ENGINE1_7000_RULE_SET_VERSION = 'ENGINE1_7000_V3';
+export const ENGINE1_7000_RULE_SET_VERSION = 'ENGINE1_7000_V4';
 export const COMPANY_7000_GROUPS = ['HPP', 'ADUM', 'PASAR'] as const;
 export const COMPANY_7000_MAPPED_SOURCES = ['CC_PROD', 'CC_ADUM', 'CC_PASAR', 'CC_WHRPG', 'CLINKER_PURCHASE', 'SOLAR_PP_ORDER'] as const;
 export const COMPANY_7000_RULES = {
@@ -17,6 +17,7 @@ const zero = () => new Prisma.Decimal(0);
 const money = (value: Prisma.Decimal) => value.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
 const derivatives = new Set<string>(DERIVATIVE_SOURCE_CODES);
 const mappedSources = new Set<string>(COMPANY_7000_MAPPED_SOURCES);
+export const HPP_BUILDING_LEGACY_NATURE_7000 = 'H17_BUILDING';
 
 export type Company7000Input = {
   sourceLines: ResolvedSourceLine[];
@@ -25,6 +26,7 @@ export type Company7000Input = {
   formulaDependencies: {
     accountGroup5Total: FormulaDependency;
     cogsMortar: FormulaDependency;
+    cogsBuilding: FormulaDependency;
     coalComponents: FormulaDependency[];
     coalInboundComponents: FormulaDependency[];
     oaComponents: FormulaDependency[];
@@ -54,6 +56,7 @@ function assertDependency(dependency: FormulaDependency, expectedSources: string
 function assertFormulaDependencies(input: Company7000Input) {
   assertDependency(input.formulaDependencies.accountGroup5Total, 'TB', 'Account Group 5 total');
   assertDependency(input.formulaDependencies.cogsMortar, 'TB', 'COGS Mortar', true);
+  assertDependency(input.formulaDependencies.cogsBuilding, 'TB', 'COGS Building', true);
   if (input.formulaDependencies.coalComponents.length !== 2) throw new Error('COAL_7000_EXISTING requires exactly two verified COAL components.');
   if (input.formulaDependencies.coalInboundComponents.length !== 2) throw new Error('COAL_INBOUND_7000_EXISTING requires exactly two verified COAL components.');
   if (input.formulaDependencies.oaComponents.length === 0) throw new Error('OA_7000_EXISTING requires verified OA components.');
@@ -74,7 +77,7 @@ export function calculateCompany7000(input: Company7000Input) {
   const actualLines: EngineActualLine[] = [];
   const metadata = new Map<string, Company7000NatureTarget>();
   for (const nature of input.natures) {
-    if (nature.active && COMPANY_7000_GROUPS.includes(nature.groupCode)) metadata.set(`${nature.costGroupId}:${nature.natureId}`, nature);
+    if (nature.active && nature.natureCode !== HPP_BUILDING_LEGACY_NATURE_7000 && COMPANY_7000_GROUPS.includes(nature.groupCode)) metadata.set(`${nature.costGroupId}:${nature.natureId}`, nature);
   }
 
   for (const line of input.sourceLines) {
@@ -87,6 +90,10 @@ export function calculateCompany7000(input: Company7000Input) {
     const target = input.natures.find((nature) => nature.costGroupId === line.costGroupId && nature.natureId === line.natureId);
     if (!target || !target.active || !line.targetActive) throw new Error('Mapping target is inactive.');
     if (target.calculationType !== 'MAPPED' || line.natureCalculationType !== 'MAPPED') throw new Error('FORMULA and RESIDUAL Nature cannot be a direct COA mapping target.');
+    if (target.natureCode === HPP_BUILDING_LEGACY_NATURE_7000) {
+      if (!line.amount.isZero()) throw new Error('COGS Building must be derived from the HPP TB basis, not a separate Nature.');
+      continue;
+    }
     const derivedLine = controlledDerived && line.coaId === null;
     actualLines.push({
       costGroupId: target.costGroupId,
@@ -103,6 +110,7 @@ export function calculateCompany7000(input: Company7000Input) {
   }
 
   const hppBasisAdjustments: ResolvedAdjustment[] = [];
+  let matchedLegacyBuildingAdjustment: ResolvedAdjustment | undefined;
   const r1AlreadyNetted = matchesNettedCoalReference(
     money(sum(input.formulaDependencies.coalComponents.map(x=>x.amount))).toFixed(2),
     money(sum(input.formulaDependencies.coalInboundComponents.map(x=>x.amount))).toFixed(2));
@@ -110,6 +118,16 @@ export function calculateCompany7000(input: Company7000Input) {
     const target = input.natures.find((nature) => nature.costGroupId === adjustment.costGroupId && nature.natureId === adjustment.natureId);
     if (!target || !target.active || !adjustment.targetActive) throw new Error('Adjustment target is inactive.');
     const impact=adjustment.impactKind??'NATURE';
+    if (target.natureCode === HPP_BUILDING_LEGACY_NATURE_7000) {
+      if (matchedLegacyBuildingAdjustment || target.groupCode !== 'HPP' || impact !== 'HPP_BASIS_AND_NATURE' ||
+          !money(adjustment.amount).eq(input.formulaDependencies.cogsBuilding.amount.neg())) {
+        throw new Error('Penyesuaian COGS Building lama tidak cocok dengan GL 51300004 pada TB aktif.');
+      }
+      // Prior pilot stored the entire TB exclusion as a manual adjustment.
+      // Keep its ID for traceability but never subtract or display it twice.
+      matchedLegacyBuildingAdjustment = adjustment;
+      continue;
+    }
     const coal=isCoalAdjustmentTarget('7000',target.groupCode,target.calculationType,target.natureCode,target.ruleCode);
     if (coal&&r1AlreadyNetted) throw new Error('Workbook R1 sudah memuat koreksi batubara. Jangan dikurangi lagi.');
     if (coal ? impact!=='HPP_BASIS_AND_NATURE'||adjustment.natureCalculationType!=='FORMULA' :
@@ -134,7 +152,7 @@ export function calculateCompany7000(input: Company7000Input) {
   const coalInbound = formula('HPP', COMPANY_7000_RULES.coalInbound, input.formulaDependencies.coalInboundComponents);
   const oa = formula('PASAR', COMPANY_7000_RULES.oa, input.formulaDependencies.oaComponents);
 
-  const totalHpp = money(input.formulaDependencies.accountGroup5Total.amount.sub(input.formulaDependencies.cogsMortar.amount)
+  const totalHpp = money(input.formulaDependencies.accountGroup5Total.amount.sub(input.formulaDependencies.cogsMortar.amount).sub(input.formulaDependencies.cogsBuilding.amount)
     .add(sum(hppBasisAdjustments.map(a=>money(a.amount)))));
   const totalsBeforeResidual = new Map<string, Prisma.Decimal>();
   for (const line of actualLines) totalsBeforeResidual.set(`${line.costGroupId}:${line.natureId}`, (totalsBeforeResidual.get(`${line.costGroupId}:${line.natureId}`) ?? zero()).add(line.finalAmount));
@@ -142,7 +160,14 @@ export function calculateCompany7000(input: Company7000Input) {
   if (inventoryTarget.calculationType !== 'RESIDUAL') throw new Error('HPP_INVENTORY_DIFF_7000 must target a RESIDUAL Nature.');
   const hppSubtotal = sum([...metadata.values()].filter((nature) => nature.groupCode === 'HPP' && nature.natureId !== inventoryTarget.natureId).map((nature) => totalsBeforeResidual.get(`${nature.costGroupId}:${nature.natureId}`) ?? zero()));
   const inventoryDifference = money(totalHpp.sub(hppSubtotal));
-  actualLines.push({ costGroupId: inventoryTarget.costGroupId, natureId: inventoryTarget.natureId, coaId: null, lineType: 'RESIDUAL', sourceAmount: null, adjustmentAmount: zero(), finalAmount: inventoryDifference, sourceRowId: null, ruleCode: COMPANY_7000_RULES.inventoryDifference, sourceReference: { ruleCode: COMPANY_7000_RULES.inventoryDifference, totalHppRuleCode: COMPANY_7000_RULES.totalHpp, totalHpp: totalHpp.toString(), subtotalBeforeResidual: hppSubtotal.toString(), basisAdjustments: hppBasisAdjustments.map(a=>({id:a.adjustmentId,amount:a.amount.toString(),reference:a.reference})), accountGroup5: input.formulaDependencies.accountGroup5Total.sourceReference, cogsMortar: input.formulaDependencies.cogsMortar.sourceReference } });
+  const hppBasisTrace = {
+    accountGroup5: input.formulaDependencies.accountGroup5Total.sourceReference,
+    cogsMortar: input.formulaDependencies.cogsMortar.sourceReference,
+    cogsBuilding: { ...input.formulaDependencies.cogsBuilding.sourceReference, amount: input.formulaDependencies.cogsBuilding.amount.toString(),
+      matchedLegacyAdjustmentId: matchedLegacyBuildingAdjustment?.adjustmentId ?? null },
+    basisAdjustments: hppBasisAdjustments.map(a=>({id:a.adjustmentId,amount:a.amount.toString(),reference:a.reference})),
+  };
+  actualLines.push({ costGroupId: inventoryTarget.costGroupId, natureId: inventoryTarget.natureId, coaId: null, lineType: 'RESIDUAL', sourceAmount: null, adjustmentAmount: zero(), finalAmount: inventoryDifference, sourceRowId: null, ruleCode: COMPANY_7000_RULES.inventoryDifference, sourceReference: { ruleCode: COMPANY_7000_RULES.inventoryDifference, totalHppRuleCode: COMPANY_7000_RULES.totalHpp, totalHpp: totalHpp.toString(), subtotalBeforeResidual: hppSubtotal.toString(), ...hppBasisTrace } });
 
   const totals = new Map<string, Prisma.Decimal>();
   for (const line of actualLines) totals.set(`${line.costGroupId}:${line.natureId}`, (totals.get(`${line.costGroupId}:${line.natureId}`) ?? zero()).add(line.finalAmount));
@@ -156,5 +181,5 @@ export function calculateCompany7000(input: Company7000Input) {
     return { resultCode: `${code}_NATURE_RECONCILIATION`, costGroupId: groupIds.get(code) ?? 0, amount: groupTotals[code], difference: money(groupTotals[code].sub(natureSum)) };
   });
   if (!controls.find((item) => item.resultCode === 'HPP_NATURE_RECONCILIATION')!.difference.isZero()) throw new Error('HPP Nature reconciliation must equal zero.');
-  return { actualLines, natureTotals, groupTotals, companyTotal: money(groupTotals.HPP.add(groupTotals.ADUM).add(groupTotals.PASAR)), controls, formulaResults: { totalHpp, coal, coalInbound, oa, inventoryDifference, pasarRegular: money(groupTotals.PASAR.sub(oa)) } };
+  return { actualLines, natureTotals, groupTotals, hppBasisTrace, companyTotal: money(groupTotals.HPP.add(groupTotals.ADUM).add(groupTotals.PASAR)), controls, formulaResults: { totalHpp, coal, coalInbound, oa, inventoryDifference, pasarRegular: money(groupTotals.PASAR.sub(oa)) } };
 }

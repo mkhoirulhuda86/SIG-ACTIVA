@@ -27,7 +27,7 @@ function golden(): Company7000Input {
       line('ADUM', 101, 'N01', '11667383975'), line('PASAR', 201, 'N01', '9572860045'),
     ],
     formulaDependencies: {
-      accountGroup5Total: dep('420000000000', 'TB', [900]), cogsMortar: dep('6830277190', 'TB', [901]),
+      accountGroup5Total: dep('420000000000', 'TB', [900]), cogsMortar: dep('6830277190', 'TB', [901]), cogsBuilding: dep('0', 'TB', [902]),
       coalComponents: [dep('50000000000.111', 'COAL', [910]), dep('43152232023.205', 'COAL', [911])],
       coalInboundComponents: [dep('20000000000.111', 'COAL', [912]), dep('21023853211.573', 'COAL', [913])],
       oaComponents: [dep('72068727025', 'OA_STAT', [920])],

@@ -12,7 +12,7 @@ const base = (overrides: Partial<ProcessingSnapshot> = {}): ProcessingSnapshot =
 
 test('stale success run becomes explicit recalculation and cannot finalize', () => {
   const status = deriveProcessStatus(base({ calculation: { status: 'SUCCESS', belongsToUpload: true,
-    requiresRecalculation: true, runRuleSetVersion: 'ENGINE1_7000_V1', currentRuleSetVersion: 'ENGINE1_7000_V3' } }));
+    requiresRecalculation: true, runRuleSetVersion: 'ENGINE1_7000_V1', currentRuleSetVersion: 'ENGINE1_7000_V4' } }));
   assert.equal(status.currentStage, 'CALCULATION');
   assert.equal(status.requiresRecalculation, true);
   assert.equal(status.canAdvance, true);
@@ -31,7 +31,7 @@ test('recalculate and source-lineage export contracts are wired', () => {
   const parser=readFileSync('lib/cost-structure/parsers/workbook.ts','utf8');
   const exporter=readFileSync('lib/cost-structure/export/service.ts','utf8');
   const finalization=readFileSync('lib/cost-structure/finalization/policy.ts','utf8');
-  assert.match(company7000,/ENGINE1_7000_V3/);
+  assert.match(company7000,/ENGINE1_7000_V4/);
   assert.equal((runService.match(/COST_STRUCTURE_RECONCILED/g)??[]).length>=2,true);
   assert.match(parser,/AUDIT_REFERENCE/);
   assert.match(exporter,/addPersistedReferenceSheets/);

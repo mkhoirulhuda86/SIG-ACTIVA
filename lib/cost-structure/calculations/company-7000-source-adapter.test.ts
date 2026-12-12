@@ -286,3 +286,29 @@ test('November 7000 includes verified CKM3N Solar once on GL 62140001 without in
   data.rows.push({ ...solar, id: 9861 });
   assert.throws(() => buildCompany7000Input(data), /missing or ambiguous/);
 });
+
+test('R1 subtracts Building directly from the TB HPP basis and omits its separate Nature', () => {
+  const data = fixture();
+  const source = tbRow(9871, '51300004', '200.00');
+  data.rows.push(source);
+  data.natures = [...data.natures, nature(9872, 'HPP', 'H17_BUILDING')];
+  const input=buildCompany7000Input(data);
+  const result=calculateCompany7000(input);
+  assert.equal(result.groupTotals.HPP.toFixed(2), '1000.00');
+  assert.deepEqual(input.formulaDependencies.cogsBuilding.sourceRowIds, [9871]);
+  assert.equal(result.hppBasisTrace.cogsBuilding.amount, '200');
+  assert.equal(result.natureTotals.some(n=>n.natureCode==='H17_BUILDING'), false);
+  const legacy = {
+    adjustmentId: 9873, costGroupId: 10, groupCode:'HPP', natureId:9872, natureCode:'H17_BUILDING',
+    coaId:null, amount:D('-200.00'), reason:'Prior staging correction', reference:null, targetActive:true,
+    natureCalculationType:'MAPPED', impactKind:'HPP_BASIS_AND_NATURE' as const,
+  };
+  const migrated=calculateCompany7000({...input, adjustments:[legacy]});
+  assert.equal(migrated.groupTotals.HPP.toFixed(2), result.groupTotals.HPP.toFixed(2));
+  assert.equal(migrated.formulaResults.inventoryDifference.toFixed(2), result.formulaResults.inventoryDifference.toFixed(2));
+  assert.equal(migrated.hppBasisTrace.cogsBuilding.matchedLegacyAdjustmentId, 9873);
+  assert.equal(migrated.actualLines.some(l=>l.natureId===9872), false);
+  assert.throws(()=>calculateCompany7000({...input, adjustments:[{...legacy,amount:D('-201.00')}]}), /GL 51300004/);
+  assert.throws(()=>calculateCompany7000({...input, adjustments:[legacy,legacy]}), /GL 51300004/);
+  assert.throws(()=>deriveCompany7000TotalHpp([source,{...source,id:9874}]), /more than one/);
+});

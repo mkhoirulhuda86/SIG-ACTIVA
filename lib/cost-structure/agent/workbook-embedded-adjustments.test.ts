@@ -19,7 +19,7 @@ test('does not apply booked corrections a second time to the downloaded GHoPO',(
  const a=make(1,'H17_BUILDING','-200.00'),b=make(2,'H01','400.00'),c=make(3,'H04','-10.00');
  const master:DesktopMaster={scope:{companyCode:'7000',fiscalYear:2026,fiscalPeriod:11},
    revision:1,mappings:[],natures:[],coaDirectory:[],adjustments:[a,b,c]};
- assert.deepEqual(partitionEmbedded7000Adjustments(workbook,master,'1000.00'),{embedded:[a,b],pending:[c]});
- assert.throws(()=>partitionEmbedded7000Adjustments(workbook,{...master,adjustments:[a,c]},'1000.00'),/Revisi ditahan/);
- assert.deepEqual(partitionEmbedded7000Adjustments(workbook,master,'1200.00').embedded,[]);
+ assert.deepEqual(partitionEmbedded7000Adjustments(workbook,master,'800.00'),{embedded:[b],pending:[c]});
+ assert.throws(()=>partitionEmbedded7000Adjustments(workbook,{...master,adjustments:[a,c]},'800.00'),/Revisi ditahan/);
+ assert.deepEqual(partitionEmbedded7000Adjustments(workbook,master,'1200.00'),{embedded:[],pending:[b,c]});
 });

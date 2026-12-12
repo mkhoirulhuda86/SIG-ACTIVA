@@ -5,6 +5,7 @@ import type { Company7000NatureTarget, FormulaDependency, ResolvedSourceLine } f
 
 const OA_GLS = ['68110001', '68140005', '68140006', '68170002'] as const;
 const MORTAR_COA = '51300003';
+const BUILDING_COA = '51300004';
 const D = (value: Prisma.Decimal.Value) => new Prisma.Decimal(value);
 const zero = () => D(0);
 const money = (value: Prisma.Decimal) => value.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
@@ -78,14 +79,19 @@ export function deriveCompany7000TotalHpp(rows: AdapterSourceRow[]) {
   const tbRows = rows.filter((row) => row.logicalSourceCode === 'TB' && row.coaCode?.startsWith('5') && row.amount !== null);
   const mortar = tbRows.filter((row) => row.coaCode === MORTAR_COA);
   if (mortar.length > 1) throw new Error(`COGS Mortar ${MORTAR_COA} must not have more than one effective TB source row.`);
+  const building = tbRows.filter((row) => row.coaCode === BUILDING_COA);
+  if (building.length > 1) throw new Error(`COGS Building ${BUILDING_COA} must not have more than one effective TB source row.`);
+  const cogsBuilding = building[0]?.amount ?? zero();
   const accountGroup5Total = sum(tbRows.map((row) => row.amount!));
   const cogsMortar = mortar[0]?.amount ?? zero();
   return {
     accountGroup5Total: money(accountGroup5Total),
     cogsMortar: money(cogsMortar),
-    totalHpp: money(accountGroup5Total.sub(cogsMortar)),
+    cogsBuilding: money(cogsBuilding),
+    totalHpp: money(accountGroup5Total.sub(cogsMortar).sub(cogsBuilding)),
     accountGroup5Rows: tbRows,
     mortarRows: mortar,
+    buildingRows: building,
   };
 }
 
@@ -505,6 +511,7 @@ export function buildCompany7000Input(input: Company7000AdapterInput): Company70
     formulaDependencies: {
       accountGroup5Total: dep(hppTotal.accountGroup5Total, 'TB', hppTotal.accountGroup5Rows, { selector: 'account group starts with 5' }),
       cogsMortar: dep(hppTotal.cogsMortar, 'TB', hppTotal.mortarRows, { coa: MORTAR_COA, absentTreatedAsZero: hppTotal.mortarRows.length === 0 }),
+      cogsBuilding: dep(hppTotal.cogsBuilding, 'TB', hppTotal.buildingRows, { coa: BUILDING_COA, absentTreatedAsZero: hppTotal.buildingRows.length === 0 }),
       coalComponents: selectedCoal.coal.map(x=>dep(x.amount,'COAL',[x.row],{cell:'H'+x.row.sourceRowNumber,...selectedCoal.reference})),
       coalInboundComponents: selectedCoal.inbound.map(x=>dep(x.amount,'COAL',[x.row],{cell:'I'+x.row.sourceRowNumber,...selectedCoal.reference})),
       oaComponents: oa.components,

@@ -1,17 +1,20 @@
 import { Prisma } from '@prisma/client';
 import * as XLSX from 'xlsx';
 import type { DesktopMaster } from './desktop-workbook';
+import { HPP_BUILDING_LEGACY_NATURE_7000 } from '../calculations/company-7000';
 
 const d=(v:number|string)=>new Prisma.Decimal(v);
 const money=(v:Prisma.Decimal)=>v.toDecimalPlaces(2,Prisma.Decimal.ROUND_HALF_UP);
 const clean=(v:string|undefined)=>(v??'').replace(/[$\s]/g,'').toUpperCase();
 
-/** Only recognize the two independently identifiable adjustments in the
- * native GHoPO layout. A matching total alone is not sufficient evidence. */
+// The caller calculates the full packet first, so Engine 1 has already checked
+// any legacy Building adjustment against the TB. It is never applied to a workbook again.
 export function partitionEmbedded7000Adjustments(
  workbook:XLSX.WorkBook,master:DesktopMaster,enginePreAdjustmentHpp:string|undefined,
 ){
- const unadjusted={embedded:[] as DesktopMaster['adjustments'],pending:master.adjustments};
+ const pending=master.scope.companyCode==='7000'?
+   master.adjustments.filter(a=>a.natureCode!==HPP_BUILDING_LEGACY_NATURE_7000):master.adjustments;
+ const unadjusted={embedded:[] as DesktopMaster['adjustments'],pending};
  const gh=workbook.Sheets.GHoPO,tb=workbook.Sheets.tb;
  if(master.scope.companyCode!=='7000'||!gh||!tb||enginePreAdjustmentHpp===undefined||
     typeof gh.B19?.v!=='number')return unadjusted;
@@ -30,13 +33,13 @@ export function partitionEmbedded7000Adjustments(
    if(!['51300003','51300004'].includes(gl)||typeof v!=='number'||!Number.isFinite(v)||amounts.has(gl))return unadjusted;
    amounts.set(gl,d(v));
  }
- const building=money(amounts.get('51300004')!.neg()),raw=money(d(gh.L3.v).mul(1000));
- if(!building.add(raw).eq(discrepancy))return unadjusted;
- const expected=new Map([['H17_BUILDING',building],['H01',raw]]);
- const candidates=master.adjustments.filter(a=>a.groupCode==='HPP'&&a.impactKind==='HPP_BASIS_AND_NATURE'&&
-   expected.get(a.natureCode)?.eq(a.amount));
- if(candidates.length!==2||new Set(candidates.map(a=>a.natureCode)).size!==2)
+ const raw=money(d(gh.L3.v).mul(1000));
+ // Building is already included in the unadjusted HPP basis on both sides.
+ if(!raw.eq(discrepancy))return unadjusted;
+ const candidates=pending.filter(a=>a.groupCode==='HPP'&&a.impactKind==='HPP_BASIS_AND_NATURE'&&
+   a.natureCode==='H01'&&raw.eq(a.amount));
+ if(candidates.length!==1)
    throw new Error('Excel sumber sudah memuat penyesuaian HPP; data penyesuaian aktif tidak cocok. Revisi ditahan agar tidak dihitung ganda.');
  const ids=new Set(candidates.map(a=>a.adjustmentId));
- return {embedded:candidates,pending:master.adjustments.filter(a=>!ids.has(a.adjustmentId))};
+ return {embedded:candidates,pending:pending.filter(a=>!ids.has(a.adjustmentId))};
 }
