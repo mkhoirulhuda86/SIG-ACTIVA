@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { Prisma } from '@prisma/client';
 import { PGlite } from '@electric-sql/pglite';
 import ts from 'typescript';
-import {parseAdjustmentDraft,impactFromTarget} from '../lib/cost-structure/adjustments/input.ts';
+import {parseAdjustmentDraft,impactFromTarget,isCoalAdjustmentTarget} from '../lib/cost-structure/adjustments/input.ts';
+import * as coalReference from '../lib/cost-structure/adjustments/coal-reference.ts';
 const audit=[], rows=[];
 const p={id:1,companyId:7,company:{companyCode:'7000'},status:'CALCULATED',activeCalculationRunId:42,uploads:[{id:50}]};
 const run={id:42,isActive:true};
@@ -24,7 +25,8 @@ const tx={
  },
  costAuditLog:{create:async({data})=>{audit.push(data);return data;}},
 };
-const mocks={'@prisma/client':{Prisma},'@/lib/prisma':{prisma:{$transaction:async fn=>await fn(tx)}},'./input':{impactFromTarget},
+const mocks={'@prisma/client':{Prisma},'@/lib/prisma':{prisma:{$transaction:async fn=>await fn(tx)}},'./input':{impactFromTarget,isCoalAdjustmentTarget},
+ './coal-reference':coalReference,
  './period-lock':{lockAdjustmentPeriod:async()=>{locks++;}}};
 const src=readFileSync(new URL('../lib/cost-structure/adjustments/service.ts',import.meta.url),'utf8');
 const js=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;

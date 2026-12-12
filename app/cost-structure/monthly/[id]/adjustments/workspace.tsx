@@ -3,9 +3,9 @@
 import {useCallback,useEffect,useState,type FormEvent} from 'react';
 import {Card,CardContent,CardHeader,CardTitle} from '@/app/components/ui/card';
 
-type Category={id:number;code:string;name:string;natures:{id:number;name:string}[]};
+type Category={id:number;code:string;name:string;natures:{id:number;name:string;coal:boolean;disabled:boolean}[]};
 type Row={id:number;category:string;nature:string;coaCode:string|null;amount:string;reason:string;reference:string|null;status:string;isCurrent:boolean;waitingForSource:boolean;createdById:number;viaHpp:boolean};
-type Data={period:{companyCode:string;fiscalYear:number;fiscalPeriod:number;locked:boolean;hasUpload:boolean};categories:Category[];rows:Row[];viewer:number;canPrepare:boolean;canReview:boolean};
+type Data={period:{companyCode:string;fiscalYear:number;fiscalPeriod:number;locked:boolean;hasUpload:boolean;activeUploadId:number|null;coalAlreadyIncluded:boolean};categories:Category[];rows:Row[];viewer:number;canPrepare:boolean;canReview:boolean};
 const field='mt-1 block w-full rounded-md border bg-background px-3 py-2 text-sm';
 const label='text-sm font-medium';
 const badge:Record<string,string>={DRAFT:'Draft lama',APPROVED:'Tersimpan',CANCELLED:'Dibatalkan'};
@@ -27,6 +27,7 @@ export default function AdjustmentWorkspace({periodId}:{periodId:string}){
   const [data,setData]=useState<Data|null>(null);
   const [groupId,setGroupId]=useState(''),[natureId,setNatureId]=useState('');
   const [busy,setBusy]=useState(false),[note,setNote]=useState(''),[error,setError]=useState('');
+  const [unadjustedCoal,setUnadjustedCoal]=useState(false);
   const [confirm,setConfirm]=useState<{id:number;action:'approve'|'cancel'}|null>(null);
   const refresh=useCallback(async()=>{
     const res=await fetch(url,{cache:'no-store'});
@@ -35,6 +36,7 @@ export default function AdjustmentWorkspace({periodId}:{periodId:string}){
   },[url]);
   useEffect(()=>{void refresh().catch(e=>setError(e.message));},[refresh]);
   const group=data?.categories.find(g=>String(g.id)===groupId);
+  const target=group?.natures.find(n=>String(n.id)===natureId);
   const permit=!!data&&!data.period.locked;
   async function post(payload:unknown){
     const res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -44,14 +46,14 @@ export default function AdjustmentWorkspace({periodId}:{periodId:string}){
   }
   async function draft(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(busy||!permit||!groupId||!natureId)return;
+    if(busy||!permit||!groupId||!target||target.disabled||(target.coal&&!unadjustedCoal))return;
     const form=event.currentTarget,f=new FormData(form);
     setBusy(true);setError('');setNote('');
     try{
       const amount=String(f.get('amount')??'').trim().replace(',','.');
       const resp=await post({action:'save',draft:{groupId:Number(groupId),natureId:Number(natureId),direction:f.get('direction'),
-        amount,coaCode:String(f.get('coaCode')??'').trim(),reason:f.get('reason'),reference:f.get('reference')}});
-      form.reset();setNote((resp.recalculation==='COMPLETED'?'Penyesuaian disimpan dan total sudah dihitung ulang.':resp.recalculation==='RETRY_REQUIRED'?'Penyesuaian disimpan, tetapi kalkulasi belum berhasil. Cek kelengkapan sumber dan jalankan ulang.':'Penyesuaian disimpan. Total akan menghitungnya saat sumber periode siap.')+revisionNote(resp.revision?.status));
+        amount,coalSourceUploadId:target.coal?data?.period.activeUploadId:undefined,coaCode:String(f.get('coaCode')??'').trim(),reason:f.get('reason'),reference:f.get('reference')}});
+      form.reset();setUnadjustedCoal(false);setNote((resp.recalculation==='COMPLETED'?'Penyesuaian disimpan dan total sudah dihitung ulang.':resp.recalculation==='RETRY_REQUIRED'?'Penyesuaian disimpan, tetapi kalkulasi belum berhasil. Cek kelengkapan sumber dan jalankan ulang.':'Penyesuaian disimpan. Total akan menghitungnya saat sumber periode siap.')+revisionNote(resp.revision?.status));
     }catch(e){setError(e instanceof Error?e.message:'Penyesuaian belum tersimpan.');}finally{setBusy(false);}
   }
   async function review(){
@@ -71,17 +73,22 @@ export default function AdjustmentWorkspace({periodId}:{periodId:string}){
         {data.period.locked?' · Periode final (hanya baca)':!data.period.hasUpload?' · Belum ada upload aktif':''}</p>
       {data.canPrepare&&permit&&<Card><CardHeader><CardTitle>Tambah penyesuaian</CardTitle></CardHeader><CardContent>
         <form onSubmit={draft} className="grid gap-4 sm:grid-cols-2">
-          <label className={label}>Kategori<select className={field} value={groupId} onChange={e=>{setGroupId(e.target.value);setNatureId('');}} required>
+          <label className={label}>Kategori<select className={field} value={groupId} onChange={e=>{setGroupId(e.target.value);setNatureId('');setUnadjustedCoal(false);}} required>
             <option value="">Pilih kategori</option>{data.categories.map(g=><option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
-          <label className={label}>Subgrup<select className={field} value={natureId} onChange={e=>setNatureId(e.target.value)} disabled={!group} required>
-            <option value="">{group?'Pilih subgrup':'Pilih kategori terlebih dahulu'}</option>{group?.natures.map(n=><option key={n.id} value={n.id}>{n.name}</option>)}</select></label>
+          <label className={label}>Subgrup<select className={field} value={natureId} onChange={e=>{setNatureId(e.target.value);setUnadjustedCoal(false);}} disabled={!group} required>
+            <option value="">{group?'Pilih subgrup':'Pilih kategori terlebih dahulu'}</option>{group?.natures.map(n=><option key={n.id} value={n.id} disabled={n.disabled}>{n.name}</option>)}</select></label>
+          {group?.code==='HPP'&&data.period.coalAlreadyIncluded&&<p className="text-xs text-muted-foreground sm:col-span-2">Workbook R1 sudah memuat koreksi Batubara dan Batubara Inbound. Jangan masukkan ulang.</p>}
+          {target?.coal&&<label className="flex items-start gap-2 text-sm sm:col-span-2">
+            <input type="checkbox" className="mt-1" checked={unadjustedCoal} onChange={e=>setUnadjustedCoal(e.target.checked)} required/>
+            Saya sudah memeriksa bahwa koreksi ini belum masuk pada sumber aktif. Jika memakai workbook yang sudah mengandung koreksi ini, jangan masukkan ulang.
+          </label>}
           <label className={label}>Arah<select className={field} name="direction"><option value="ADD">Tambah biaya (+)</option><option value="SUBTRACT">Kurangi biaya (−)</option></select></label>
           <label className={label}>Nominal (Rp)<input className={field} name="amount" inputMode="decimal" placeholder="1000000 atau 1000000,50" maxLength={21} required/></label>
           <label className={label}>Akun GL (opsional)<input className={field} name="coaCode" inputMode="numeric" pattern="[0-9]{8}" maxLength={8} placeholder="8 digit"/></label>
           <label className={label}>Referensi bukti<input className={field} name="reference" maxLength={200} required placeholder="Nomor jurnal / kertas kerja"/></label>
           <label className={`${label} sm:col-span-2`}>Alasan<textarea className={field} name="reason" minLength={5} maxLength={500} rows={3} required/></label>
           <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
-            <button className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50" disabled={busy||!natureId}>Simpan penyesuaian</button>
+            <button className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50" disabled={busy||!target||target.disabled||!!target.coal&&!unadjustedCoal}>Simpan penyesuaian</button>
             <span className="text-xs text-muted-foreground">{group?.code==='HPP'?'Koreksi masuk ke subgrup HPP ini. Total HPP dihitung ulang oleh sistem.':'Koreksi masuk ke subgrup yang dipilih saat disimpan.'}</span>
           </div>
         </form>

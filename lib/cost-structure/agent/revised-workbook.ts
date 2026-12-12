@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import { Prisma } from '@prisma/client';
+import { planNative7000Revision, patchNativeSheet } from './native-7000-revision';
 import type { DesktopMaster } from './desktop-workbook';
 import type { computeDesktopCostPackage } from './compact-engine';
 
@@ -49,7 +50,7 @@ export function buildRevisionSheet(master:DesktopMaster,base:Packet,adjusted:Pac
   const rows:Cell[][]=[
     ['TB revisi SIG Activa'],
     ['Company',master.scope.companyCode,'Periode',`${master.scope.fiscalYear}-${String(master.scope.fiscalPeriod).padStart(2,'0')}`,'Mata uang','IDR'],
-    ['Tab ini memuat nilai setelah penyesuaian. Tab lain adalah lembar sumber sebelum penyesuaian SIG Activa.'],
+    ['Tab ini memuat catatan penyesuaian. Data sumber SAP tidak ditimpa.'],
     [],
     ['Kategori','Kode subgrup','Sebelum penyesuaian','Dampak penyesuaian','Sesudah penyesuaian','Nama subgrup'],
   ];
@@ -89,7 +90,23 @@ export function buildRevisionSheet(master:DesktopMaster,base:Packet,adjusted:Pac
   if(rows.length+1!==adjustmentFirst)throw new Error('Tautan tabel penyesuaian tidak sah.');
   for(const a of master.adjustments)rows.push([String(a.adjustmentId),a.groupCode,a.natureCode,
     a.coaId===null?'':coa.get(a.coaId)??'',money(a.amount),a.impactKind==='HPP_BASIS_AND_NATURE'?'Basis HPP dan subgrup':'Subgrup',a.reason,a.reference??'']);
-  return {content:worksheet(rows),formulaCount:subgroups.length+linked+adjusted.groupTotals.length*3+3};
+  const hppIndex=adjusted.groupTotals.findIndex(x=>x.group==='HPP');
+  return {changes:subgroups.map(({row,delta},index)=>({group:row.groupCode,code:row.natureCode,amount:delta,row:first+index})),
+    hppGroupRow:hppIndex>=0?last+3+hppIndex:undefined,
+    content:worksheet(rows),formulaCount:subgroups.length+linked+adjusted.groupTotals.length*3+3};
+}
+
+function nativeSheetPart(workbook:string,rels:string,sheet:string){
+  const decode=(x:string)=>x.replace(/&quot;/g,'"').replace(/&apos;/g,"'").replace(/&amp;/g,'&');
+  const attr=(value:string,key:string)=>new RegExp('(?:^|\\s)'+key+'="([^"]+)"').exec(value)?.[1];
+  const sheets=[...workbook.matchAll(/<(?:[\w-]+:)?sheet\s[^>]+>/g)]
+    .filter(x=>decode(attr(x[0],'name')??'')===sheet);
+  const rid=sheets.length===1?attr(sheets[0][0],'r:id'):null;
+  const matches=[...rels.matchAll(/<Relationship\s[^>]+>/g)].filter(x=>attr(x[0],'Id')===rid);
+  const target=matches.length===1?attr(matches[0][0],'Target'):null;
+  const part=target?.startsWith('/')?target.slice(1):'xl/'+(target??'');
+  if(!/^xl\/worksheets\/sheet[1-9]\d*\.xml$/.test(part))throw new Error('Lembar sumber revisi Excel tidak ditemukan: '+sheet);
+  return part;
 }
 
 function only(tag:string,re:RegExp,append:(hit:string)=>string){
@@ -128,16 +145,28 @@ export function buildRevisedWorkbook(original:Buffer,master:DesktopMaster,base:P
   const originalSheetHashes=zip.FullPaths.flatMap((p,i)=>zip.FileIndex[i]?.type===2&&p.includes('/xl/worksheets/')?
     [[p,Buffer.from(zip.FileIndex[i].content)] as const]:[]);
   const plan=buildRevisionSheet(master,base,adjusted);
+  const native=master.scope.companyCode==='7000'&&parsed.SheetNames.includes('GHoPO')
+    ?planNative7000Revision(XLSX.read(original,{type:'buffer',cellFormula:true}),master,plan.changes,plan.hppGroupRow):[];
+  const changed=new Map<string,string>();
+  for(const sheet of new Set(native.map(x=>x.sheet))){
+    const path=nativeSheetPart(workbook,rels,sheet);
+    changed.set(path,patchNativeSheet(get(path),native.filter(x=>x.sheet===sheet),xml));
+  }
+  if(native.length){
+    const calc=new RegExp('<'+ns+'calcPr\\b[^>]*\\/>','g');
+    if(calc.test(updated))updated=only(updated,calc,x=>x.replace(/\s(?:fullCalcOnLoad|forceFullCalc|calcMode)="[^"]*"/g,'').replace('/>',' calcMode="auto" fullCalcOnLoad="1" forceFullCalc="1"/>'));
+  }
   for(const [p,data] of [[xmlPath,updated],
     [relsPath,only(rels,/<\/Relationships>/g,x=>`<Relationship Id="${relationId}" Type="${REL}/worksheet" Target="worksheets/tb-sig-activa-revision.xml"/>`+x)],
     [ctPath,only(types,/<\/Types>/g,x=>`<Override PartName="/${getTarget}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`+x)],
-    [getTarget,plan.content]]){
+    [getTarget,plan.content],...changed]){
     if(p!==getTarget&&!zipIO.utils.cfb_del(zip,zip.FullPaths[0]+p))throw new Error('Bagian workbook tidak dapat diganti.');
     zipIO.utils.cfb_add(zip,p,Buffer.from(data));
   }
   const result=zipIO.write(zip,{type:'buffer',fileType:'zip',compression:true});
   const check=zipIO.read(result,{type:'buffer'});
   for(const [p,value] of originalSheetHashes){
+    if([...changed.keys()].some(part=>p.endsWith('/'+part)))continue;
     const i=check.FullPaths.indexOf(p);
     if(i<0||!Buffer.from(check.FileIndex[i].content).equals(value))throw new Error('Lembar sumber Excel berubah.');
   }
@@ -145,5 +174,10 @@ export function buildRevisedWorkbook(original:Buffer,master:DesktopMaster,base:P
   if(JSON.stringify(read.SheetNames)!==JSON.stringify([...parsed.SheetNames,REVISION_SHEET])||
     Object.values(read.Sheets[REVISION_SHEET]).filter(x=>x&&typeof x==='object'&&'f' in x).length!==plan.formulaCount)
     throw new Error(`Lembar revisi atau rumus Excel tidak dapat diverifikasi: ${read.SheetNames.length} lembar, ${Object.keys(read.Sheets[REVISION_SHEET]??{}).length} sel, ${plan.formulaCount} rumus.`);
+  for(const edit of native){
+    const saved=read.Sheets[edit.sheet]?.[edit.cell];
+    if(saved?.f!==edit.formula||typeof saved?.v!=='number'||!decimal(saved.v.toString()).eq(edit.value))
+      throw new Error('Revisi sel Excel tidak dapat diverifikasi: '+edit.sheet+'!'+edit.cell);
+  }
   return result;
 }

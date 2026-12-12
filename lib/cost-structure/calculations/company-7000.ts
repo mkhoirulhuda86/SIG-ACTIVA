@@ -1,3 +1,5 @@
+import { isCoalAdjustmentTarget } from '../adjustments/input';
+import { matchesNettedCoalReference } from '../adjustments/coal-reference';
 import { Prisma } from '@prisma/client';
 import { isMappingBlockingAmount } from '../reconciliation/money';
 import { DERIVATIVE_SOURCE_CODES } from './constants';
@@ -101,11 +103,17 @@ export function calculateCompany7000(input: Company7000Input) {
   }
 
   const hppBasisAdjustments: ResolvedAdjustment[] = [];
+  const r1AlreadyNetted = matchesNettedCoalReference(
+    money(sum(input.formulaDependencies.coalComponents.map(x=>x.amount))).toFixed(2),
+    money(sum(input.formulaDependencies.coalInboundComponents.map(x=>x.amount))).toFixed(2));
   for (const adjustment of input.adjustments ?? []) {
     const target = input.natures.find((nature) => nature.costGroupId === adjustment.costGroupId && nature.natureId === adjustment.natureId);
     if (!target || !target.active || !adjustment.targetActive) throw new Error('Adjustment target is inactive.');
     const impact=adjustment.impactKind??'NATURE';
-    if (target.calculationType !== 'MAPPED' || adjustment.natureCalculationType !== 'MAPPED') {
+    const coal=isCoalAdjustmentTarget('7000',target.groupCode,target.calculationType,target.natureCode,target.ruleCode);
+    if (coal&&r1AlreadyNetted) throw new Error('Workbook R1 sudah memuat koreksi batubara. Jangan dikurangi lagi.');
+    if (coal ? impact!=='HPP_BASIS_AND_NATURE'||adjustment.natureCalculationType!=='FORMULA' :
+      target.calculationType !== 'MAPPED' || adjustment.natureCalculationType !== 'MAPPED') {
       throw new Error('FORMULA and RESIDUAL Nature cannot receive a normal adjustment.');
     }
     if(impact!=='NATURE'){
