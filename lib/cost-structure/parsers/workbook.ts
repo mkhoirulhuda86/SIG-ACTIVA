@@ -1,4 +1,6 @@
 import * as XLSX from 'xlsx';
+import { readFinal7000CoalReferences, readFinal7000DerivativeAllocations, readFinal7000PasarReversals } from './company-7000-final-references';
+import { inspectCompany7000CcPeriod } from './company-7000-cc-scope';
 import { parseAmount } from './amount';
 import { detectSource, normalizeLabel, sourceDefinitions } from './source-registry';
 import type { LogicalSourceCode, ParsedWorkbook, ParsedSourceRow } from './types';
@@ -189,7 +191,10 @@ function preserveRawRows(sheet: MatchedSheet, code: LogicalSourceCode): ParsedSo
   return rows;
 }
 
-export async function parseWorkbook(bytes: Uint8Array, companyCode: string): Promise<ParsedWorkbook> {
+export async function parseWorkbook(bytes: Uint8Array, companyCode: string, options: {
+  final7000FormulaReferences?: boolean;
+  fiscalScope7000?: { fiscalYear:number; fiscalPeriod:number; requireNativeCcCover?:boolean };
+} = {}): Promise<ParsedWorkbook> {
   const workbook = loadWorkbook(bytes);
   const rows: ParsedSourceRow[] = [];
   const issues: ParsedWorkbook['issues'] = [];
@@ -215,6 +220,19 @@ export async function parseWorkbook(bytes: Uint8Array, companyCode: string): Pro
     if (sheets.length !== 1) continue;
 
     const sheet = sheets[0];
+
+    if(companyCode==='7000'&&definition.code.startsWith('CC_')&&options.fiscalScope7000){
+      const scope=options.fiscalScope7000;
+      const period=inspectCompany7000CcPeriod(sheet.rows,scope);
+      if(period.status==='MISMATCH'){
+        issues.push({issueCode:'CC_SOURCE_WRONG_PERIOD',severity:'ERROR',message:
+          definition.code+' ('+sheet.name+'): laporan SAP periode '+period.cover.from+
+          '–'+period.cover.to+'/'+period.cover.year+' tidak cocok dengan job '+scope.fiscalPeriod+'/'+scope.fiscalYear+'.'});
+      }else if(period.status==='AMBIGUOUS'||(period.status==='ABSENT'&&scope.requireNativeCcCover)){
+        issues.push({issueCode:'CC_SOURCE_PERIOD_UNVERIFIED',severity:'ERROR',message:
+          definition.code+' ('+sheet.name+'): tahun dan periode laporan SAP tidak dapat diverifikasi.'});
+      }
+    }
 
     if (AUDIT_ONLY.has(definition.code)) {
       const auditRows = preserveRawRows(sheet, definition.code);
@@ -245,7 +263,25 @@ export async function parseWorkbook(bytes: Uint8Array, companyCode: string): Pro
       coa = possibleFsColumn;
       amount = coa + 3;
     }
-    for (let rowIndex = 0; !classicSapTb && rowIndex < Math.min(sheet.rows.length, 30); rowIndex += 1) {
+    // The local SAP Spreadsheet export includes a report cover page before the raw
+    // columns. An assembled workbook can also have a helper header above this pair.
+    // Prefer the paired native columns, without reading helper formulas or Credit.
+    let nativeCc7000 = false;
+    const is7000Cc = companyCode === '7000' && options.final7000FormulaReferences && definition.code.startsWith('CC_');
+    if (is7000Cc) for (let i = 0; i < Math.min(sheet.rows.length, 200); i += 1) {
+      const labels = sheet.rows[i].map(value => normalizeLabel(text(value) ?? ''));
+      const element = labels.findIndex(label => label === 'COST ELEMENTS' || label === 'COST ELEMENT');
+      if (element < 0) continue;
+      const actual = labels.findIndex((label, column) => column > element
+        && (label === 'ACT COSTS' || label === 'ACTUAL COSTS'));
+      if (actual < 0) continue;
+      headerRow = i + 1;
+      coa = element;
+      amount = actual;
+      nativeCc7000 = true;
+      break;
+    }
+    for (let rowIndex = 0; !classicSapTb && !nativeCc7000 && rowIndex < Math.min(sheet.rows.length, 30); rowIndex += 1) {
       const values = (sheet.rows[rowIndex] || []).map((value) => text(value) || '');
       const coaIndex = indexOf(values, COA);
       const descIndex = indexOf(values, DESC);
@@ -315,6 +351,11 @@ export async function parseWorkbook(bytes: Uint8Array, companyCode: string): Pro
       const amountRaw = text(amountValue);
       const parsedAmount = parseAmount(amountValue);
 
+      // Native Spreadsheet exports repeat page metadata in the cost-element
+      // column. No posting amount and no GL means this is not a financial row.
+      // In particular, keep a blank/malformed Debit visible to reconciliation.
+      if (nativeCc7000 && !coaRaw && amountRaw === null && !isKnownControlRow(descriptionRaw)) continue;
+
       // SAP exports can retain helper-formula/cache cells far below the authoritative report.
       // If the authoritative COA, description, and amount fields are all empty, this is layout
       // metadata rather than an accounting row even when another helper column contains zero.
@@ -367,5 +408,39 @@ export async function parseWorkbook(bytes: Uint8Array, companyCode: string): Pro
     sources.push({ code: 'AUDIT_REFERENCE', sheetName: sheet.name, rowCount: referenceRows.length });
   }
 
+  if (companyCode === '7000' && options.final7000FormulaReferences) {
+    const detail=matched.get('AUDIT_RINCIAN')?.find(s=>normalizeLabel(s.name)==='RINCIAN BIAYA');
+    if(detail)try{
+      const moves=readFinal7000PasarReversals(workbook.Sheets[detail.name]);
+      const drv=readFinal7000DerivativeAllocations(workbook.Sheets[detail.name]);
+      for(const r of rows)if(r.logicalSourceCode==='AUDIT_RINCIAN'&&r.originalSheetName===detail.name){
+        const m=moves.get(r.sourceRowNumber);
+        const derivative=drv.get(r.sourceRowNumber);
+        if(m){
+          r.rawDataJson.FINAL_RECLASS_GL=m.gl;
+          r.rawDataJson.FINAL_RECLASS_PASAR_INCREASE=m.pasarIncrease;
+        }
+        if(derivative){
+          r.rawDataJson.FINAL_DRV_GL=derivative.gl;
+          r.rawDataJson.FINAL_DRV_AMOUNT=derivative.amount;
+          r.rawDataJson.FINAL_DRV_TB=derivative.tb;
+        }
+      }
+    }catch(error){
+      issues.push({issueCode:'FINAL_PASAR_RECLASS_INVALID',severity:'ERROR',
+        message:error instanceof Error?error.message:'Reklas Pemasaran ke HPP tidak valid.'});
+    }
+    const summary = matched.get('AUDIT_GHOPO')?.find(s=>normalizeLabel(s.name)==='GHOPO');
+    if (summary) try {
+      const refs = readFinal7000CoalReferences(workbook.Sheets[summary.name]);
+      if (refs) {
+        const selected = rows.filter(r=>r.logicalSourceCode==='COAL' && refs.includes(r.sourceRowNumber));
+        if (selected.length!==2) throw new Error('Baris sumber yang dirujuk GHoPO tidak lengkap.');
+        for (const row of selected) row.rawDataJson.FINAL_COAL_SELECTED = 'GHOPO_FORMULA';
+      }
+    } catch (error) {
+      issues.push({issueCode:'FINAL_COAL_REFERENCES_INVALID',severity:'ERROR',message:error instanceof Error?error.message:'Rujukan batubara GHoPO tidak valid.'});
+    }
+  }
   return { rows, issues, sources };
 }

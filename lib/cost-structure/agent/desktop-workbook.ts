@@ -10,6 +10,7 @@ import { parseWorkbook } from '../parsers/workbook';
 import { computeDesktopCostPackage, verifyDesktopCostPackage, type CompactAuditRow, type ResolvedEngineInput } from './compact-engine';
 import { parseTbJobScope, type TbJobScope } from './tb-preview';
 import { matchesNativeTbFiscalScope } from './tb-workbook-period';
+import { normalizeWorkbookAuditValue } from './workbook-audit-value';
 
 export type DesktopMaster = {
   scope: TbJobScope; revision: number;
@@ -39,9 +40,17 @@ export async function calculateLocalTbWorkbook(bytes:Uint8Array, master:DesktopM
       !master.mappings.length || !master.coaDirectory.length) throw new Error('Mapping pack is missing or invalid.');
   if (bytes.length>50*1024*1024 || bytes[0]!==80 || bytes[1]!==75 ||
       !matchesNativeTbFiscalScope(bytes,scope)) throw new Error('SAP workbook fiscal header does not match the job.');
-  const parsed=await parseWorkbook(bytes,scope.companyCode);
+  const parsed=await parseWorkbook(bytes,scope.companyCode,{
+    final7000FormulaReferences:true,
+    fiscalScope7000:{fiscalPeriod:scope.fiscalPeriod,fiscalYear:scope.fiscalYear},
+  });
   const blocking=parsed.issues.filter(x=>x.severity==='ERROR');
-  if (blocking.length) throw new Error('Workbook source validation: '+blocking.map(x=>x.issueCode).join(', '));
+  if (blocking.length) {
+    const scopeFailures=blocking.filter(x=>x.issueCode==='CC_SOURCE_WRONG_PERIOD'||x.issueCode==='CC_SOURCE_PERIOD_UNVERIFIED');
+    throw new Error('Workbook source validation: '+(scopeFailures.length
+      ? scopeFailures.map(x=>x.message).join(' / ')
+      : blocking.map(x=>x.issueCode).join(', ')));
+  }
   const coaByCode=new Map(master.coaDirectory.map(x=>[x.code,x.id]));
   const rows=parsed.rows.map((r,i)=>({...r,id:i+1,uploadId:master.revision,uploadVersion:master.revision,
     coaId:r.coaCodeRaw ? coaByCode.get(r.coaCodeRaw)??null : null,coaCode:r.coaCodeRaw,description:r.descriptionRaw,
@@ -107,7 +116,7 @@ export async function calculateLocalTbWorkbook(bytes:Uint8Array, master:DesktopM
     if(!['AUDIT_SI','AUDIT_GHOPO','AUDIT_DERIV'].includes(r.logicalSourceCode))return [];
     const raw=r.rawDataJson,label=raw.AUDIT_LABEL??raw.COLUMN_1,v='AUDIT_VALUE' in raw?raw.AUDIT_VALUE:raw.COLUMN_2;
     return label?.trim()?[{source:r.logicalSourceCode as CompactAuditRow['source'],rowNumber:r.sourceRowNumber,
-      label,value:v?.trim()?v.trim().replace(/,/g,''):null}]:[];
+      label,value:normalizeWorkbookAuditValue(v)}]:[];
   });
   for(const code of scope.companyCode==='2000'?['AUDIT_SI']:['AUDIT_GHOPO','AUDIT_DERIV'])
     if(!audits.some(x=>x.source===code))throw new Error('Missing independent workbook audit source '+code);

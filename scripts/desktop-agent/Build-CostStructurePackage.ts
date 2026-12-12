@@ -4,12 +4,15 @@ import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { Prisma } from '@prisma/client';
+import * as XLSX from 'xlsx';
 import { computeDesktopCostPackage, verifyDesktopCostPackage, type ResolvedEngineInput, type CompactAuditRow } from '../../lib/cost-structure/agent/compact-engine';
 
 import { parseWorkbook } from '../../lib/cost-structure/parsers/workbook';
 import { matchesNativeTbFiscalScope } from '../../lib/cost-structure/agent/tb-workbook-period';
 import { calculateLocalTbWorkbook } from '../../lib/cost-structure/agent/desktop-workbook';
 import {buildRevisedWorkbook} from '../../lib/cost-structure/agent/revised-workbook';
+import {partitionEmbedded7000Adjustments} from '../../lib/cost-structure/agent/workbook-embedded-adjustments';
+import {normalizeWorkbookAuditValue} from '../../lib/cost-structure/agent/workbook-audit-value';
 import { parseTbJobScope } from '../../lib/cost-structure/agent/tb-preview';
 
 const auditCodes = new Set(['AUDIT_SI','AUDIT_GHOPO','AUDIT_DERIV']);
@@ -48,8 +51,15 @@ async function main() {
       throw new Error('Excel sumber tidak cocok dengan arsip revisi.');
     const packet=await calculateLocalTbWorkbook(bytes,manifest.desktopMaster);
     if(workbookRevision){
-      const base=await calculateLocalTbWorkbook(bytes,{...manifest.desktopMaster,adjustments:[]});
-      const revised=buildRevisedWorkbook(bytes,manifest.desktopMaster,base.body,packet.body);
+      const before=await calculateLocalTbWorkbook(bytes,{...manifest.desktopMaster,adjustments:[]});
+      const partitions=manifest.desktopMaster.scope.companyCode==='7000'?
+        partitionEmbedded7000Adjustments(XLSX.read(bytes,{type:'buffer',cellFormula:true}),manifest.desktopMaster,
+          before.body.groupTotals.find(row=>row.group==='HPP')?.amount):
+        {embedded:[],pending:manifest.desktopMaster.adjustments};
+      const base=partitions.embedded.length?
+        await calculateLocalTbWorkbook(bytes,{...manifest.desktopMaster,adjustments:partitions.embedded}):before;
+      const revised=partitions.pending.length?
+        buildRevisedWorkbook(bytes,{...manifest.desktopMaster,adjustments:partitions.pending},base.body,packet.body):bytes;
       await writeFile(join(out,'cost-revision.xlsx'),revised,{flag:'wx',mode:0o600});
     }
     await save(out,packet);
@@ -78,7 +88,7 @@ async function main() {
       if (!label?.trim()) return [];
       const value='AUDIT_VALUE' in raw ? raw.AUDIT_VALUE : raw.COLUMN_2;
       return [{source:row.logicalSourceCode as CompactAuditRow['source'],rowNumber:row.sourceRowNumber,
-        label,value:value?.trim() ? value.trim().replace(/,/g,'') : null}];
+        label,value:normalizeWorkbookAuditValue(value)}];
     });
     if (!auditRows.some((row:CompactAuditRow) => row.source === (scope.companyCode === '2000' ? 'AUDIT_SI' : 'AUDIT_GHOPO')) ||
         (scope.companyCode === '7000' && !auditRows.some((row:CompactAuditRow) => row.source === 'AUDIT_DERIV'))) {

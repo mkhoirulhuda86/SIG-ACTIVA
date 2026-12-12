@@ -71,7 +71,9 @@ const model=load('./lib/hpp/agent-model.ts'), presence=load('./lib/hpp/agent-pre
 const tbPreview=load('./lib/cost-structure/agent/tb-preview.ts');
 const period=load('./lib/cost-structure/agent/tb-workbook-period.ts',{xlsx:XLSX});
 const sources=load('./lib/cost-structure/parsers/source-registry.ts'), amount=load('./lib/cost-structure/parsers/amount.ts');
-const parser=load('./lib/cost-structure/parsers/workbook.ts',{xlsx:XLSX,'./amount':amount,'./source-registry':sources});
+const parser=load('./lib/cost-structure/parsers/workbook.ts',{xlsx:XLSX,'./amount':amount,'./source-registry':sources,
+ './company-7000-final-references':dynamicRequire('../lib/cost-structure/parsers/company-7000-final-references.ts'),
+ './company-7000-cc-scope':dynamicRequire('../lib/cost-structure/parsers/company-7000-cc-scope.ts')});
 const files=new Map();
 const costStructureStorage={
  exists:async k=>files.has(k),

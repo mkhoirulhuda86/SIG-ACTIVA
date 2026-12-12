@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { calculateTb7000CoalComponents } from './company-7000-script-components';
 import { COMPANY_7000_RULES, type Company7000Input } from './company-7000';
 import type { Company7000NatureTarget, FormulaDependency, ResolvedSourceLine } from './types';
 
@@ -147,6 +148,30 @@ function selectOaStatComponent(input: Company7000AdapterInput, gl: string, role:
   };
 }
 
+export function selectCompany7000CoalComponents(rows: AdapterSourceRow[]) {
+  const selected = rows.filter(row=>rawValue(row,'FINAL_COAL_SELECTED')==='GHOPO_FORMULA');
+  if (!selected.length) {
+    // Historical value-only sheets retain their original layout.
+    return {
+      coal:[specialCell(rows,10,8,'COAL H10'),specialCell(rows,18,8,'COAL H18')],
+      inbound:[specialCell(rows,10,9,'COAL I10'),specialCell(rows,18,9,'COAL I18')],
+      rows:rows.filter(row=>row.sourceRowNumber===10||row.sourceRowNumber===18),
+      reference:{ selector:'historical layout' },
+    };
+  }
+  if (selected.length!==2) throw new Error('Final GHoPO must reference exactly two coal source rows.');
+  const calc = calculateTb7000CoalComponents(selected.map(row=>{
+    const v = (column:number)=>decimal(rawValue(row,'COLUMN_'+column),`COAL row ${row.sourceRowNumber} column ${column}`);
+    return {quantity:v(3),sapAmount:v(4),dmoPrice:v(5),rate:v(6)};
+  }));
+  return {
+    coal:selected.map((row,i)=>({row,amount:calc.rows[i].coal})),
+    inbound:selected.map((row,i)=>({row,amount:calc.rows[i].inbound})),
+    rows:selected,
+    reference:{ selector:'final GHoPO formula', sourcePeriods:selected.map(row=>rawValue(row,'COLUMN_2')??null) },
+  };
+}
+
 export function deriveCompany7000OaFromRincian(rows: AdapterSourceRow[]) {
   const rincianRows = rows.filter((row) => row.logicalSourceCode === 'AUDIT_RINCIAN' && row.sourceRowNumber >= 315 && row.sourceRowNumber <= 395);
   if (!rincianRows.length) return null;
@@ -238,6 +263,29 @@ export function buildCompany7000Input(input: Company7000AdapterInput): Company70
   const pasar = aggregateByCoa(rowsFor(input, 'CC_PASAR'));
   const oa = buildOa(input, pasar);
   const sourceLines: ResolvedSourceLine[] = [];
+  const pasarReversals=new Map<string,{release:Prisma.Decimal;row:AdapterSourceRow}>();
+  const detailedDerivative=new Map<string,{amount:Prisma.Decimal;row:AdapterSourceRow}>();
+  for(const row of rowsFor(input,'AUDIT_RINCIAN')){
+    const drv=rawValue(row,'FINAL_DRV_GL');
+    if(drv!=null){
+      const gl=String(drv);
+      const anchor=decimal(rawValue(row,'FINAL_DRV_TB'),'Kontrol TB Derivatif');
+      const item=tb.get(gl);
+      if(!['68140005','68140006','68170002'].includes(gl)||!item||detailedDerivative.has(gl)||!money(item.amount).eq(anchor))
+        throw new Error('Rincian Derivatif tidak cocok dengan TB aktif: GL '+gl+'.');
+      detailedDerivative.set(gl,{row,amount:decimal(rawValue(row,'FINAL_DRV_AMOUNT'),'Derivatif per GL')});
+    }
+    const id=rawValue(row,'FINAL_RECLASS_GL');
+    if(id==null)continue;
+    const gl=String(id);
+    const release=decimal(rawValue(row,'FINAL_RECLASS_PASAR_INCREASE'),'Reklas Pemasaran');
+    const cc=pasar.get(gl);
+    const oaAmount=oa.pasarAllocations.get(gl)?.amount??zero();
+    if(!/^\d{8}$/.test(gl)||pasarReversals.has(gl)||!release.isPositive()||!cc||
+       !cc.amount.add(release).isZero()||!tb.has(gl)||!oaAmount.isZero())
+      throw new Error('Reklas Pemasaran ke HPP tidak cocok dengan saldo SAP aktif: GL '+gl+'.');
+    pasarReversals.set(gl,{release,row});
+  }
 
   const makeLine = (row: AdapterSourceRow, mapping: AdapterMapping, amount: Prisma.Decimal, ruleCode?: string, refs?: AdapterSourceRow[], extra: Record<string, unknown> = {}): ResolvedSourceLine => {
     const lineageRows = refs ?? [row];
@@ -309,12 +357,23 @@ export function buildCompany7000Input(input: Company7000AdapterInput): Company70
 
   for (const [, item] of pasar) {
     const row = item.rows[0];
-    const mapping = resolveMapping(input, 'CC_PASAR', row, 'PASAR', item.amount);
+    // Authoritative workbook OA already includes the full PASAR amount for
+    // its contributing GLs, including GLs not in the historical July list.
+    // Do not add its raw CC_PASAR a second time.
+    const gl = row.coaCode ?? '';
+    const allocation = oa.pasarAllocations.get(gl);
+    const authoritativeOa = oa.allocationSourceLogicalCode === 'AUDIT_RINCIAN' && allocation && !allocation.amount.isZero();
+    if (authoritativeOa) continue;
+    const transfer=pasarReversals.get(gl);
+    const stagedAmount=transfer?item.amount.add(transfer.release):item.amount;
+    const mapping = resolveMapping(input, 'CC_PASAR', row, 'PASAR', stagedAmount);
     if (OA_GLS.includes(row.coaCode as typeof OA_GLS[number])) {
       if (!mapping || mapping.mappingAction !== 'EXCLUDE') throw new Error(`OA-controlled CC_PASAR COA ${row.coaCode} must have EXCLUDE disposition.`);
       continue;
     }
-    if (mapping && mapping.mappingAction !== 'EXCLUDE') sourceLines.push(makeLine(row, mapping, item.amount, undefined, item.rows));
+    if (mapping && mapping.mappingAction !== 'EXCLUDE') sourceLines.push(makeLine(row, mapping, stagedAmount, undefined,
+      transfer?[...item.rows,transfer.row]:item.rows,transfer?{reclass:'PASAR_TO_HPP',rawPasarAmount:item.amount.toString(),
+        pasarIncrease:transfer.release.toString()}:{}));
   }
 
   for (const coa of [...tb.keys()].filter((value) => value.startsWith('6'))) {
@@ -322,8 +381,10 @@ export function buildCompany7000Input(input: Company7000AdapterInput): Company70
     const adumAmount = adum.get(coa)?.amount ?? zero();
     const rawPasarAmount = pasar.get(coa)?.amount ?? zero();
     const oaPasarAllocation = oa.pasarAllocations.get(coa);
-    const pasarAmount = oaPasarAllocation?.amount ?? rawPasarAmount;
-    const derivative = coa === '68140005' ? oa.derivative.amount : zero();
+    const transfer=pasarReversals.get(coa);
+    const pasarAmount = transfer?rawPasarAmount.add(transfer.release):(oaPasarAllocation?.amount ?? rawPasarAmount);
+    const drv=detailedDerivative.get(coa);
+    const derivative = drv?.amount??(coa==='68140005'?oa.derivative.amount:zero());
     const amount = money(base.amount.sub(adumAmount).sub(pasarAmount).sub(derivative));
     const classifier = { ...base.rows[0], coaId: base.coaId };
     const mapping = resolveMapping(input, 'CC_PROD', classifier, 'HPP', amount);
@@ -333,25 +394,26 @@ export function buildCompany7000Input(input: Company7000AdapterInput): Company70
       ...(adum.get(coa)?.rows ?? []),
       ...(pasar.get(coa)?.rows ?? []),
       ...(oaPasarAllocation?.rows ?? []),
-      ...(coa === '68140005' ? oa.derivative.rows : []),
+      ...(transfer?[transfer.row]:[]),
+      ...(drv?[drv.row]:(coa==='68140005'?oa.derivative.rows:[])),
     ]);
     sourceLines.push(makeLine(classifier, mapping, amount, 'BASE_HPP_BY_COA_7000', refs, {
       tb: base.amount.toString(),
       adum: adumAmount.toString(),
       pasarRaw: rawPasarAmount.toString(),
       pasarFinal: pasarAmount.toString(),
+      ...(transfer?{reclass:'PASAR_TO_HPP',pasarIncrease:transfer.release.toString(),
+        rincianRow:transfer.row.sourceRowNumber}:{}),
       ...(oaPasarAllocation ? { pasarAllocationRuleCode: 'OA_7000_EXISTING', pasarAllocationSourceLogicalCode: oa.allocationSourceLogicalCode } : {}),
       derivativeExcluded: derivative.toString(),
-      ...(coa === '68140005' ? { derivativeRuleCode: 'DERIVATIVE_EXCLUDED_7000', derivativeAbsentTreatedAsZero: oa.derivative.rows.length === 0 } : {}),
+      ...(drv?{derivativeRuleCode:'DERIVATIVE_EXCLUDED_7000',derivativeSource:'AUDIT_RINCIAN',derivativeSourceRow:drv.row.sourceRowNumber}:
+        coa==='68140005'?{derivativeRuleCode:'DERIVATIVE_EXCLUDED_7000',derivativeAbsentTreatedAsZero:oa.derivative.rows.length===0}:{}),
     }));
   }
 
   const coalRows = rowsFor(input, 'COAL');
-  const h10 = specialCell(coalRows, 10, 8, 'COAL H10');
-  const h18 = specialCell(coalRows, 18, 8, 'COAL H18');
-  const i10 = specialCell(coalRows, 10, 9, 'COAL I10');
-  const i18 = specialCell(coalRows, 18, 9, 'COAL I18');
-  const coalSplit = h10.amount.add(h18.amount).add(i10.amount).add(i18.amount);
+  const selectedCoal = selectCompany7000CoalComponents(coalRows);
+  const coalSplit = sum([...selectedCoal.coal, ...selectedCoal.inbound].map(x=>x.amount));
 
   const whrpg = aggregateByCoa(rowsFor(input, 'CC_WHRPG'));
   const whrpgByNature = new Map<number, { amount: Prisma.Decimal; rows: AdapterSourceRow[]; mappingIds: Set<number> }>();
@@ -391,9 +453,9 @@ export function buildCompany7000Input(input: Company7000AdapterInput): Company70
   if (!h07 || !h06) throw new Error('H06/H07 HPP Nature masters are required.');
   const whrpgTotal = sum([...whrpgByNature.values()].map((item) => item.amount));
   if (!whrpgTotal.isZero()) sourceLines.push(makeDerivedLine(h07, whrpgTotal, 'WHRPG_RECLASS_7000', 'CC_WHRPG', primaryWhrpgRows, { whrpgPrimaryTotal: whrpgTotal.toString(), direction: 'ADD_ALL_PRIMARY_TO_ELECTRICITY' }));
-  sourceLines.push(makeDerivedLine(h06, coalSplit.neg(), 'COAL_ENERGY_SPLIT_7000', 'COAL', [h10.row, h18.row, i10.row, i18.row], {
-    coal: h10.amount.add(h18.amount).toString(),
-    coalInbound: i10.amount.add(i18.amount).toString(),
+  sourceLines.push(makeDerivedLine(h06, coalSplit.neg(), 'COAL_ENERGY_SPLIT_7000', 'COAL', selectedCoal.rows, {
+    coal: sum(selectedCoal.coal.map(x=>x.amount)).toString(),
+    coalInbound: sum(selectedCoal.inbound.map(x=>x.amount)).toString(),
     direction: 'REMOVE_COAL_FROM_OTHER_FUEL',
   }));
 
@@ -426,8 +488,8 @@ export function buildCompany7000Input(input: Company7000AdapterInput): Company70
     formulaDependencies: {
       accountGroup5Total: dep(hppTotal.accountGroup5Total, 'TB', hppTotal.accountGroup5Rows, { selector: 'account group starts with 5' }),
       cogsMortar: dep(hppTotal.cogsMortar, 'TB', hppTotal.mortarRows, { coa: MORTAR_COA, absentTreatedAsZero: hppTotal.mortarRows.length === 0 }),
-      coalComponents: [dep(h10.amount, 'COAL', [h10.row], { cell: 'H10' }), dep(h18.amount, 'COAL', [h18.row], { cell: 'H18' })],
-      coalInboundComponents: [dep(i10.amount, 'COAL', [i10.row], { cell: 'I10' }), dep(i18.amount, 'COAL', [i18.row], { cell: 'I18' })],
+      coalComponents: selectedCoal.coal.map(x=>dep(x.amount,'COAL',[x.row],{cell:'H'+x.row.sourceRowNumber,...selectedCoal.reference})),
+      coalInboundComponents: selectedCoal.inbound.map(x=>dep(x.amount,'COAL',[x.row],{cell:'I'+x.row.sourceRowNumber,...selectedCoal.reference})),
       oaComponents: oa.components,
     },
   };
