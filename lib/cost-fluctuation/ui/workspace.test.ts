@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildWaterfall, parseAccountEvidenceKey, readWorkspaceContext, trailingMonths, waterfallChangeScale, workspaceHref } from './workspace';
+import { buildWaterfall, parseAccountEvidenceKey, readWorkspaceContext, trailingMonths, comparisonBarScale, workspaceHref } from './workspace';
 
 const periods=[
   {id:7,companyCode:'7000',fiscalYear:2026,fiscalPeriod:11},
@@ -53,31 +53,21 @@ test('2000 is always SI; company 7000 may choose combined, GHoPO or Derivatif',(
 });
 
 
-test('large synthetic GHoPO changes reconcile and are visible without plotting the absolute totals',()=>{
-  const base='500000000000.00';
-  const total='502000000000.00';
-  const waterfall=buildWaterfall(base,total,[
-    {key:'pasar',label:'PASAR',variance:'10000000000.00'},
-    {key:'hpp',label:'HPP',variance:'-7400000000.00'},
-    {key:'adum',label:'ADUM',variance:'-600000000.00'},
-  ]);
-  assert.ok(waterfall);
-  const chart=waterfallChangeScale(base,waterfall.filter(row=>!row.total));
-  assert.equal(chart.baseline,0);
-  assert.deepEqual(chart.rows.map(row=>row.runningChange),['10000000000.00','2600000000.00','2000000000.00']);
-  assert.equal(chart.rows[0].width,100);
-  assert.ok(chart.rows[1].width>=74);
-  assert.ok(chart.rows[2].width>5);
+test('paired bars use a shared scale with the comparison as a shadow',()=>{
+  assert.deepEqual(comparisonBarScale([
+    {current:'200000000000.00',previous:'190000000000.00'},
+    {current:'100000000000.00',previous:'120000000000.00'},
+    {current:'0.00',previous:'0.00'},
+  ]),{baseline:0,rows:[
+    {current:{left:0,width:100},previous:{left:0,width:95}},
+    {current:{left:0,width:50},previous:{left:0,width:60}},
+    {current:{left:0,width:0},previous:{left:0,width:0}},
+  ]});
 });
 
-test('relative change scale supports negative excursions and avoids double precision loss',()=>{
-  const base='9007199254740993.11';
-  assert.deepEqual(waterfallChangeScale(base,[
-    {start:base,end:'9007199254740993.09'},
-    {start:'9007199254740993.09',end:'9007199254740993.12'},
-  ]),{baseline:200/3,rows:[
-    {left:0,width:200/3,runningChange:'-0.02'},
-    {left:0,width:100,runningChange:'0.01'},
+test('paired bar geometry handles negative values and empty data',()=>{
+  assert.deepEqual(comparisonBarScale([{current:'-10.50',previous:'31.50'}]),{baseline:25,rows:[
+    {current:{left:0,width:25},previous:{left:25,width:75}},
   ]});
-  assert.deepEqual(waterfallChangeScale(base,[]),{baseline:50,rows:[]});
+  assert.deepEqual(comparisonBarScale([]),{baseline:0,rows:[]});
 });

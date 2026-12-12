@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { ArrowLeftRight, BarChart3, CalendarClock, ChevronDown, CircleAlert } from 'lucide-react';
 import { formatIdr, formatPercent, periodLabel } from '@/components/cost-fluctuation/analysis/formatting';
 import { loadManagementComparison, loadTrend } from '@/lib/cost-fluctuation/ui/management-data';
-import { basisLabels, moneyCents, waterfallChangeScale, workspaceHref, type WorkspaceBasis, type WorkspacePeriod } from '@/lib/cost-fluctuation/ui/workspace';
+import { basisLabels, moneyCents, comparisonBarScale, workspaceHref, type WorkspaceBasis, type WorkspacePeriod } from '@/lib/cost-fluctuation/ui/workspace';
 import { resolveComparisonMonths } from '@/lib/cost-fluctuation/analysis/periods';
 import type { ComparisonType, MonthRef } from '@/lib/cost-fluctuation/analysis/types';
 
@@ -42,6 +42,25 @@ function Metric({ name, value, detail, className='', href }: { name:string; valu
   return href?<Link prefetch={false} href={href} className={`${panel} hover:border-primary/60 focus-visible:ring-2 focus-visible:ring-primary`}>{content}</Link>:<div className={panel}>{content}</div>;
 }
 
+type PairedRow = ReturnType<typeof comparisonBarScale>['rows'][number];
+
+function ComparisonBars({ amount, scale, baseline, currentLabel, previousLabel }: {
+  amount: {current:string;previous:string}; scale:PairedRow; baseline:number; currentLabel:string; previousLabel:string;
+}) {
+  return <span className="block space-y-1.5">
+    {(['current','previous'] as const).map(key=>{
+      const current=key==='current', month=current?currentLabel:previousLabel;
+      return <span key={key} className="grid grid-cols-[minmax(0,1fr)_9.5rem] items-center gap-3">
+        <span className="relative h-2.5 rounded-sm bg-muted/60" aria-hidden="true">
+          {baseline>0&&<span className="absolute inset-y-0 z-10 border-l border-muted-foreground/70" style={{left:`${baseline}%`}}/>}
+          <span className={`absolute inset-y-0 rounded-sm ${current?'bg-[#367687]':'bg-slate-400/55'}`} style={{left:`${scale[key].left}%`,width:`${scale[key].width}%`}}/>
+        </span>
+        <span className={`text-right text-[11px] tabular-nums sm:text-xs ${current?'font-medium':'text-muted-foreground'}`}><span className="sr-only">{month}: </span>{formatIdr(amount[key])}</span>
+      </span>;
+    })}
+  </span>;
+}
+
 export async function CostComparison({ period, periods, comparison,basis }: { period:WorkspacePeriod; periods:WorkspacePeriod[]; comparison:ComparisonType;basis:WorkspaceBasis }) {
   const context={company:period.companyCode,periodId:period.id,comparison,basis};
   const compare=resolveComparisonMonths(period,comparison);
@@ -54,8 +73,7 @@ export async function CostComparison({ period, periods, comparison,basis }: { pe
       <section className={`${panel} lg:col-span-2`}><h2 className="flex items-center gap-2 font-semibold"><CalendarClock aria-hidden="true" className="h-4 w-4"/>Pembanding {comparison} belum tersedia</h2><p className="mt-2 text-sm text-muted-foreground">{model.state==='error'?'Data perbandingan belum bisa diverifikasi. Angka selisih tidak ditampilkan.':model.missing.length?`${model.state==='basis-unavailable'?'Sumber Derivatif belum tersedia':'TB final belum lengkap'}: ${model.missing.map(label).join(', ')}.`:'Periode pembanding tidak dapat digunakan.'}</p><Link prefetch={false} href={workspaceHref('/cost-structure/upload',context)} className="mt-3 inline-block text-sm font-semibold text-primary hover:underline">Periksa data TB</Link></section>
     </div>;
   }
-  const changes=model.waterfall?.filter(row=>!row.total)??[];
-  const scale=waterfallChangeScale(model.previous,changes);
+  const scale=comparisonBarScale(model.groups);
   const periodRange=(months:MonthRef[])=>months.length>1?`${label(months[0])} – ${label(months[months.length-1])}`:label(months[0]);
   const currentLabel=periodRange(compare.current),previousLabel=periodRange(compare.comparison);
   const signed=(value:string)=>`${moneyCents(value)>BigInt(0)?'+':''}${formatIdr(value)}`;
@@ -70,42 +88,38 @@ export async function CostComparison({ period, periods, comparison,basis }: { pe
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 id="waterfall-title" className="flex items-center gap-2 font-semibold"><BarChart3 aria-hidden="true" className="h-4 w-4"/>Penyumbang perubahan biaya</h2>
-          <p className="mt-1 text-xs text-muted-foreground">Setiap batang menunjukkan selisih biaya per kelompok, bukan totalnya. Buka kelompok untuk melihat subbiaya.</p>
+          <p className="mt-1 text-xs text-muted-foreground">Biaya per kelompok. Buka kelompok untuk melihat subbiaya.</p>
         </div>
         <Link prefetch={false} href={workspaceHref('/cost-fluctuation',context)} className="inline-flex items-center gap-2 text-sm font-semibold text-primary hover:underline"><ArrowLeftRight className="h-4 w-4" aria-hidden="true"/>Buka analisis</Link>
       </div>
       {!model.waterfall?<p className="mt-4 flex items-center gap-2 rounded-md bg-muted p-3 text-sm"><CircleAlert className="h-4 w-4 shrink-0"/>Kelompok tidak merekonsiliasi tepat ke total. Lihat rincian analisis.</p>:<div className="mt-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted p-3 text-sm">
-          <span>Pembanding · {previousLabel}</span><strong className="tabular-nums">{formatIdr(model.previous)}</strong>
+        <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted-foreground">
+          <span className="inline-flex items-center gap-2"><span className="size-2.5 rounded-sm bg-[#367687]" aria-hidden="true"/>Dipilih · {currentLabel}</span>
+          <span className="inline-flex items-center gap-2"><span className="size-2.5 rounded-sm bg-slate-400/55" aria-hidden="true"/>Pembanding · {previousLabel}</span>
         </div>
-        {changes.length===0?<p className="px-2 text-sm text-muted-foreground">Tidak ada perubahan bersih per kelompok biaya.</p>:changes.map((item,i)=>{
-          const group=model.groups.find(group=>group.key===item.key)!;
-          const bar=scale.rows[i];
-          const reconciled=group.parts.reduce((sum,part)=>sum+moneyCents(part.variance),BigInt(0))===moneyCents(item.variance);
-          return <details key={item.key} className="group rounded-md border border-border">
-            <summary className="grid min-h-12 cursor-pointer list-none grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 rounded-md px-3 py-2 text-sm hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-primary sm:grid-cols-[minmax(7rem,1fr)_minmax(6rem,2fr)_auto] [&::-webkit-details-marker]:hidden">
-              <span className="flex min-w-0 items-center gap-2 break-words font-semibold"><ChevronDown aria-hidden="true" className="size-4 shrink-0 transition-transform group-open:rotate-180"/><span className="min-w-0">{item.label}</span></span>
-              <span className="relative order-last col-span-2 h-4 rounded bg-muted/70 sm:order-none sm:col-span-1" aria-hidden="true">
-                <span className="absolute inset-y-0 z-10 border-l border-dashed border-muted-foreground/70" style={{left:`${scale.baseline}%`}}/>
-                <span className={`absolute inset-y-0 rounded ${moneyCents(item.variance)>BigInt(0)?'bg-rose-600':'bg-emerald-600'}`} style={{left:`${bar.left}%`,width:`${bar.width}%`}}/>
+        {model.groups.length===0?<p className="px-2 text-sm text-muted-foreground">Belum ada kelompok biaya untuk dibandingkan.</p>:model.groups.map((group,i)=>{
+          const partScale=comparisonBarScale(group.parts);
+          const variance=moneyCents(group.variance);
+          const reconciled=group.parts.reduce((sum,part)=>sum+moneyCents(part.variance),BigInt(0))===variance;
+          return <details key={group.key} className="group rounded-md border border-border">
+            <summary className="block min-h-12 cursor-pointer list-none space-y-2 rounded-md px-3 py-3 text-sm hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-primary [&::-webkit-details-marker]:hidden">
+              <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <span className="flex min-w-0 items-center gap-2 break-words font-semibold"><ChevronDown aria-hidden="true" className="size-4 shrink-0 transition-transform group-open:rotate-180"/>{group.label}</span>
+                <span className={`text-right font-semibold tabular-nums ${tone(group.variance)}`}><span className="mr-1 font-normal text-muted-foreground">Selisih</span>{signed(group.variance)}</span>
               </span>
-              <span className={`text-right font-semibold tabular-nums ${tone(item.variance)}`}>{signed(item.variance)}</span>
+              <ComparisonBars amount={group} scale={scale.rows[i]} baseline={scale.baseline} currentLabel={currentLabel} previousLabel={previousLabel}/>
             </summary>
             <div className="space-y-2 border-t px-3 py-3">
-              <dl className="flex flex-wrap gap-x-5 gap-y-2 text-xs"><div><dt className="text-muted-foreground">{previousLabel}</dt><dd className="font-medium tabular-nums">{formatIdr(group.previous)}</dd></div><div><dt className="text-muted-foreground">{currentLabel}</dt><dd className="font-medium tabular-nums">{formatIdr(group.current)}</dd></div></dl>
-              {group.parts.length>0?<ul className="divide-y text-sm" aria-label={`Subbiaya ${item.label}`}>{group.parts.map(part=><li key={part.key} className="py-2">
+              {group.parts.length>0?<><p className="text-xs text-muted-foreground">Subbiaya · skala batang dalam kelompok ini</p><ul className="divide-y text-sm" aria-label={`Subbiaya ${group.label}`}>{group.parts.map((part,partIndex)=><li key={part.key} className="space-y-1.5 py-2">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><span className="font-medium">{part.label}</span><span className={`font-semibold tabular-nums ${tone(part.variance)}`}>{signed(part.variance)}</span></div>
-                <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums text-muted-foreground"><span>{previousLabel}: {formatIdr(part.previous)}</span><span>{currentLabel}: {formatIdr(part.current)}</span></div>
-              </li>)}</ul>:<p className="text-xs text-muted-foreground">Rincian subbiaya belum tersedia.</p>}
+                <ComparisonBars amount={part} scale={partScale.rows[partIndex]} baseline={partScale.baseline} currentLabel={currentLabel} previousLabel={previousLabel}/>
+              </li>)}</ul></>:<p className="text-xs text-muted-foreground">Rincian subbiaya belum tersedia.</p>}
               {!!group.parts.length&&!reconciled&&<p className="text-xs text-muted-foreground">Rincian yang tersedia tidak menjumlah tepat ke selisih kelompok.</p>}
-              <Link prefetch={false} href={workspaceHref('/cost-fluctuation',context,{group:item.key})} className="inline-block text-xs font-semibold text-primary hover:underline">Lihat analisis kelompok hingga GL</Link>
+              <Link prefetch={false} href={workspaceHref('/cost-fluctuation',context,{group:group.key})} className="inline-block text-xs font-semibold text-primary hover:underline">Lihat analisis kelompok hingga GL</Link>
             </div>
           </details>;
         })}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted p-3 text-sm">
-          <span>Periode dipilih · {currentLabel}</span><strong className="tabular-nums">{formatIdr(model.current)}</strong>
-        </div>
-        {changes.length>0&&<p className="px-2 text-xs text-muted-foreground">Garis putus-putus = titik awal pembanding. Skala grafik hanya untuk perubahan kumulatif. Merah: kenaikan · hijau: penurunan.</p>}
+        <p className="px-2 text-xs text-muted-foreground">Batang utama: biaya periode terpilih. Bayangan: biaya pembanding. Merah: biaya naik · hijau: biaya turun.</p>
       </div>}
     </section>
   </div>;

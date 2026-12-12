@@ -71,23 +71,18 @@ export function buildWaterfall(base: string, current: string, drivers: Driver[],
   ];
 }
 
-// Plot running changes relative to the comparison total, not from Rp0.
-export function waterfallChangeScale(base: string, rows: { start: string; end: string }[]) {
-  const baseline = moneyCents(base);
-  const offsets = rows.map(row => ({ start: moneyCents(row.start) - baseline, end: moneyCents(row.end) - baseline }));
-  const bounds = offsets.reduce(({ min, max }, { start, end }) => ({
-    min: [min, start, end].reduce((a, b) => a < b ? a : b),
-    max: [max, start, end].reduce((a, b) => a > b ? a : b),
-  }), { min: zero, max: zero });
-  const flat = bounds.max === bounds.min;
-  const position = (value: bigint) => flat ? 50 : Number(value - bounds.min) * 100 / Number(bounds.max - bounds.min);
+// Give current and comparison amounts the same zero baseline and scale.
+export function comparisonBarScale(rows: { current: string; previous: string }[]) {
+  const amounts = rows.map(row=>({ current:moneyCents(row.current), previous:moneyCents(row.previous) }));
+  const values = amounts.flatMap(row=>[row.current,row.previous]);
+  const min = values.reduce((a,b)=>a<b?a:b,zero);
+  const max = values.reduce((a,b)=>a>b?a:b,zero);
+  const span = max-min;
+  const percent = (value:bigint) => span===zero ? 0 : Number(value)*100/Number(span);
+  const bar = (value:bigint) => ({ left:percent((value<zero?value:zero)-min), width:percent(magnitude(value)) });
   return {
-    baseline: position(zero),
-    rows: offsets.map(({ start, end }) => ({
-      left: position(start < end ? start : end),
-      width: flat ? 0 : Number(magnitude(end - start)) * 100 / Number(bounds.max - bounds.min),
-      runningChange: centsMoney(end),
-    })),
+    baseline:percent(-min),
+    rows:amounts.map(row=>({current:bar(row.current),previous:bar(row.previous)})),
   };
 }
 
