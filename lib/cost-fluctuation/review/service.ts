@@ -16,9 +16,11 @@ async function preview(periodId: number) {
   if (!period) throw new Error('Period not found.');
   const analyses = await Promise.all(TYPES.map(async (comparisonType) => ({ comparisonType, overlay: await getCommentaryOverlay(periodId, comparisonType) })));
   const available: Available[] = [];
+  const comparisons: Array<{ type:ComparisonType; available:boolean; label:string }> = [];
   const readinessInput: Array<{ available: boolean; rows: Array<{ key: string; nodeType: string; materialityStatus: string; commentaryStatus?: string }> }> = [];
 
   for (const { comparisonType, overlay } of analyses) {
+    comparisons.push({type:comparisonType,available:overlay.kind==='OK'&&overlay.status==='AVAILABLE',label:overlay.kind==='OK'?overlay.comparisonLabel:comparisonType});
     if (overlay.kind !== 'OK' || overlay.status !== 'AVAILABLE') {
       readinessInput.push({ available: false, rows: [] });
       continue;
@@ -35,13 +37,20 @@ async function preview(periodId: number) {
   }
 
   const evaluated = readiness(period.status, readinessInput);
-  return { period, available, blockers: evaluated.blockers, ready: evaluated.ready };
+  return { period, available, comparisons, readinessInput, blockers: evaluated.blockers, ready: evaluated.ready };
 }
 
 export async function reviewReadiness(periodId: number) {
   positiveSafeInteger(periodId, 'periodId');
   const result = await preview(periodId);
-  return { periodId, periodStatus: result.period.status, review: result.period.fluctuationReview, availableComparisons: result.available.length, blockers: result.blockers, ready: result.ready };
+  const scope=result.readinessInput.flatMap(value=>value.rows).filter(row=>row.nodeType==='NATURE');
+  const metrics = {
+    material:scope.filter(row=>row.materialityStatus==='REQUIRES_EXPLANATION').length,
+    explained:scope.filter(row=>row.materialityStatus==='REQUIRES_EXPLANATION'&&row.commentaryStatus).length,
+    notConfigured:scope.filter(row=>row.materialityStatus==='NOT_CONFIGURED').length,
+    notEvaluable:scope.filter(row=>row.materialityStatus==='NOT_EVALUABLE').length,
+  };
+  return { periodId, periodStatus: result.period.status, review: result.period.fluctuationReview, availableComparisons: result.available.length, blockers: result.blockers, ready: result.ready, comparisons:result.comparisons,metrics };
 }
 
 async function assertReadyAtCommit(tx: Prisma.TransactionClient, periodId: number, initial: Awaited<ReturnType<typeof preview>>) {

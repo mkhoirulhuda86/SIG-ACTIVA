@@ -52,6 +52,9 @@ export type AnalysisResponse = {
   hierarchy?: AnalysisNode[];
   commentaries?: Commentary[];
   analysisLineageKey?: string;
+  current?: { periods?:Array<{periodId:number;basisCode:string;fiscalYear:number;fiscalPeriod:number}> };
+  comparison?: { periods?:Array<{periodId:number;basisCode:string;fiscalYear:number;fiscalPeriod:number}> };
+  missingPeriods?: { fiscalYear:number; fiscalPeriod:number }[];
   error?: string;
   code?: string;
 };
@@ -61,4 +64,5 @@ export type Filters = {
   nature: string;
   materialOnly: boolean;
   needsCommentary: boolean;
+  unexplainedNatureOnly?: boolean;
 };

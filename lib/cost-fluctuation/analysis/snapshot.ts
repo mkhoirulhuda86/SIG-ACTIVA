@@ -152,18 +152,18 @@ function zeroDerivBasis(template: SnapshotGroup[]): SnapshotBasis {
   return { key: 'basis:DERIV', id: null, basisCode: 'DERIV', code: 'DERIV', label: 'DERIV', amount: ZERO, order: 2, groups };
 }
 
-export function assertSnapshotReconciles(snapshot: AnalyticalSnapshot) {
+export function assertSnapshotReconciles(snapshot: AnalyticalSnapshot, withAccountDetails = true) {
   if (!snapshot.bases.reduce((s, b) => s.add(b.amount), ZERO).equals(snapshot.amount)) throw new FluctuationIntegrityError(`Company ${snapshot.companyCode} snapshot does not reconcile to its Analysis Bases.`);
   for (const basis of snapshot.bases) {
     if (!basis.groups.reduce((s, g) => s.add(g.amount), ZERO).equals(basis.amount)) throw new FluctuationIntegrityError(`Analysis Basis ${basis.code} does not reconcile to its Cost Groups.`);
     for (const group of basis.groups) {
       if (!group.natures.reduce((s, n) => s.add(n.amount), ZERO).equals(group.amount)) throw new FluctuationIntegrityError(`Cost Group ${basis.code}/${group.code} does not reconcile to its Natures.`);
-      for (const nature of group.natures) if (!nature.items.reduce((s, i) => s.add(i.amount), ZERO).equals(nature.amount)) throw new FluctuationIntegrityError(`Nature ${basis.code}/${group.code}/${nature.code} does not reconcile to its analytical items.`);
+      for (const nature of group.natures) if (withAccountDetails && !nature.items.reduce((s, i) => s.add(i.amount), ZERO).equals(nature.amount)) throw new FluctuationIntegrityError(`Nature ${basis.code}/${group.code}/${nature.code} does not reconcile to its analytical items.`);
     }
   }
 }
 
-export function buildFinalizedMonthlySnapshot(period: PersistedPeriod | null): AnalyticalSnapshot | null {
+function buildMonthlySnapshot(period: PersistedPeriod | null, withAccountDetails: boolean): AnalyticalSnapshot | null {
   if (!period || period.status !== 'FINALIZED') return null; const run = period.activeRun;
   if (!run || period.activeCalculationRunId !== run.id || run.periodId !== period.id || run.status !== 'SUCCESS' || !run.isActive || run.uploadIsActiveVersion === false) throw new FluctuationIntegrityError(`Finalized period ${period.id} has invalid active calculation-run/upload lineage.`);
   if (!CANONICAL[period.companyCode]) throw new FluctuationIntegrityError(`Company ${period.companyCode} is outside the Engine 2 scope.`);
@@ -190,5 +190,25 @@ export function buildFinalizedMonthlySnapshot(period: PersistedPeriod | null): A
     }
   }
   const snapshot: AnalyticalSnapshot = { companyId: period.companyId, companyCode: period.companyCode, amount: bases.reduce((s, b) => s.add(b.amount), ZERO), bases, lineage };
-  assertSnapshotReconciles(snapshot); return snapshot;
+  assertSnapshotReconciles(snapshot, withAccountDetails); return snapshot;
+}
+
+/** Management trend projection: validates source controls without selecting account lines. */
+export function buildFinalizedMonthlyTotal(period: PersistedPeriod | null) {
+  return buildFinalizedMonthlyTotals(period)?.combined??null;
+}
+
+export function buildFinalizedMonthlySnapshot(period: PersistedPeriod | null) {
+  return buildMonthlySnapshot(period, true);
+}
+
+export function buildFinalizedMonthlyTrendSnapshot(period: PersistedPeriod | null) {
+  return buildMonthlySnapshot(period,false);
+}
+
+export function buildFinalizedMonthlyTotals(period: PersistedPeriod | null) {
+  const snapshot=buildFinalizedMonthlyTrendSnapshot(period);
+  if(!snapshot)return null;
+  const pick=(basisCode:AnalysisBasisCode)=>snapshot.lineage.some(line=>line.basisCode===basisCode)?snapshot.bases.find(basis=>basis.basisCode===basisCode)?.amount??null:null;
+  return {combined:snapshot.amount,SI:pick('SI'),GHOPO:pick('GHOPO'),DERIV:pick('DERIV')};
 }

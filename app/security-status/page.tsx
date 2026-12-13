@@ -46,7 +46,7 @@ export default function SecurityStatusPage() {
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [loadingSelfTest, setLoadingSelfTest] = useState(false);
   const [error, setError] = useState('');
-  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [autoRefresh, setAutoRefresh] = useState(false);
   const [autoRefreshSelfTest, setAutoRefreshSelfTest] = useState(false);
   const [criticalAlarm, setCriticalAlarm] = useState(true);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
@@ -241,7 +241,7 @@ export default function SecurityStatusPage() {
           <Card>
             <CardContent className="pt-4 flex items-center justify-between">
               <div>
-                <p className="text-sm font-semibold">Global Security Health</p>
+                <p className="text-sm font-semibold">Ringkasan Pemeriksaan Konfigurasi</p>
                 <p className="text-xs text-muted-foreground">Gabungan hasil status check + self-test</p>
               </div>
               <Badge className={cn(healthState.className)}>

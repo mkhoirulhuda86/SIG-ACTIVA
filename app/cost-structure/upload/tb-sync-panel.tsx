@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback,useEffect,useRef,useState,type FormEvent } from 'react';
-import { Download, RefreshCcw } from 'lucide-react';
+import { CloudDownload, Download, RefreshCcw } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/app/components/ui/card';
 
 const api='/api/cost-structure/tb-sync';
@@ -14,12 +14,12 @@ function rupiah(amount:string){
 const stateLabel:Record<string,string>={QUEUED:'Dalam antrean',RUNNING:'Sedang diproses',REVIEW:'Siap diperiksa',FAILED:'Gagal'};
 const reason:Record<string,string>={LEASE_EXPIRED:'Waktu proses habis',FISCAL_HEADER_INVALID:'Periode workbook tidak sesuai',WORKBOOK_NOT_READY:'Sumber workbook belum lengkap',WORKBOOK_ARCHIVE_FAILED:'Workbook belum berhasil disimpan',REVISION_SUPERSEDED:'Digantikan oleh penyesuaian yang lebih baru'};
 
-export default function TbSyncPanel(){
+export default function TbSyncPanel({compact=false,initialCompany}: {compact?:boolean;initialCompany?:string}={}){
  const dialog=useRef<HTMLDialogElement>(null);
  const [devices,setDevices]=useState<Device[]>([]);
  const [device,setDevice]=useState('');
  const [companies,setCompanies]=useState<string[]>([]);
- const [company,setCompany]=useState('');
+ const [company,setCompany]=useState(initialCompany??'');
  const [items,setItems]=useState<Job[]>([]);
  const [message,setMessage]=useState('');
  const [busy,setBusy]=useState(false);
@@ -70,14 +70,13 @@ export default function TbSyncPanel(){
    const data=await res.json();
    if(!res.ok)throw new Error(data.error??'Hasil belum bisa digunakan.');
    if(keep){await refresh(device);setMessage('Data lama dipertahankan.');return;}
-   window.location.assign(`/cost-structure/monthly/${data.periodId}`);
+   window.location.assign(`/cost-structure/upload?view=period&periodId=${encodeURIComponent(data.periodId)}&company=${encodeURIComponent(job.companyCode)}`);
   }catch(e){setMessage(e instanceof Error?e.message:'Hasil belum bisa digunakan.');}
   finally{setBusy(false);}
  }
  const selected=devices.find(d=>d.id===device);
- return <Card data-cost-motion data-cost-hover className="transition-shadow hover:shadow-md"><CardHeader><CardTitle>Tarik Trial Balance dari SAP</CardTitle></CardHeader><CardContent>
-  <button className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-muted" type="button" onClick={()=>void open()}>Buka antrean TB</button>
-  <p className="mt-2 text-sm text-muted-foreground">November 2026. Hasil identik langsung Pass; hasil berbeda perlu konfirmasi.</p>
+ return <>{!compact&&<Card data-cost-motion><CardHeader><CardTitle>Tarik Trial Balance dari SAP</CardTitle></CardHeader><CardContent><p className="text-sm text-muted-foreground">November 2026. Hasil identik tidak membuat versi baru.</p></CardContent></Card>}
+  <button className="inline-flex min-h-10 items-center gap-2 rounded-md border bg-card px-3 py-2 text-sm font-medium hover:bg-accent" type="button" onClick={()=>void open()}><CloudDownload aria-hidden="true" className="h-4 w-4"/>Tarik dari SAP</button>
   <dialog ref={dialog} onClose={()=>setIsOpen(false)} aria-labelledby="tb-sync-title" className="m-auto w-[min(95vw,44rem)] rounded-xl border bg-card p-5 text-card-foreground shadow-xl backdrop:bg-black/50">
    <div className="mb-4 flex items-center justify-between gap-3"><h2 id="tb-sync-title" className="text-lg font-semibold">Antrean Trial Balance SAP</h2><button type="button" onClick={()=>dialog.current?.close()} className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted">Tutup</button></div>
    <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
@@ -104,5 +103,5 @@ export default function TbSyncPanel(){
    </div>}</td></tr>)}</tbody>
    </table>{!items.length&&<p className="p-3 text-sm text-muted-foreground">Belum ada permintaan untuk perangkat ini.</p>}</div>
   </dialog>
- </CardContent></Card>;
+ </>;
 }
