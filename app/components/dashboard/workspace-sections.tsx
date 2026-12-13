@@ -7,6 +7,13 @@ import { Card, CardContent, CardHeader } from '../ui/card';
 const countLabel = new Intl.NumberFormat('id-ID');
 const volumeLabel = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 });
 const percentLabel = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 1, signDisplay: 'exceptZero' });
+// SIG dashboard palette before the workspace reshuffle (4471f79, app/page.tsx).
+const accents = {
+  accrual: { badge: 'bg-blue-100 text-blue-800 [.dark_&]:bg-blue-950 [.dark_&]:text-blue-200', bar: 'bg-[#dc2626] [.dark_&]:bg-red-400' },
+  prepaid: { badge: 'bg-teal-100 text-teal-800 [.dark_&]:bg-teal-950 [.dark_&]:text-teal-200', bar: 'bg-[#059669] [.dark_&]:bg-emerald-400' },
+  fluktuasi: { badge: 'bg-violet-100 text-violet-800 [.dark_&]:bg-violet-950 [.dark_&]:text-violet-200', bar: 'bg-[#7c3aed] [.dark_&]:bg-violet-400' },
+  material: { badge: 'bg-indigo-100 text-indigo-800 [.dark_&]:bg-indigo-950 [.dark_&]:text-indigo-200' },
+} as const;
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
 type AmountRow = { label: string; value: number };
@@ -61,13 +68,15 @@ function periodLabel(period: string) {
   return match ? months[Number(match[2]) - 1] + ' ' + match[1] : period;
 }
 
-function SectionHeading({ id, title, description, href, icon: Icon }: {
-  id: string; title: string; description: string; href: string; icon: LucideIcon;
+function SectionHeading({ id, title, description, href, icon: Icon, tone }: {
+  id: string; title: string; description: string; href: string; icon: LucideIcon; tone: keyof typeof accents;
 }) {
   return (
     <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 space-y-0 p-4 sm:p-5">
       <div className="flex min-w-0 items-start gap-3">
-        <Icon aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-primary" />
+        <span aria-hidden="true" className={'grid size-9 shrink-0 place-items-center rounded-lg ' + accents[tone].badge}>
+          <Icon className="size-5" />
+        </span>
         <div className="min-w-0 space-y-1">
           <h3 id={id} className="text-base font-semibold sm:text-lg">{title}</h3>
           <p className="text-sm leading-relaxed text-muted-foreground">{description}</p>
@@ -111,7 +120,10 @@ function ReviewList({ id, review, allowLinks }: { id: string; review?: Review; a
             <li key={key} className="flex flex-wrap items-start justify-between gap-3 p-3">
               <div className="min-w-0 space-y-1">
                 <p className="text-sm font-medium">{label}</p>
-                <p className="text-sm font-semibold tabular-nums">{count === null ? 'Belum terverifikasi' : countLabel.format(count) + ' item'}</p>
+                <p className={'text-sm font-semibold tabular-nums ' + (
+                  count === null ? 'text-muted-foreground' :
+                    count > 0 ? 'text-amber-800 [.dark_&]:text-amber-200' : 'text-emerald-800 [.dark_&]:text-emerald-200'
+                )}>{count === null ? 'Belum terverifikasi' : countLabel.format(count) + ' item'}</p>
                 {description && <p className="text-sm leading-relaxed text-muted-foreground">{description}</p>}
               </div>
               {allowLinks && count !== null && count > 0 && href && (
@@ -129,8 +141,8 @@ function ReviewList({ id, review, allowLinks }: { id: string; review?: Review; a
   );
 }
 
-function AmountBars({ id, title, description, rows, chronological = false }: {
-  id: string; title: string; description: string; rows: AmountRow[]; chronological?: boolean;
+function AmountBars({ id, title, description, rows, tone, chronological = false }: {
+  id: string; title: string; description: string; rows: AmountRow[]; tone: 'accrual' | 'prepaid' | 'fluktuasi'; chronological?: boolean;
 }) {
   const maxAbsolute = Math.max(1, ...rows.map(row => Math.abs(row.value)));
   // Every bar has its numeric text alongside it; its signed direction is also visible.
@@ -161,7 +173,7 @@ function AmountBars({ id, title, description, rows, chronological = false }: {
                 <div className="relative h-2 rounded-full bg-muted" aria-hidden="true">
                   {axis === 50 && <div className="absolute inset-y-0 w-px bg-muted-foreground/50" style={{ left: '50%' }} />}
                   <div
-                    className={'absolute inset-y-0 rounded-full ' + (chronological && !recent ? 'bg-primary/60' : 'bg-primary')}
+                    className={'absolute inset-y-0 rounded-full ' + (chronological && !recent ? 'bg-violet-500 [.dark_&]:bg-violet-500' : accents[tone].bar)}
                     style={{ left: (row.value < 0 ? axis - width : axis) + '%', width: width + '%' }}
                   />
                 </div>
@@ -192,6 +204,7 @@ function OperationsSection({ kind, metrics, review, rows, allowReviewLinks }: {
           description={isAccrual ? 'Saldo, realisasi, dan pekerjaan yang perlu diperiksa.' : 'Saldo, jadwal amortisasi, dan pekerjaan yang perlu diperiksa.'}
           href={isAccrual ? '/monitoring-accrual' : '/monitoring-prepaid'}
           icon={isAccrual ? Clock3 : CreditCard}
+          tone={kind}
         />
         <CardContent className="space-y-5 px-4 pb-5 sm:px-5">
           <Metrics items={metrics} />
@@ -202,6 +215,7 @@ function OperationsSection({ kind, metrics, review, rows, allowReviewLinks }: {
               title={isAccrual ? '5 klasifikasi saldo accrual terbesar' : '5 klasifikasi nilai awal prepaid terbesar'}
               description="Ringkasan seluruh data modul, bukan hanya item yang perlu diperiksa."
               rows={rows}
+              tone={kind}
             />
           </div>
         </CardContent>
@@ -225,6 +239,7 @@ function FluktuasiSection({ data }: { data: DashboardWorkspaceSnapshot['fluktuas
           description="Ringkasan pendapatan dan beban lain-lain dari akun-periode yang tersimpan."
           href="/dashboard-resume-fluktuasi"
           icon={BarChart2}
+          tone="fluktuasi"
         />
         <CardContent className="space-y-5 px-4 pb-5 sm:px-5">
           <Metrics items={[
@@ -243,6 +258,7 @@ function FluktuasiSection({ data }: { data: DashboardWorkspaceSnapshot['fluktuas
               title="Nilai bersih OI/EXP: hingga 6 periode tersimpan terakhir"
               description="Jumlah nilai bertanda (+/−) dari akun OI/EXP per periode di modul Fluktuasi OI/EXP. Periode tanpa data tidak ditampilkan."
               rows={periods.map(row => ({ label: periodLabel(row.periode), value: row.value }))}
+              tone="fluktuasi"
               chronological
             />
             <AmountBars
@@ -250,6 +266,7 @@ function FluktuasiSection({ data }: { data: DashboardWorkspaceSnapshot['fluktuas
               title="5 klasifikasi OI/EXP dengan nilai absolut terbesar"
               description="Nilai bersih per klasifikasi, dijumlahkan dari seluruh periode tersimpan."
               rows={data.topByKlasifikasi}
+              tone="fluktuasi"
             />
           </div>
         </CardContent>
@@ -262,7 +279,7 @@ function MaterialSection({ data }: { data: DashboardWorkspaceSnapshot['material'
   return (
     <section aria-labelledby="dashboard-material">
       <Card>
-        <SectionHeading id="dashboard-material" title="Laporan Material" description={countLabel.format(data.total) + ' baris material dari impor terbaru.'} href="/laporan-material" icon={Package} />
+        <SectionHeading id="dashboard-material" title="Laporan Material" description={countLabel.format(data.total) + ' baris material dari impor terbaru.'} href="/laporan-material" icon={Package} tone="material" />
         <CardContent className="space-y-4 px-4 pb-5 sm:px-5">
           <h4 className="text-sm font-semibold">5 lokasi dengan volume selisih terbesar</h4>
           {data.summary.length === 0 && <p className="text-sm text-muted-foreground">Belum ada rincian lokasi.</p>}
@@ -275,8 +292,9 @@ function MaterialSection({ data }: { data: DashboardWorkspaceSnapshot['material'
                     <span className="font-medium">{label}</span>
                     <span className="tabular-nums text-muted-foreground">Ada selisih: {countLabel.format(countSelisih)} · Tanpa selisih: {countLabel.format(countClear)}</span>
                   </div>
-                  <div className="h-2 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-                    <div className="h-full rounded-full bg-primary" style={{ width: (total ? countSelisih / total * 100 : 0) + '%' }} />
+                  <div className="flex h-2 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                    <div className="h-full bg-[#dc2626] [.dark_&]:bg-red-400" style={{ width: (total ? countSelisih / total * 100 : 0) + '%' }} />
+                    <div className="h-full bg-[#059669] [.dark_&]:bg-emerald-400" style={{ width: (total ? countClear / total * 100 : 0) + '%' }} />
                   </div>
                   <p className="text-xs text-muted-foreground">Total volume selisih: {volumeLabel.format(value)} (satuan sumber)</p>
                 </li>
