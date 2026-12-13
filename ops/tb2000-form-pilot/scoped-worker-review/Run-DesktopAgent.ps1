@@ -12,6 +12,8 @@ param(
  [string]$Tb2000StagingCatalogSha256,
  [string]$Tb7000FullRecoveryPlanPath,
  [string]$Tb7000FullRecoveryPlanSha256,
+ [string]$Tb2000OfflineRetryPlanPath,
+ [string]$Tb2000OfflineRetryPlanSha256,
  [switch]$SaveToken,
  [switch]$Once
 )
@@ -208,6 +210,10 @@ if($env:SIG_ACTIVA_TB7000_V26_FORM_RETRY -ceq '1'){
  }
  $retry26=Get-Content -LiteralPath $retryPlanFile -Raw|ConvertFrom-Json
 }
+$retry2000=$null
+$offline2000=[bool]($Tb2000OfflineRetryPlanPath -or $Tb2000OfflineRetryPlanSha256)
+if($offline2000 -and (-not $Tb2000AdjustmentStaging -or -not $Once -or $retry26 -or $Tb7000FullRecoveryPlanPath -or
+ $env:SIG_ACTIVA_TB2000_STAGE_CAPTURE_SCOPE -or $Tb2000OfflineRetryPlanSha256 -cnotmatch '^[a-f0-9]{64}$')){throw 'TB2000_OFFLINE_RETRY_CONFIG'}
 $grant=$env:SIG_ACTIVA_TB2000_STAGE_SCOPE
 if(-not $Tb2000AdjustmentStaging -or $grant -cnotmatch '^(20[0-9]{2}|2100)-(0[2-9]|1[0-2])$' -or
    $grant -cne ('{0:0000}-{1:00}' -f [int]$tb2000FormScope.fiscalYear,[int]$tb2000FormScope.fiscalPeriod)){
@@ -227,8 +233,19 @@ function Invoke-Tb2000ScopedProof([string]$phase,[string]$root,[string]$id,[stri
  return ($got|ConvertFrom-Json)
 }
 function Send-Request($payload){
+ if($offline2000){
+  if($payload.action -ceq 'poll'){
+   if($payload.Count -ne 2 -or $payload.tb2000ResumeOnly -isnot [bool] -or -not $payload.tb2000ResumeOnly){
+    throw 'TB2000_OFFLINE_RETRY_UNSCOPED_POLL'
+   }
+  }elseif($payload.action -cnotin @('prepareWorkbook','complete','fail') -or $payload.kind -cne 'COST_TB_EXTRACT' -or
+          $payload.jobId -cne $retry2000.jobId -or -not $payload.lease){
+   throw 'TB2000_OFFLINE_RETRY_FORBIDDEN_REQUEST'
+  }
+ }
  $payload.protocol=1
  if($null -ne $retry26){$payload.tb7000FormRetryCapable=$true}
+ if($offline2000){$payload.tb2000FormRetryCapable=$true}
  if($null -ne $fullCaptureRecovery){
   $payload.tbCaptureRecoveryCapable=$true
   $payload.tbFullCaptureRecoveryCapable=$true
@@ -283,6 +300,27 @@ function Assert-Tb2000OwnerFile([string]$path){
 $null=New-Item -Path $workRoot -ItemType Directory -Force
 if($previewForm){$null=Assert-Tb2000OwnerFile $workRoot}
 $statusPath=Join-Path $workRoot 'status.json'
+if($offline2000){
+ $pf=Assert-Tb2000OwnerFile $Tb2000OfflineRetryPlanPath
+ if($pf.PSIsContainer -or $pf.Length -lt 50 -or $pf.Length -gt 4096 -or
+   (Get-FileHash -LiteralPath $pf.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Tb2000OfflineRetryPlanSha256){throw 'TB2000_OFFLINE_RETRY_PLAN_PIN'}
+ $retry2000=Get-Content -LiteralPath $pf.FullName -Raw|ConvertFrom-Json
+ if(@($retry2000.PSObject.Properties).Count -ne 7 -or $retry2000.protocol -ne 1 -or $retry2000.scope -cne $grant -or
+   [string]$retry2000.jobId -cnotmatch '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or
+   $retry2000.beforeMappingSha256 -ceq $retry2000.mappingSha256){throw 'TB2000_OFFLINE_RETRY_PLAN_SCOPE'}
+ foreach($digest in @($retry2000.sourceSha256,$retry2000.inputsSha256,$retry2000.beforeMappingSha256,$retry2000.mappingSha256)){
+  if($digest -cnotmatch '^[a-f0-9]{64}$'){throw 'TB2000_OFFLINE_RETRY_PLAN_VALUES'}
+ }
+ $statusPath=Join-Path $workRoot ('offline-retry-'+$retry2000.jobId+'.status.json')
+ $existing=Join-Path $workRoot $retry2000.jobId
+ $null=Assert-Tb2000OwnerFile $existing
+ foreach($name in @('compact-master-repair-1.json','result.json','cost-package.json','cost-package.sha256','cost-evidence.json.gz','cost-revision.xlsx')){
+  if(Test-Path -LiteralPath (Join-Path $existing $name)){throw 'TB2000_OFFLINE_RETRY_PREVIOUS_OUTPUT'}
+ }
+ $null=Assert-Tb2000OwnerFile (Join-Path $existing 'compact-master.json')
+ $preverify=Invoke-Tb2000ScopedProof 'resume' $existing $retry2000.jobId (Join-Path $existing 'form-resume-scoped.json')
+ if($preverify.sourceSha256 -cne $retry2000.sourceSha256 -or $preverify.inputsSha256 -cne $retry2000.inputsSha256){throw 'TB2000_OFFLINE_RETRY_ORIGINAL_PIN'}
+}
 
 function Read-Tb7000FullRecoveryPlan([switch]$RequireMissingMb51) {
  if(-not $Tb7000FormStaging -or -not $tb7000NoGiReady -or
@@ -322,7 +360,8 @@ if($Tb7000FullRecoveryPlanPath -or $Tb7000FullRecoveryPlanSha256){
  $fullCaptureRecovery=Read-Tb7000FullRecoveryPlan
  Write-Host 'TB7000_RECOVERY_CHECKPOINT_REVALIDATED'
 }
-$mutex=[Threading.Mutex]::new($false,'Local\SIGActiva-DesktopAgent-Worker')
+$mutexName=if($offline2000){'Local\SIGActiva-Tb2000-Offline-Retry-'+$retry2000.jobId}else{'Local\SIGActiva-DesktopAgent-Worker'}
+$mutex=[Threading.Mutex]::new($false,$mutexName)
 $owns=$false
 $lastContact=$null
 $profile=$null
@@ -365,6 +404,7 @@ function Write-Status([string]$state,[bool]$sapLoginNeeded=$false){
  }
 }
 function Heartbeat([string]$state){
+ if($offline2000){throw 'TB2000_OFFLINE_RETRY_HEARTBEAT_FORBIDDEN'}
  $reply=Send-Request @{action='heartbeat';state=$state}
  if($reply.ok -ne $true){throw 'HEARTBEAT_REJECTED'}
  $script:lastContact=[DateTime]::UtcNow.ToString('o')
@@ -379,6 +419,7 @@ function Heartbeat([string]$state){
  return $reply
 }
 function Get-SapReadiness([switch]$Open){
+ if($offline2000){throw 'TB2000_OFFLINE_RETRY_SAP_FORBIDDEN'}
  if(-not $requiresSap){return 'READY'}
  try{$script:profile=Read-LocalSapProfile}catch{return 'SAP_BLOCKED'}
  if($null -eq $profile){return 'WAITING_LOGIN'}
@@ -400,7 +441,11 @@ try{
   if(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'pause-agent.flag')){break}
   $job=$null
   try{
-   if($null -ne $retry26){
+   if($offline2000){
+    Write-Host 'TB2000_OFFLINE_RETRY_POLL_ONLY'
+    $poll=Send-Request @{action='poll';tb2000ResumeOnly=$true}
+    $job=$poll.job
+   }elseif($null -ne $retry26){
     $poll=Send-Request @{action='poll';tb7000FormRetryOnly=$true}
     $job=$poll.job
    }else{
@@ -436,13 +481,16 @@ try{
     if([string]$job.id -notmatch '^[a-f0-9-]{36}$'){throw 'Invalid job ID'}
     if($null -ne $fullCaptureRecovery -and ([string]$job.id -cne [string]$fullCaptureRecovery.jobId -or
        $job.parameters.phase -cnotin @('SAP_CAPTURE_RECOVERY','FORM_RESUME'))){throw 'FULL_NATIVE_RECOVERY_WRONG_CLAIM'}
+    if($offline2000 -and ($job.id -cne $retry2000.jobId -or $job.parameters.phase -cne 'FORM_RESUME' -or -not $job.parameters.PSObject.Properties['formRetry'])){
+     throw 'TB2000_OFFLINE_RETRY_WRONG_CLAIM'
+    }
     $jobDir=Join-Path $workRoot ([string]$job.id)
-    $null=New-Item -Path $jobDir -ItemType Directory -Force
+    if(-not $offline2000){$null=New-Item -Path $jobDir -ItemType Directory -Force}
     if($previewForm){$null=Assert-Tb2000OwnerFile $jobDir}
     $requestPath=Join-Path $jobDir 'request.json'
     $resultPath=Join-Path $jobDir 'result.json'
     $result=$null
-    if($null -eq $retry26){$null=Heartbeat 'RUNNING'}else{Write-Status 'RUNNING'}
+    if(-not $offline2000 -and $null -eq $retry26){$null=Heartbeat 'RUNNING'}else{Write-Status 'RUNNING'}
     try{
      $entry=$catalog.handlers.PSObject.Properties[[string]$job.kind]
      if($job.kind -ceq 'COST_TB_EXTRACT'){
@@ -491,8 +539,11 @@ try{
       $recomputedNoGi=$null
       $retryEntry=$tb.PSObject.Properties['formRetry']
       $formRetry=if($retryEntry){$retryEntry.Value}else{$null}
-      if($retryEntry){
-       throw 'INVALID_OUTPUT'
+      if([bool]$retryEntry -ne $offline2000 -or ($offline2000 -and -not $formRetry)){throw 'INVALID_OUTPUT'}
+      if($offline2000){
+       foreach($key in @('sourceSha256','inputsSha256','beforeMappingSha256','mappingSha256')){
+        if($formRetry.$key -cne $retry2000.$key){throw 'INVALID_OUTPUT'}
+       }
       }
       if($stagePhase -ceq 'FORM_RESUME'){
        $resume=$plan.Value.formResume
@@ -553,8 +604,16 @@ try{
         if($verified.sourceSha256 -cne $resume.sourceSha256 -or $verified.inputsSha256 -cne $stageProof){throw 'INVALID_OUTPUT'}
        }else{
        $sepSnapshot=Join-Path $jobDir 'form-resume-scoped.json'
-       $sf=[IO.File]::Open($sepSnapshot,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-       try{$bytes=[Text.Encoding]::UTF8.GetBytes(($resume|ConvertTo-Json -Depth 30 -Compress));$sf.Write($bytes,0,$bytes.Length)}finally{$sf.Dispose()}
+       if($offline2000){
+        $null=Assert-Tb2000OwnerFile $sepSnapshot
+        $helper=Join-Path $PSScriptRoot 'Verify-Tb2000ScopedForm.mjs'
+        if((Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash.ToLowerInvariant() -cne $tbConfig.formEvidenceSha256){throw 'INVALID_OUTPUT'}
+        $verdict=($resume|ConvertTo-Json -Depth 30 -Compress) | & $node $helper 'compare-form' $sepSnapshot
+        if($LASTEXITCODE -ne 0 -or $verdict -cne 'TB2000_OFFLINE_RETRY_CANONICAL_FORM_OK'){throw 'INVALID_OUTPUT'}
+       }else{
+        $sf=[IO.File]::Open($sepSnapshot,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        try{$bytes=[Text.Encoding]::UTF8.GetBytes(($resume|ConvertTo-Json -Depth 30 -Compress));$sf.Write($bytes,0,$bytes.Length)}finally{$sf.Dispose()}
+       }
        $sepVerified=Invoke-Tb2000ScopedProof 'resume' $jobDir ([string]$job.id) $sepSnapshot
        if($sepVerified.inputsSha256 -cne $stageProof -or $sepVerified.sourceSha256 -cne $resume.sourceSha256){throw 'INVALID_OUTPUT'}
        Write-Host 'TB2000_SCOPED_SAME_JOB_FORM_VERIFIED'
@@ -601,7 +660,7 @@ try{
        $deadline=[Diagnostics.Stopwatch]::StartNew()
        while(-not $tbProcess.WaitForExit(12000)){
         if($deadline.Elapsed.TotalMinutes -ge 23){throw 'SCRIPT_TIMEOUT'}
-        if($null -eq $retry26){try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}}
+        if(-not $offline2000 -and $null -eq $retry26){try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}}
        }
        $expectedExit=if($Tb7000FormStaging -and $stagePhase -ceq 'SAP_CAPTURE'){20}else{0}
        if($tbProcess.ExitCode -ne $expectedExit){throw 'SCRIPT_FAILED'}
@@ -678,6 +737,10 @@ try{
         foreach($name in @('compact-master-repair-1.json','result.json','cost-package.json','cost-package.sha256','cost-evidence.json.gz','cost-revision.xlsx')){
          if(Test-Path -LiteralPath (Join-Path $jobDir $name)){throw 'INVALID_OUTPUT'}
         }
+        $helper=Join-Path $PSScriptRoot 'Verify-Tb2000ScopedForm.mjs'
+        if((Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash.ToLowerInvariant() -cne $tbConfig.formEvidenceSha256){throw 'INVALID_OUTPUT'}
+        $verdict=($plan.Value|ConvertTo-Json -Depth 30 -Compress) | & $node $helper 'compare-master' $prior.FullName $formRetry.beforeMappingSha256 $formRetry.mappingSha256
+        if($LASTEXITCODE -ne 0 -or $verdict -cne 'TB2000_OFFLINE_RETRY_MASTER_OK'){throw 'INVALID_OUTPUT'}
         $masterPath=Join-Path $jobDir 'compact-master-repair-1.json'
         $manifest=@{desktopMaster=$plan.Value;formRetry=$formRetry} | ConvertTo-Json -Depth 30 -Compress
         $stream=[IO.File]::Open($masterPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
@@ -699,7 +762,7 @@ try{
         $engineDeadline=[Diagnostics.Stopwatch]::StartNew()
         while(-not $engineProcess.WaitForExit(12000)){
          if($engineDeadline.Elapsed.TotalMinutes -ge 2){throw 'SCRIPT_TIMEOUT'}
-         if($null -eq $retry26){try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}}
+         if(-not $offline2000 -and $null -eq $retry26){try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}}
         }
         if($engineProcess.ExitCode -ne 0){throw 'INVALID_OUTPUT'}
        } finally {
@@ -806,7 +869,7 @@ try{
       try{
        while(-not $p.WaitForExit(12000)){
         if($deadline.Elapsed.TotalMinutes -ge 25){throw 'SCRIPT_TIMEOUT'}
-        if($null -eq $retry26){try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}}
+        if(-not $offline2000 -and $null -eq $retry26){try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}}
        }
        if($p.ExitCode -ne 0){
         $state=Get-SapReadiness
@@ -829,7 +892,8 @@ try{
       if($code -cnotmatch '^[A-Za-z0-9_,.]{1,100}$'){$code='SANITIZED'}
       Write-Warning ('TB7000_RECOVERY_GUARD_FAILURE='+$code+';LINE='+$_.InvocationInfo.ScriptLineNumber)
      }
-     if($_.Exception.Message -eq 'SAP_DEFER'){
+     if($offline2000){Write-Warning ('TB2000_OFFLINE_RETRY_FAILED_LINE='+$_.InvocationInfo.ScriptLineNumber)}
+     if($_.Exception.Message -eq 'SAP_DEFER' -and -not $offline2000){
       $null=Send-Request @{action='defer';kind=$job.kind;jobId=$job.id;lease=$job.lease;state=$state}
       $null=Heartbeat $state
      }else{
@@ -854,7 +918,7 @@ try{
       $ack=Send-Result @{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;result=$result}
      }
      Write-Host "Job $($job.id): $($ack.status)"
-     if($null -eq $retry26){$null=Heartbeat (Get-SapReadiness)}
+     if(-not $offline2000 -and $null -eq $retry26){$null=Heartbeat (Get-SapReadiness)}
     }
    }
   }catch{

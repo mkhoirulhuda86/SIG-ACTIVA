@@ -8,9 +8,12 @@ param(
  [Parameter(Mandatory)][string]$PythonPath,
  [Parameter(Mandatory)][string]$NodeSha256,
  [string]$TokenFile,[string]$SapProfilePath,[string]$PreviewShareDpapiFile,
+ [string]$OfflineRetryPlanPath,[string]$OfflineRetryPlanSha256,
  [switch]$Run,[switch]$AllowScopedCapture,[switch]$Once
 )
 $ErrorActionPreference='Stop'
+$offline=[bool]($OfflineRetryPlanPath -or $OfflineRetryPlanSha256)
+if($offline -and ($AllowScopedCapture -or -not $Once -or $OfflineRetryPlanSha256 -cnotmatch '^[a-f0-9]{64}$')){throw 'Offline recovery requires exact plan and -Once, never -AllowScopedCapture.'}
 Set-StrictMode -Version Latest
 if(-not $IsWindows -or $PSVersionTable.PSVersion.Major -lt 7){throw 'Approved Windows PowerShell 7 required.'}
 function OwnedFile([string]$p){
@@ -54,7 +57,7 @@ $test=& $node $verifier selftest
 if($LASTEXITCODE -or $test -cne 'TB2000_SCOPED_FORM_VERIFIER_READY'){throw 'Independent verifier not ready.'}
 $adapter=Join-Path $PSScriptRoot 'Tb2000-ScopedStageAdapter.ps1'
 if($FiscalYear -lt 2000 -or $FiscalYear -gt 2100 -or $FiscalPeriod -lt 2 -or $FiscalPeriod -gt 12){
- throw 'Month 01 needs a validated prior-fiscal-year opening balance; this native adapter supports months 02–12.'
+ throw 'Month 01 needs a validated prior-fiscal-year opening balance; this native adapter supports months 02ï¿½12.'
 }
 $grant='{0:0000}-{1:00}' -f $FiscalYear,$FiscalPeriod
 $stageKey='SIG_ACTIVA_TB2000_STAGE_SCOPE'
@@ -63,6 +66,7 @@ $prior=@{}
 foreach($k in @($stageKey,$captureKey,'SIG_ACTIVA_TB2000_ADIB_ROOT','SIG_ACTIVA_TB2000_PYTHON')){$prior[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
 try{
  [Environment]::SetEnvironmentVariable($stageKey,$grant,'Process')
+ if($offline -and (Sha $OfflineRetryPlanPath) -cne $OfflineRetryPlanSha256){throw 'Offline recovery plan pin mismatch.'}
  $phase=& $adapter -Preflight
  if(-not $phase -or $phase.status -cne 'TB2000_SCOPED_LOCAL_PACKAGE_PRECHECK_OK'){throw 'Scoped adapter not ready.'}
  [Environment]::SetEnvironmentVariable($captureKey,$null,'Process')
@@ -87,6 +91,6 @@ try{
  [Environment]::SetEnvironmentVariable('SIG_ACTIVA_TB2000_ADIB_ROOT',$private.FullName,'Process')
  [Environment]::SetEnvironmentVariable('SIG_ACTIVA_TB2000_PYTHON',$py,'Process')
  if($AllowScopedCapture){[Environment]::SetEnvironmentVariable($captureKey,$grant,'Process')}
- & (Join-Path $PSScriptRoot 'Run-DesktopAgent.ps1') -BaseUrl $Origin.AbsoluteUri -CatalogPath $cat -Tb2000AdjustmentStaging -Tb2000StagingCatalogSha256 (Sha $cat) -TokenFile $TokenFile -SapProfilePath $SapProfilePath -PreviewBypassFile $PreviewShareDpapiFile -Once:$Once
+ & (Join-Path $PSScriptRoot 'Run-DesktopAgent.ps1') -BaseUrl $Origin.AbsoluteUri -CatalogPath $cat -Tb2000AdjustmentStaging -Tb2000StagingCatalogSha256 (Sha $cat) -TokenFile $TokenFile -SapProfilePath $SapProfilePath -PreviewBypassFile $PreviewShareDpapiFile -Once:$Once -Tb2000OfflineRetryPlanPath $OfflineRetryPlanPath -Tb2000OfflineRetryPlanSha256 $OfflineRetryPlanSha256
 }finally{foreach($k in $prior.Keys){[Environment]::SetEnvironmentVariable($k,$prior[$k],'Process')}}
 

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { desktopMasterHashes, type DesktopMaster } from './desktop-workbook';
+import { tb2000FormPilot } from './tb2000-form-pilot';
 import type { TbJobScope } from './tb-protocol';
 
 const hex=/^[a-f0-9]{64}$/;
@@ -76,4 +77,52 @@ export function buildTb2000RetryPlan(input:{id:string;scope:TbJobScope;plan:unkn
  }else if(previous.mappingSha256!==active.mappingSha256)reject('UNPINNED_MAPPING_CHANGE');
  return {plan:repair?{...plan,mappings:current.mappings,coaDirectory:current.coaDirectory}:plan,
    sourceSha256:capture.sourceSha256, inputsSha256, previousMappingSha256:previous.mappingSha256, mappingSha256:active.mappingSha256};
+}
+
+/** A separate, default-off recovery protocol. The capture and form are immutable. */
+export function tb2000AdditiveRetryPin(env:Record<string,string|undefined>=process.env){
+ const pin=tb2000RetryPin(env),config=tb2000FormPilot(env);
+ const source=env.COST_TB2000_FORM_RETRY_SOURCE_SHA256??'',inputs=env.COST_TB2000_FORM_RETRY_INPUTS_SHA256??'';
+ return env.COST_TB2000_FORM_ADDITIVE_RETRY_ENABLED==='true'&&pin?.repair&&config&&hex.test(source)&&hex.test(inputs)
+   ? {...pin,repair:pin.repair,config,source,inputs} : null;
+}
+export type Tb2000AdditiveRetryPin=NonNullable<ReturnType<typeof tb2000AdditiveRetryPin>>;
+export const TB2000_ADDITIVE_RETRY='TB2000_ADDITIVE_MASTER_V1';
+
+export function checkTb2000AdditiveRetry(input:Parameters<typeof buildTb2000RetryPlan>[0]&{pin:Tb2000AdditiveRetryPin}){
+ const retry=buildTb2000RetryPlan(input);
+ if(retry.sourceSha256!==input.pin.source||retry.inputsSha256!==input.pin.inputs)
+   throw new Tb2000RetryGuardError('FORM_DIGEST');
+ // New IDs must not introduce an ambiguous effective rule or duplicate a G/L code.
+ const seen=new Set<string>(),seenCodes=new Set<string>(),oldIds=new Set(
+   ((input.plan as DesktopMaster).mappings).map(x=>x.id));
+ const codes=new Set(input.current.coaDirectory.map(x=>x.id));
+ for(const x of input.current.coaDirectory){
+   if(seenCodes.has(x.code.trim()))throw new Tb2000RetryGuardError('COA_NOT_ADDITIVE');
+   seenCodes.add(x.code.trim());
+ }
+ for(const rule of input.current.mappings){
+   const key=JSON.stringify([rule.sourceLogicalCode,rule.coaId]);
+   if(seen.has(key)||(!oldIds.has(rule.id)&&(!codes.has(rule.coaId)||
+     !['CC_ADUM','CC_PASAR'].includes(rule.sourceLogicalCode)||
+     (rule.mappingAction==='INCLUDE'&&(!rule.targetActive||rule.groupCode!==(rule.sourceLogicalCode==='CC_ADUM'?'ADUM':'PASAR')))||
+     (rule.mappingAction!=='INCLUDE'&&(rule.mappingAction!=='EXCLUDE'||rule.costGroupId!==null||rule.natureId!==null)))))
+       throw new Tb2000RetryGuardError('MAPPINGS_NOT_ADDITIVE');
+   seen.add(key);
+ }
+ return retry;
+}
+
+export function restoreTb2000AdditiveRetry(input:{id:string;scope:TbJobScope;deviceId:string;actor:number;plan:unknown;summary:unknown;current:DesktopMaster;pin:Tb2000AdditiveRetryPin;now?:number}){
+ const {id,scope,deviceId,actor,summary,pin,now=Date.now()}=input;
+ if(!object(summary)||!object(summary.formRetry)||id!==pin.jobId||deviceId!==pin.config.deviceId||canonical(scope)!==canonical(pin.config.scope))return null;
+ const {formRetry,archiveDigest,formArtifacts,workbook,comparison,comparisonDecision,...original}=summary;
+ const retryAt=typeof formRetry.retryAt==='string'?Date.parse(formRetry.retryAt):NaN;
+ const failedAt=typeof formRetry.previousFailureAt==='string'?Date.parse(formRetry.previousFailureAt):NaN;
+ if(formRetry.protocol!==TB2000_ADDITIVE_RETRY||formRetry.actorId!==actor||formRetry.reason!=='INVALID_OUTPUT'||
+    !(failedAt<=retryAt&&retryAt<=now&&failedAt>now-2*60*60_000)||
+    formRetry.beforeMappingSha256!==pin.repair.prior||formRetry.mappingSha256!==pin.repair.next||
+    formRetry.sourceSha256!==pin.source||formRetry.inputsSha256!==pin.inputs)return null;
+ try{return checkTb2000AdditiveRetry({...input,summary:{...original,reason:'INVALID_OUTPUT'}}).plan as DesktopMaster&{needsForm:true};}
+ catch{return null;}
 }

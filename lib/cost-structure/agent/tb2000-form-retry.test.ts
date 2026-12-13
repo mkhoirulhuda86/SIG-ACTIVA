@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {buildTb2000RetryPlan,tb2000RetryPin,Tb2000RetryGuardError} from './tb2000-form-retry';
+import {buildTb2000RetryPlan,tb2000RetryPin,Tb2000RetryGuardError,checkTb2000AdditiveRetry,restoreTb2000AdditiveRetry,tb2000AdditiveRetryPin,TB2000_ADDITIVE_RETRY,type Tb2000AdditiveRetryPin} from './tb2000-form-retry';
 import {buildTb2000ResumeSnapshot} from './tb2000-form-resume';
 import {desktopMasterHashes,type DesktopMaster} from './desktop-workbook';
 const id='ab000000-0000-0000-0000-000000000000',scope={companyCode:'2000' as const,fiscalYear:2026,fiscalPeriod:10};
@@ -55,4 +55,35 @@ test('private guard differentiates prior, approved and current unpinned mapping 
  assert.throws(()=>buildTb2000RetryPlan({...base,current:next}),check('UNPINNED_MAPPING_CHANGE'));
  assert.throws(()=>buildTb2000RetryPlan({...base,current:next,pin:{jobId:id,repair:{...trusted,prior:'a'.repeat(64)}}}),check('ORIGINAL_MAPPING_PIN'));
  assert.throws(()=>buildTb2000RetryPlan({...base,current:next,pin:{jobId:id,repair:{...trusted,next:'b'.repeat(64)}}}),check('CURRENT_MAPPING_PIN'));
+});
+
+test('additive replay is default-off and requires complete configuration',()=>{
+ const enabled={VERCEL_ENV:'preview',COST_TB2000_FORM_ADDITIVE_RETRY_ENABLED:'true',
+   COST_TB2000_FORM_RETRY_JOB:id,COST_TB2000_FORM_RETRY_PRIOR_MAPPING:'1'.repeat(64),COST_TB2000_FORM_RETRY_APPROVED_MAPPING:'2'.repeat(64)};
+ assert.equal(tb2000AdditiveRetryPin(enabled),null);
+ assert.equal(tb2000AdditiveRetryPin({...enabled,VERCEL_ENV:'production'}),null);
+});
+
+test('metadata-only replay derives pinned live master, and fails closed on lease context drift',()=>{
+ const deviceId='paired-device',now=Date.parse('2026-12-01T14:00:00Z');
+ const next={...prior,coaDirectory:[...prior.coaDirectory,{id:2,code:'600002'}]};
+ const auth={jobId:id,repair:{prior:desktopMasterHashes(prior).mappingSha256,next:desktopMasterHashes(next).mappingSha256},
+   config:{scope,deviceId},source:capture.sourceSha256,inputs:form.inputsSha256} as Tb2000AdditiveRetryPin;
+ const audit={protocol:TB2000_ADDITIVE_RETRY,reason:'INVALID_OUTPUT',actorId:1,
+   retryAt:'2026-12-01T13:55:00Z',previousFailureAt:'2026-12-01T13:30:00Z',
+   beforeMappingSha256:auth.repair.prior,mappingSha256:auth.repair.next,sourceSha256:auth.source,inputsSha256:auth.inputs};
+ const currentSummary={formCapture:summary.formCapture,formResume:form,formRetry:audit};
+ const context={...base,current:next,pin:auth,summary:currentSummary,deviceId,actor:1,now};
+ assert.deepEqual(restoreTb2000AdditiveRetry(context),{...base.plan,coaDirectory:next.coaDirectory});
+ assert.deepEqual(base.plan.coaDirectory,prior.coaDirectory);
+ assert.equal(restoreTb2000AdditiveRetry({...context,summary:{...currentSummary,archiveDigest:'e'.repeat(64)}})?.revision,prior.revision);
+ for(const changed of [
+    {actor:9},{deviceId:'wrong'},{scope:{...scope,fiscalPeriod:3}},{now:now+2*60*60_000},
+    {current:prior},{current:{...next,revision:9}},
+    {summary:{...currentSummary,formResume:{...form,submittedAt:1002}}},
+    {summary:{...currentSummary,formRetry:{...audit,inputsSha256:'c'.repeat(64)}}},
+ ])assert.equal(restoreTb2000AdditiveRetry({...context,...changed}),null);
+ assert.throws(()=>checkTb2000AdditiveRetry({...base,current:next,pin:{...auth,source:'c'.repeat(64)}}));
+ const duplicate={...next,coaDirectory:[...next.coaDirectory,{id:3,code:'600002'}]};
+ assert.throws(()=>checkTb2000AdditiveRetry({...base,current:duplicate,pin:{...auth,repair:{...auth.repair,next:desktopMasterHashes(duplicate).mappingSha256}}}));
 });

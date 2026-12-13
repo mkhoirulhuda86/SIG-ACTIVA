@@ -1,3 +1,4 @@
+import {supportsScopedNoProductionGi} from '@/lib/cost-structure/agent/tb7000-scoped-no-production-gi';
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { AgentError, body, device, equalHash, fail, reply, secret, sha } from '@/lib/hpp/agent-server';
@@ -36,8 +37,9 @@ export async function POST(req:NextRequest){
     throw new AgentError('Khusus uji TB staging untuk perangkat terdaftar.',404);
   const formPilot=stagingTbOnly?tb7000FormPilot():null;
   const formSetup=!!formPilot&&formPilot.deviceId===id&&canResumeTb7000Form(b,formPilot.scope,formPilot.scopedForm);
-  const noProductionGiCollector=!!formPilot&&formSetup&&supportsNoProductionGi(b,formPilot.scope,formPilot.noProductionGi)?
-    formPilot.noProductionGi?.collectorSha256??'':'';
+  const noProductionGiCollector=!!formPilot&&formSetup?(formPilot.scopedForm?
+    supportsScopedNoProductionGi(b,formPilot.scope,formPilot.scopedNoProductionGi)?formPilot.scopedNoProductionGi?.collectorSha256??'':'':
+    supportsNoProductionGi(b,formPilot.scope,formPilot.noProductionGi)?formPilot.noProductionGi?.collectorSha256??'':''):'';
   const form7000SimulationCapable=!!formPilot&&formSetup&&permitsTb7000Simulation(formPilot.scope)&&canReportTb7000Simulation(b,formPilot.scope);
   const form2000=stagingTbOnly?tb2000FormPilot():null;
   const form2000Required=stagingTbOnly&&process.env.COST_TB2000_FORM_PILOT_ENABLED==='true';

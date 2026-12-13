@@ -1,3 +1,5 @@
+import {restoreTb2000AdditiveRetry,tb2000AdditiveRetryPin,TB2000_ADDITIVE_RETRY} from './tb2000-form-retry';
+import {supportsScopedNoProductionGi,validateScopedNoProductionGi,type Tb7000ScopedNoProductionGi} from './tb7000-scoped-no-production-gi';
 import {bindTbFormArtifacts,readPublishableTbForm,sameTbFormArtifacts} from './tb-form-publication';
 import {deriveTb7000MaterializePlan,matchesMaterializeProof,materializeProof,tb7000MaterializePin,type Tb7000MaterializePin} from './tb7000-materialize';
 import { compareTbToActive } from './tb-active-comparison';
@@ -24,7 +26,7 @@ type Pending = TbJobScope & {id:string;createdAt:Date};
 import {archiveTbEnabled, signTbWorkbookDownload, signTbWorkbookUpload, tbArchivePath, verifyTbWorkbook} from './tb-archive';
 import type { DesktopMaster } from './desktop-workbook';
 type Revision = {baseId:string;sourceSha256:string;sourceMode:'SAP_LIVE'|'LOCAL_FIXTURE';key:string};
-type FormResume={provenance?:typeof TB7000_SIMULATED_DMO;inputsSha256:string;sourceSha256:string;dmoInactivity?:Tb7000DmoInactivity;dmoNoProductionGi?:Tb7000NoProductionGi;baselineAdjustmentSha256?:string;adjustments:DesktopMaster['adjustments']};
+type FormResume={provenance?:typeof TB7000_SIMULATED_DMO;inputsSha256:string;sourceSha256:string;dmoInactivity?:Tb7000DmoInactivity;dmoNoProductionGi?:Tb7000NoProductionGi|Tb7000ScopedNoProductionGi;baselineAdjustmentSha256?:string;adjustments:DesktopMaster['adjustments']};
 type TbMaster = DesktopMaster & {simulationMode?:typeof TB7000_SIMULATED_DMO;workbookRevision?:Revision;needsForm?:true;scopedForm?:true;formResume?:FormResume};
 type Result = Pending & {requestedById:number;status:string; leaseHash:string|null; leaseUntil:Date|null; resultHash:string|null; compactPlan:TbMaster|null; summary:unknown};
 type ArchivedWorkbook = { sha256:string; size:number; sourceWithSeparateAdjustments:boolean; revised?:boolean };
@@ -164,6 +166,8 @@ export async function enqueueTb(id:string, actor:number, scope:TbJobScope,simula
 
 export async function claimTb(tx:Queryable & Pick<typeof prisma,'costPeriod'|'costCoa'|'costCoaMapping'>,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,scopes: readonly TbJobScope[]=[],formResumeCapable=false,captureRecoveryCapable=false,dmoCollectorSha256='',resume2000Only=false,form2000RetryCapable=false,form7000SimulationCapable=false,noProductionGiCollectorSha256='',fullCaptureRecoveryJob='',form7000RetryJob='',materializePin:Tb7000MaterializePin|null=null,scopedForm7000=false){
   const materializeJob=materializePin?.jobId??'';
+  const additiveRetryPin=resume2000Only&&form2000RetryCapable?tb2000AdditiveRetryPin():null;
+  const additiveRetryJob=additiveRetryPin?.config.deviceId===id?additiveRetryPin.jobId:'';
   // The caller already holds the shared desktop_agent_devices row lock.
   await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET status='FAILED', "completedAt"=now(),"leaseUntil"=NULL,
     summary=COALESCE(summary,'{}'::jsonb)||'{"reason":"LEASE_EXPIRED"}'::jsonb WHERE "deviceId"=${id} AND status='RUNNING' AND "leaseUntil"<=now()
@@ -186,6 +190,9 @@ export async function claimTb(tx:Queryable & Pick<typeof prisma,'costPeriod'|'co
             ((${form7000RetryJob}='' AND NOT COALESCE(summary ? 'form7000Retry',false)) OR
              (${form7000RetryJob}<>'' AND id::text=${form7000RetryJob} AND summary ? 'form7000Retry'))))
       AND (${form2000RetryCapable} OR NOT COALESCE(summary ? 'formRetry',false))
+      AND (COALESCE(summary#>>'{formRetry,protocol}','')<>${TB2000_ADDITIVE_RETRY} OR
+        (id::text=${additiveRetryJob} AND (summary#>>'{formRetry,previousFailureAt}')::timestamptz>statement_timestamp()-interval '2 hours'))
+      AND (${additiveRetryJob}='' OR (id::text=${additiveRetryJob} AND summary#>>'{formRetry,protocol}'=${TB2000_ADDITIVE_RETRY}))
       AND (${form7000SimulationCapable} OR NOT COALESCE("compactPlan" ? 'simulationMode',false))
       AND (summary#>'{formResume,dmoInactivity}' IS NULL OR
            summary#>>'{formResume,dmoInactivity,collectorSha256}'=${dmoCollectorSha256})
@@ -206,6 +213,13 @@ export async function claimTb(tx:Queryable & Pick<typeof prisma,'costPeriod'|'co
     const plan=current&&deriveTb7000MaterializePlan({plan:row.compactPlan,summary:row.summary,current,pin:materializePin,actor:row.requestedById});
     if(!plan)throw new AgentError('Master materialisasi tidak sesuai.',409);
     row.compactPlan=plan as TbMaster;
+  }
+  if((row.summary as {formRetry?:{protocol?:string}}|null)?.formRetry?.protocol===TB2000_ADDITIVE_RETRY){
+    const current=additiveRetryPin&&await (await import('./desktop-master')).loadDesktopMaster(tx,additiveRetryPin.config.scope);
+    const plan=current&&additiveRetryPin&&restoreTb2000AdditiveRetry({id:row.id,scope:{companyCode:row.companyCode,fiscalYear:row.fiscalYear,
+      fiscalPeriod:row.fiscalPeriod},deviceId:id,actor:row.requestedById,plan:row.compactPlan,summary:row.summary,current,pin:additiveRetryPin});
+    if(!plan)throw new AgentError('Master pemulihan TB 2000 tidak sesuai.',409);
+    row.compactPlan=plan;
   }
   row.compactPlan=mergeFormMaster(row.compactPlan,row.summary);
   if(row.compactPlan?.simulationMode&&(!form7000SimulationCapable||row.compactPlan.simulationMode!==TB7000_SIMULATED_DMO||
@@ -265,6 +279,17 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
     if(row.compactPlan?.simulationMode&&(!simulated||!form7000||!permitsTb7000Simulation(row)||!canReportTb7000Simulation(b,row)))
       throw new AgentError('Simulasi DMO tidak tersedia untuk job ini.',409);
     const formConfigMatches=!!formConfig&&formConfig.deviceId===id&&tbScopeKey(formConfig.scope)===tbScopeKey(row);
+    const additiveRetry=(row.summary as {formRetry?:{protocol?:string}}|null)?.formRetry?.protocol===TB2000_ADDITIVE_RETRY;
+    if(additiveRetry&&(b.action==='captureForForm'||b.action==='defer'))
+      throw new AgentError('Pemulihan TB 2000 hanya memproses kembali workbook asli sekali pakai.',409);
+    if(additiveRetry&&(b.action==='prepareWorkbook'||b.action==='complete')){
+      const pin=tb2000AdditiveRetryPin();
+      const master=pin&&await (await import('./desktop-master')).loadDesktopMaster(tx,pin.config.scope);
+      const plan=pin&&master&&restoreTb2000AdditiveRetry({id:jobId,scope:{companyCode:row.companyCode,fiscalYear:row.fiscalYear,
+        fiscalPeriod:row.fiscalPeriod},deviceId:id,actor:row.requestedById,plan:row.compactPlan,summary:row.summary,current:master,pin});
+      if(!plan)throw new AgentError('Master pemulihan TB 2000 tidak sesuai.',409);
+      row.compactPlan=plan;
+    }
     if(b.action==='captureForForm'){
       if((row.summary as {form7000Materialize?:unknown}|null)?.form7000Materialize)throw new AgentError('Job materialisasi tidak boleh menarik SAP.',409);
       const recovery=(row.summary as {captureRecovery?:{checkpointSha256?:string;checkpointKind?:string;nativeCheckpointSha256?:string}}|null)?.captureRecovery;
@@ -296,17 +321,24 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
         }catch{throw new AgentError('Bukti native material DMO tidak diterima.',422);}
       }
       if(Object.hasOwn(b,'dmoNoProductionGi')){
-        if(inactivity||simulated||b.mode!=='SAP_LIVE'||!supportsNoProductionGi(b,row,form7000?.noProductionGi))
+        if(inactivity||simulated||b.mode!=='SAP_LIVE'||!form7000)
           throw new AgentError('Bukti GI produksi SAP tidak diterima.',422);
-        try{noProductionGi=validateNoProductionGi(b.dmoNoProductionGi,{jobId,scope:row,sourceSha256:b.sourceSha256},
-          form7000?.noProductionGi);}
-        catch{throw new AgentError('Bukti GI produksi SAP tidak diterima.',422);}
+        const bound={jobId,scope:row,sourceSha256:b.sourceSha256};
+        try{
+          if(form7000.scopedForm){
+            if(!supportsScopedNoProductionGi(b,form7000.scope,form7000.scopedNoProductionGi))throw new Error();
+            noProductionGi=validateScopedNoProductionGi(b.dmoNoProductionGi,bound,form7000.scopedNoProductionGi);
+          }else{
+            if(!supportsNoProductionGi(b,row,form7000.noProductionGi))throw new Error();
+            noProductionGi=validateNoProductionGi(b.dmoNoProductionGi,bound,form7000.noProductionGi);
+          }
+        }catch{throw new AgentError('Bukti GI produksi SAP tidak diterima.',422);}
       }
       const scope:TbJobScope={companyCode:row.companyCode,fiscalYear:row.fiscalYear,fiscalPeriod:row.fiscalPeriod};
       const scopedForm=form7000?.scopedForm===true;
       const window=scopedForm?tb7000ScopedCaptureWindow(scope):null;
       if(scopedForm!==Boolean(row.compactPlan?.scopedForm)||
-         (scopedForm&&(!window||recovery||simulated||inactivity||noProductionGi||b.mode!=='SAP_LIVE'||
+         (scopedForm&&(!window||recovery||simulated||inactivity||b.mode!=='SAP_LIVE'||
             !matchesTb7000ScopedCaptureWindow(b.tb7000CapturePeriod,scope))))
         throw new AgentError('Bukti rentang SAP tidak sesuai dengan periode job.',422);
       const [capture]=form2000?await tx.$queryRaw<{ok:boolean}[]>`SELECT public.tb2000_hold_for_form(
@@ -376,13 +408,20 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
         inJobForm.dmoInactivity.collectorSha256!==form7000?.dmoCollectorSha256))
       throw new AgentError('Agent belum memverifikasi ulang bukti native DMO job ini.',409);
     if(inJobForm&&inJobForm.dmoNoProductionGi&&(b.action==='prepareWorkbook'||complete)){
-      if(b.mode!=='SAP_LIVE'||b.dmoNoProductionGiVerifiedSha256!==inJobForm.inputsSha256||
-         inJobForm.dmoNoProductionGi.collectorSha256!==form7000?.noProductionGi?.collectorSha256||
-         !supportsNoProductionGi(b,row,form7000?.noProductionGi))
+      if(b.mode!=='SAP_LIVE'||b.dmoNoProductionGiVerifiedSha256!==inJobForm.inputsSha256||!form7000)
         throw new AgentError('Agent belum memverifikasi ulang bukti GI produksi job ini.',409);
-      try{validateNoProductionGi(inJobForm.dmoNoProductionGi,{jobId,scope:row,sourceSha256:inJobForm.sourceSha256},
-        form7000?.noProductionGi);}
-      catch{throw new AgentError('Bukti GI produksi berbeda dari form job.',409);}
+      const scoped=form7000.scopedForm;
+      const bound={jobId,scope:row,sourceSha256:inJobForm.sourceSha256};
+      try{
+        if(scoped){
+          if(!supportsScopedNoProductionGi(b,form7000.scope,form7000.scopedNoProductionGi))throw new Error();
+          validateScopedNoProductionGi(inJobForm.dmoNoProductionGi,bound,form7000.scopedNoProductionGi);
+        }else{
+          if(inJobForm.dmoNoProductionGi.collectorSha256!==form7000.noProductionGi?.collectorSha256||
+            !supportsNoProductionGi(b,row,form7000.noProductionGi))throw new Error();
+          validateNoProductionGi(inJobForm.dmoNoProductionGi,bound,form7000.noProductionGi);
+        }
+      }catch{throw new AgentError('Bukti GI produksi berbeda dari form job.',409);}
     }
     if((b.action==='prepareWorkbook'||complete)&&(simulated?(
       !inJobForm||inJobForm.provenance!==TB7000_SIMULATED_DMO||b.mode!==TB7000_SIMULATED_DMO||

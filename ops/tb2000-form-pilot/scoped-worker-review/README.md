@@ -13,3 +13,9 @@ authorized Windows PC and verify its SHA-256 using files.json before any
 catalog creation. Audit tests do not need that executable. Preserve the
 original script bytes (including line endings); the source manifest guards
 the exact bytes, not the spelling of this documentation.
+
+The optional recovery switches accept only a pinned plan for the original
+signed form and already captured workbook. Offline recovery performs no
+SAP COM, no normal poll and cannot claim a new capture. It creates a separate
+write-once repair manifest and retains the old captured workbook, form and
+master bytes. See the Stage additive recovery runbook for server controls.

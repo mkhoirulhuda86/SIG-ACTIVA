@@ -1,3 +1,4 @@
+import {validateScopedNoProductionGi} from '@/lib/cost-structure/agent/tb7000-scoped-no-production-gi';
 import type { NextRequest } from 'next/server';
 import { requireCostStructurePrepare } from '@/lib/cost-structure/auth';
 import { loadDesktopMaster } from '@/lib/cost-structure/agent/desktop-master';
@@ -28,15 +29,16 @@ export async function GET(request:NextRequest,{params}:{params:Promise<{id:strin
        AND j."requestedById"=${auth.user.uid} AND j."companyCode"='7000'
        AND j."fiscalYear"=${config.scope.fiscalYear} AND j."fiscalPeriod"=${config.scope.fiscalPeriod} AND j.status='WAITING_FORM'`;
     if(!row||Boolean(row.scopedForm)!==config.scopedForm)return reply({error:'Job belum menunggu form atau sudah diteruskan.'},409);
-    if(config.scopedForm&&(row.simulationMode||row.dmoInactivity||row.dmoNoProductionGi))
+    if(config.scopedForm&&(row.simulationMode||row.dmoInactivity))
       throw new AgentError('Bukti simulasi atau pengecualian bukan bagian dari form periode umum.',409);
     const master=await loadDesktopMaster(prisma,config.scope);
     if(!master)return reply({error:'Master periode belum tersedia.'},409);
     const inactivity=row.dmoInactivity==null?undefined:validateTb7000DmoInactivity(row.dmoInactivity,
       {jobId:id,scope:config.scope,sourceSha256:row.sourceSha256},config.materials,config.dmoCollectorSha256);
     const inactiveMaterials=inactivity?.materials.map(entry=>entry.material)??[];
-    const noProductionGi=row.dmoNoProductionGi==null?undefined:validateNoProductionGi(row.dmoNoProductionGi,
-      {jobId:id,scope:config.scope,sourceSha256:row.sourceSha256},config.noProductionGi);
+    const noProductionGi=row.dmoNoProductionGi==null?undefined:config.scopedForm?
+      validateScopedNoProductionGi(row.dmoNoProductionGi,{jobId:id,scope:config.scope,sourceSha256:row.sourceSha256},config.scopedNoProductionGi):
+      validateNoProductionGi(row.dmoNoProductionGi,{jobId:id,scope:config.scope,sourceSha256:row.sourceSha256},config.noProductionGi);
     const inactiveSet=new Set([...inactiveMaterials,...(noProductionGi?[noProductionGi.material]:[])].map(sameDmoMaterial));
     return reply({sourceSha256:row.sourceSha256,inactiveMaterials,noProductionGiMaterial:noProductionGi?.material,simulatedDmo:row.simulationMode===TB7000_SIMULATED_DMO,approvedAdjustments:master.adjustments.length,materials:config.materials.filter(m=>!inactiveSet.has(sameDmoMaterial(m))),simulateAdjustment:config.simulateAdjustment,adjustmentTargets:config.simulateAdjustment?[]:tb7000FormAdjustmentTargets(master)});
   }catch(e){return fail(e);}
@@ -65,7 +67,7 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{id:stri
         AND "requestedById"=${actor} AND "companyCode"='7000' AND "fiscalYear"=${config.scope.fiscalYear} AND "fiscalPeriod"=${config.scope.fiscalPeriod}
         AND status='WAITING_FORM' FOR UPDATE`;
       if(!job||Boolean(job.scopedForm)!==config.scopedForm)throw new AgentError('Job belum menunggu form atau sudah diteruskan.',409);
-      if(config.scopedForm&&(job.simulationMode||job.dmoInactivity||job.dmoNoProductionGi))
+      if(config.scopedForm&&(job.simulationMode||job.dmoInactivity))
         throw new AgentError('Bukti simulasi atau pengecualian bukan bagian dari form periode umum.',409);
       if(job.simulationMode&&(job.simulationMode!==TB7000_SIMULATED_DMO||!permitsTb7000Simulation(config.scope)))
         throw new AgentError('Simulasi DMO tidak aktif.',403);
@@ -97,8 +99,9 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{id:stri
         if(!config.simulateAdjustment)inputMaster=appendTb7000FormAdjustment(master,form.jobAdjustment);
         const inactivity=job.dmoInactivity==null?undefined:validateTb7000DmoInactivity(job.dmoInactivity,
           {jobId:id,scope:config.scope,sourceSha256:job.sourceSha256},config.materials,config.dmoCollectorSha256);
-        const noProductionGi=job.dmoNoProductionGi==null?undefined:validateNoProductionGi(job.dmoNoProductionGi,
-          {jobId:id,scope:config.scope,sourceSha256:job.sourceSha256},config.noProductionGi);
+        const noProductionGi=job.dmoNoProductionGi==null?undefined:config.scopedForm?
+          validateScopedNoProductionGi(job.dmoNoProductionGi,{jobId:id,scope:config.scope,sourceSha256:job.sourceSha256},config.scopedNoProductionGi):
+          validateNoProductionGi(job.dmoNoProductionGi,{jobId:id,scope:config.scope,sourceSha256:job.sourceSha256},config.noProductionGi);
         snapshot=buildTb7000ResumeSnapshot({jobId:id,scope:config.scope,sourceSha256:job.sourceSha256,capturedAt:Number(job.capturedAt)},
           inputMaster,{dmo:form.dmo,giRule:form.giRule,giReference:form.giReference,submittedAt:Date.now()},
           desktopMasterHashes(master).adjustmentSha256,config.materials,inactivity,job.simulationMode===TB7000_SIMULATED_DMO,noProductionGi);

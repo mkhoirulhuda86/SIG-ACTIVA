@@ -42,7 +42,30 @@ function verify(action,root,jobId,year,month,claim){
  need(ids.every(Number.isSafeInteger)&&ids.every((x,i)=>x>0&&(i===0||ids[i-1]<x)),'FORM_ADJUSTMENT_IDS');
  return {sourceSha256:receipt.sourceSha256,inputsSha256};
 }
-if(process.argv[2]==='selftest'){
+if(['compare-form','compare-master'].includes(process.argv[2])){
+ try {
+  const prior=json(process.argv[3]);
+  const fresh=JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF/,''));
+  if(process.argv[2]==='compare-form'){
+   need(cs(prior)===cs(fresh),'FRESH_FORM_CHANGED');
+   console.log('TB2000_OFFLINE_RETRY_CANONICAL_FORM_OK');
+  }else{
+   const old=prior.desktopMaster;
+   const mapHash=({scope,revision,coaDirectory,mappings,natures})=>sha(cs({scope,revision,coaDirectory,mappings,natures}));
+   need(re.test(process.argv[4])&&re.test(process.argv[5])&&process.argv[4]!==process.argv[5]&&
+     mapHash(old)===process.argv[4]&&mapHash(fresh)===process.argv[5],'RETRY_MAPPING_DIGEST');
+   for(const field of ['scope','revision','natures','adjustments','formResume','needsForm']){
+    need(cs(old[field])===cs(fresh[field]),'RETRY_MASTER_FIELD_CHANGED');
+   }
+   for(const field of ['coaDirectory','mappings']){
+    const byId=new Map(fresh[field].map(v=>[v.id,cs(v)]));
+    need(byId.size===fresh[field].length&&new Set(old[field].map(v=>v.id)).size===old[field].length&&
+      old[field].every(v=>byId.get(v.id)===cs(v)),'RETRY_MASTER_NOT_ADDITIVE');
+   }
+   console.log('TB2000_OFFLINE_RETRY_MASTER_OK');
+  }
+ }catch(e){console.error('TB2000_OFFLINE_RETRY_PROOF_'+(/^[A-Z_]+$/.test(e?.message)?e.message:'FAILED'));process.exitCode=1;}
+}else if(process.argv[2]==='selftest'){
  const sample={a:{z:3,b:1},f:[{y:2,a:3}]};
  need(cs(sample)==='{"a":{"b":1,"z":3},"f":[{"a":3,"y":2}]}','CANONICAL_SELFTEST');
  console.log('TB2000_SCOPED_FORM_VERIFIER_READY');

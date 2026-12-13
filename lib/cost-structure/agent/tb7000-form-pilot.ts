@@ -1,3 +1,4 @@
+import type {ScopedNoProductionGiTrust} from './tb7000-scoped-no-production-gi';
 import { matchesProductionTbScope,parseAdvertisedTbScopes,tbRuntimeArchiveConfig,tbScopeKey } from './tb-production-release';
 import {matchesNoProductionGiScope} from './tb7000-no-production-gi';
 import { parseTbJobScope,type TbJobScope } from './tb-protocol';
@@ -19,7 +20,14 @@ export function tb7000FormPilot(env:Record<string,string|undefined>=process.env)
   const candidate=env.COST_TB7000_NO_PRODUCTION_GI_MATERIAL;
   const noProductionGi=!scopedForm&&env.COST_TB7000_NO_PRODUCTION_GI_PREVIEW_ENABLED==='true'&&matchesNoProductionGiScope(scope)&&
     dmoCollectorSha256&&candidate&&materials.includes(candidate)?{collectorSha256:dmoCollectorSha256,material:candidate}:undefined;
-  return {...runtime,materials,scope,scopedForm,dmoCollectorSha256:scopedForm?undefined:dmoCollectorSha256,noProductionGi,simulateAdjustment:!!legacy&&!general};
+  const scopedCollector=env.COST_TB7000_SCOPED_NO_PRODUCTION_GI_COLLECTOR_SHA256??'';
+  const scopedMaterial=env.COST_TB7000_SCOPED_NO_PRODUCTION_GI_MATERIAL??'';
+  const scopedPlant=env.COST_TB7000_SCOPED_NO_PRODUCTION_GI_PLANT??'';
+  const scopedNoProductionGi:ScopedNoProductionGiTrust|undefined=scopedForm&&
+    env.COST_TB7000_SCOPED_NO_PRODUCTION_GI_ENABLED==='true'&&!!env.COST_TB_STAGING_PILOT_PERIOD?.trim()&&
+    /^[a-f0-9]{64}$/.test(scopedCollector)&&scopedMaterial===materials[1]&&/^\d{4}$/.test(scopedPlant)?
+    {scope,collectorSha256:scopedCollector,material:scopedMaterial,plant:scopedPlant}:undefined;
+  return {...runtime,materials,scope,scopedForm,scopedNoProductionGi,dmoCollectorSha256:scopedForm?undefined:dmoCollectorSha256,noProductionGi,simulateAdjustment:!!legacy&&!general};
 }
 
 export function canResumeTb7000Form(body:Record<string,unknown>,scope:TbJobScope,scopedForm=tbScopeKey(scope)!==tbScopeKey(tb7000PilotScope)){

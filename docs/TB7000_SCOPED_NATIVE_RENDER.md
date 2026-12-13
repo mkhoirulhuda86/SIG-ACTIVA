@@ -45,11 +45,10 @@ job; March, April, June and September are test cases, not program exceptions.
    the native collector; do not infer prior-year semantics from a label.
 4. The worker still must integrate callbacks, recalculate the workbook and
    independently compare control totals, then preserve the original/source/
-   revised artifact identities through scoped application review. The generic
-   staging route presently accepts the ordinary two-price form only.
-   Before enabling any one-price staged job, implement/exercise generic
-   authenticated API proof trust and SQL binding, and an independent native
-   MB51/KOB1 reparser for the exact period. A local unit test does not waive
+   revised artifact identities through scoped application review. Ordinary two-price is
+   the default. Before enabling any one-price staged job, install and verify
+   the separate default-off authenticated scoped proof route and SQL binding,
+   and independently prove the native MB51/KOB1 reparser for the exact period. A local unit test does not waive
    those controls. Never reuse October omission evidence or a prior price.
 
 The local regression suite uses synthetic schemas/values, includes ordinary

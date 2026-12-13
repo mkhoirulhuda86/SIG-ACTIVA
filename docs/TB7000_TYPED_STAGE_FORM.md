@@ -66,3 +66,39 @@ Synthetic SQL tests cover March, April, June, September, October, leap and
 common February, and January calendar bounds without invoking SAP. The
 tests also deny malformed/wrong scope, wrong owner/lease, an omitted price,
 replay, old worker crossover, no-RLS permissions and non-Stage activation.
+
+## Optional trusted native Medium GI omission
+
+Ordinary two-price inputs remain the default. This alternative means no GI to
+production orders for the exact Medium scope; it does not mean the material
+has no stock movement, and does not enter a fake zero quantity. It is blocked
+unless the approved typed Preview has an explicit canary and all four private
+settings:
+
+- `COST_TB7000_SCOPED_NO_PRODUCTION_GI_ENABLED=true`
+- `COST_TB7000_SCOPED_NO_PRODUCTION_GI_COLLECTOR_SHA256`
+- `COST_TB7000_SCOPED_NO_PRODUCTION_GI_MATERIAL` (exact configured Medium,
+  second in the installed Low/Medium form-material list)
+- `COST_TB7000_SCOPED_NO_PRODUCTION_GI_PLANT`
+
+On the verified Stage host, install the separate scoped form SQL first, then
+the `scoped-form-no-gi-upgrade.sql` upgrade. The latter changes only the new
+scoped resume function, retains its existing invoker ACL and RLS, and never
+alters the legacy October functions or grants new access. No browser input
+can set inactivity or replace the trusted proof frozen on the original
+capture job/device/current lease. An omission supports only the one remaining
+positive price and no GI deduction. Without frozen proof the ordinary two
+prices are required. Unknown/missing/conflicting evidence stops the job.
+
+The paired worker must use the independently pinned same-period native
+collector/parser; advertise `tb7000ScopedNoProductionGiCapable:true` with
+the ordinary scoped-form bit, exact support tuple and `dmoCollectorSha256`.
+At authenticated capture pass the exact full `dmoNoProductionGi` receipt
+(original KOB1 and completed MB51 all-movements export, explicit independent
+monetary M1 corroboration, row-level material/plant/date/classification,
+no 261 or 262). Verification at prepare/complete requires the same
+capability/pin and `dmoNoProductionGiVerifiedSha256` equal to the signed form
+digest after a fresh independent local reparse of original files. The server
+does not infer proof from a blank, zero net sum, screenshot, later month's
+data, or a different lease. The worker, native scope, forms and archive
+must still be verified together in the selected Stage canary before use.

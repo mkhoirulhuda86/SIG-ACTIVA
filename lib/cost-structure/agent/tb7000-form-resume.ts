@@ -1,3 +1,4 @@
+import type {Tb7000ScopedNoProductionGi} from './tb7000-scoped-no-production-gi';
 import { createHash } from 'node:crypto';
 import { parseDmoDraft, sameDmoMaterial } from '../dmo/draft';
 import type { DesktopMaster } from './desktop-workbook';
@@ -25,7 +26,7 @@ type Form={dmo:unknown;giRule:unknown;giReference:unknown;submittedAt:number};
 /** Run only after app authorization and locking the captured job. Master
  * adjustments must be loaded from that job's period, not the request body.
  * This is a validated snapshot, not an API, permission grant, or queue update. */
-export function buildTb7000ResumeSnapshot(capture:Capture,master:DesktopMaster,form:Form,baselineAdjustmentSha256?:string, expectedMaterials?:readonly string[], inactivity?:Tb7000DmoInactivity,simulated=false,noProductionGi?:Tb7000NoProductionGi){
+export function buildTb7000ResumeSnapshot(capture:Capture,master:DesktopMaster,form:Form,baselineAdjustmentSha256?:string, expectedMaterials?:readonly string[], inactivity?:Tb7000DmoInactivity,simulated=false,noProductionGi?:Tb7000NoProductionGi|Tb7000ScopedNoProductionGi){
   if(capture.scope.companyCode!=='7000'||!scopeMatch(capture.scope,master.scope)||
      !uuid.test(capture.jobId)||!digest.test(capture.sourceSha256)||
      !Number.isSafeInteger(capture.capturedAt)||capture.capturedAt<=0||
