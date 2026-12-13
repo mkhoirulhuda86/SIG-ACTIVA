@@ -1,3 +1,6 @@
+import { documentEvidenceRuntime } from '../../cost-structure/agent/document-evidence/runtime-config';
+import type { CompactJournalResult } from '../../cost-structure/agent/document-evidence/sap-compact';
+import { prepareAnalysisGapReview } from '../../cost-structure/agent/document-evidence/review';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import type { ComparisonType } from '../analysis/types';
@@ -21,7 +24,17 @@ export async function getCommentaryOverlay(periodId: number, comparisonType: Com
     include: { preparedBy: { select: { id: true, name: true } }, reviewedBy: { select: { id: true, name: true } }, history: { orderBy: { version: 'asc' } } },
     orderBy: { analysisKey: 'asc' },
   });
-  return { ...materiality, hierarchy: attachSuggestions(materiality.hierarchy, comparisonType, materiality.comparisonLabel, key), analysisLineageKey: key, commentaries: rows };
+  const run=materiality.current.periods[0]?.runId, previous=materiality.comparison.periods[0]?.runId;
+  let journalProof:{status:string;accounts:CompactJournalResult[]}|null=null;
+  if(comparisonType==='MOM'&&run&&previous&&documentEvidenceRuntime()){
+    const [proof]=await prisma.$queryRaw<{status:string;result:unknown}[]>`
+      SELECT status,result FROM public.cost_tb_document_evidence_jobs WHERE period_id=${periodId}
+        AND current_run_id=${run} AND previous_run_id=${previous} AND status<>'SUPERSEDED'
+      ORDER BY created_at DESC LIMIT 1`;
+    if(proof)journalProof={status:proof.status,accounts:Array.isArray(proof.result)
+      ?proof.result.filter(x=>x&&typeof x==='object'&&typeof x.gl==='string'&&Array.isArray(x.items)&&typeof x.status==='string') as CompactJournalResult[]:[]};
+  }
+  return { ...materiality, journalProof, gapReview: prepareAnalysisGapReview(materiality.hierarchy), hierarchy: attachSuggestions(materiality.hierarchy, comparisonType, materiality.comparisonLabel, key), analysisLineageKey: key, commentaries: rows };
 }
 
 export interface SaveDraftInput { periodId: number; comparisonType: ComparisonType; analysisKey: string; reason?: unknown }

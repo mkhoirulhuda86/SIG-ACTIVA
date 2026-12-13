@@ -12,6 +12,10 @@ import { claimTb, handleTbAgent, tbHistory, tbRevisionEnabled, tbState } from '@
 import { TB_EXTRACT_KIND } from '@/lib/cost-structure/agent/tb-protocol';
 import { advertisedProductionTbCompanies, productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
 import { desktopQueueDecision } from '@/lib/cost-structure/agent/tb-queue-order';
+import { documentEvidenceRuntime } from '@/lib/cost-structure/agent/document-evidence/runtime-config';
+import { queueNextAcceptedEvidence } from '@/lib/cost-structure/agent/document-evidence/repository';
+import { claimDocumentEvidence, evidenceSlotActive, finishDocumentEvidence } from '@/lib/cost-structure/agent/document-evidence/lifecycle';
+import { EVIDENCE_JOB_KIND } from '@/lib/cost-structure/agent/document-evidence/model';
 import type { Prisma } from '@prisma/client';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
@@ -28,6 +32,17 @@ export async function POST(req:NextRequest){
   if(b.kind===TB_EXTRACT_KIND){
     if(!tb)throw new AgentError('Sinkronisasi TB belum aktif untuk perangkat ini.',404);
     return reply(await handleTbAgent(id,b));
+  }
+  const evConfig=documentEvidenceRuntime();
+  const ev=evConfig?.device===id?evConfig:null;
+  if(b.kind===EVIDENCE_JOB_KIND){
+   if(!ev||b.documentEvidenceCapable!==true)throw new AgentError('Bukti jurnal tidak diaktifkan.',404);
+   if(typeof b.jobId!=='string'||typeof b.lease!=='string'||!['complete','fail','defer'].includes(String(b.action)))
+    throw new AgentError('Permintaan bukti jurnal tidak valid.',400);
+   const completion=b.action==='complete'?{action:'complete' as const,journal:b.result}:b.action==='defer'?{action:'defer' as const}:{action:'fail' as const};
+   const result=await prisma.$transaction(tx=>finishDocumentEvidence(tx,ev.device,String(b.jobId),String(b.lease),completion,now));
+   if(!result)throw new AgentError('Job bukti jurnal atau lease tidak valid.',409);
+   return reply(result);
   }
   const settle=actualConfig();
   const cfg=settle?.deviceId===id?settle:null;
@@ -70,7 +85,14 @@ export async function POST(req:NextRequest){
     const actual=cfg?await actualDesktopState(tx,cfg):null;
     const tbQueue=tb?await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbCompanies):null;
     const hppRunning=tb?(await tx.hppSyncJob.count({where:{deviceId:id,status:'RUNNING',leaseUntil:{gt:now}}}))>0:false;
-    return {ok:true,...desktopQueueDecision({hpp:{oldest:hpp?.createdAt,active:hppRunning},settlement:actual,tb:tbQueue,tbCapable})};
+    const decision=desktopQueueDecision({hpp:{oldest:hpp?.createdAt,active:hppRunning},settlement:actual,tb:tbQueue,tbCapable});
+    if(ev&&b.documentEvidenceCapable===true&&b.state==='WAITING_LOGIN'&&!decision.hasQueued&&!hppRunning&&!actual?.active&&!tbQueue?.active){
+      await queueNextAcceptedEvidence(tx,ev.device,ev.rolloutStart);
+      const [pending]=await tx.$queryRaw<{queued:boolean}[]>`SELECT EXISTS(
+        SELECT 1 FROM public.cost_tb_document_evidence_jobs WHERE device_id=${ev.device} AND status='QUEUED') AS queued`;
+      if(pending?.queued)decision.hasQueued=true;
+    }
+    return {ok:true,...decision};
    });
    return reply(result);
   }
@@ -79,6 +101,7 @@ export async function POST(req:NextRequest){
     // Lock the device row: revoke and poll/submit are serialized for this device.
     const active=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{lastSeenAt:now,runtimeState:'READY'}});
     if(active.count!==1)throw new AgentError('Unauthorized',401);
+    if(ev&&await evidenceSlotActive(tx,ev.device,now))return {job:null};
     await tx.hppSyncJob.updateMany({where:{deviceId:id,status:'RUNNING',leaseUntil:{lte:now}},data:{status:'FAILED',errorCode:'LEASE_EXPIRED',completedAt:now,leaseHash:null,leaseUntil:null}});
     if(await tx.hppSyncJob.count({where:{deviceId:id,status:'RUNNING'}}))return {job:null};
     const job=await tx.hppSyncJob.findFirst({where:{deviceId:id,status:'QUEUED'},orderBy:{createdAt:'asc'}});
@@ -90,7 +113,13 @@ export async function POST(req:NextRequest){
       if(candidate)await tx.desktopAgentDevice.update({where:{id},data:{runtimeState:'RUNNING'}});
       return {job:candidate};
     }
-    if(!job||pick.nextKind!=='HPP_EXTRACT')return {job:null};
+    if(!job||pick.nextKind!=='HPP_EXTRACT'){
+      if(!ev||b.documentEvidenceCapable!==true||b.revisionOnly===true||pick.hasQueued||actual?.active||tbQueue?.active)return {job:null};
+      await queueNextAcceptedEvidence(tx,ev.device,ev.rolloutStart);
+      const candidate=await claimDocumentEvidence(tx,ev.device,now);
+      if(candidate)await tx.desktopAgentDevice.update({where:{id},data:{runtimeState:'RUNNING'}});
+      return {job:candidate};
+    }
     const lease=secret(),until=new Date(now.getTime()+AGENT_LEASE_MS);
     const updated=await tx.hppSyncJob.updateMany({where:{id:job.id,status:'QUEUED'},data:{status:'RUNNING',startedAt:now,leaseHash:sha(lease),leaseUntil:until}});
     if(updated.count!==1)throw new AgentError('Job conflict',409);
