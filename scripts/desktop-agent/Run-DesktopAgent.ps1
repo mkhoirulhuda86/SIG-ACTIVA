@@ -153,6 +153,85 @@ function Read-LocalSapProfile {
  if($candidate.openOnDemand -isnot [bool]){throw 'Invalid local SAP profile.'}
  return $candidate
 }
+function Close-SigSavedEvidenceWorkbook([string]$target){
+
+$ErrorActionPreference='Stop'
+$target=[IO.Path]::GetFullPath($target)
+if (-not ('SigEvidenceExcel' -as [type])) {
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class SigEvidenceExcel {
+    private delegate bool EnumProc(IntPtr window, IntPtr state);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc visit, IntPtr state);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumProc visit, IntPtr state);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+    [DllImport("oleacc.dll")] private static extern int AccessibleObjectFromWindow(IntPtr window, uint id, ref Guid iid,
+      [MarshalAs(UnmanagedType.Interface)] out object model);
+    private static string WindowClass(IntPtr window) {
+        var name = new StringBuilder(128);
+        GetClassName(window, name, name.Capacity);
+        return name.ToString();
+    }
+    public static IntPtr[] Documents() {
+        var list = new List<IntPtr>();
+        EnumWindows((window, state) => {
+            if (WindowClass(window) == "XLMAIN") EnumChildWindows(window, (child, ignored) => {
+                if (WindowClass(child) == "EXCEL7") list.Add(child);
+                return true;
+            }, IntPtr.Zero);
+            return true;
+        }, IntPtr.Zero);
+        return list.ToArray();
+    }
+    public static object Model(IntPtr window) {
+        if (WindowClass(window) != "EXCEL7") return null;
+        var iid = new Guid("00020400-0000-0000-C000-000000000046");
+        object model;
+        return AccessibleObjectFromWindow(window, unchecked((uint)-16), ref iid, out model) == 0 ? model : null;
+    }
+}
+'@
+}
+$inaccessible=$false
+for ($attempt=0; $attempt -lt 3; $attempt++) {
+    $inaccessible=$false
+    try { $active=[Runtime.InteropServices.Marshal]::GetActiveObject('Excel.Application') } catch { $active=$null }
+    $sources= @()
+    if ($active) { $sources+=@($active) }
+    foreach ($window in [SigEvidenceExcel]::Documents()) {
+        try {
+            $model=[SigEvidenceExcel]::Model($window)
+            if ($model) { $sources+=@($model.Application) } else { $inaccessible=$true }
+        } catch { $inaccessible=$true }
+    }
+    foreach ($excel in $sources) {
+        try {
+            $books=$excel.Workbooks
+            for ($i=1; $i -le $books.Count; $i++) {
+                $book=$books.Item($i)
+                $path=[string]$book.FullName
+                if (-not [IO.Path]::IsPathRooted($path)) { continue }
+                if (-not [string]::Equals([IO.Path]::GetFullPath($path),$target,[StringComparison]::OrdinalIgnoreCase)) { continue }
+                if (-not $book.Saved) { return 4 }
+                $book.Close($false)
+                for ($j=1; $j -le $books.Count; $j++) {
+                    $current=[string]$books.Item($j).FullName
+                    if ([string]::Equals($current,$target,[StringComparison]::OrdinalIgnoreCase)) { return 5 }
+                }
+                return 0
+            }
+        } catch { $inaccessible=$true }
+    }
+    if ($attempt -lt 2) { Start-Sleep -Milliseconds 350 }
+}
+if ($inaccessible) { return 5 }
+return 3
+
+}
+
 function Write-Status([string]$state,[bool]$sapLoginNeeded=$false){
  $status=@{state=$state;updatedUtc=[DateTime]::UtcNow.ToString('o');lastContactUtc=$script:lastContact;sapLoginNeeded=$sapLoginNeeded}
  $swap=$statusPath+'.tmp'
@@ -257,6 +336,15 @@ try{
       if(-not (Test-Path -LiteralPath $resultPath -PathType Leaf) -or (Get-Item -LiteralPath $resultPath).Length -gt 256KB){throw 'INVALID_OUTPUT'}
       $result=Get-Content -LiteralPath $resultPath -Raw -Encoding UTF8 | ConvertFrom-Json
       if($result.format -cne 'SIG_FBL3N_JOURNAL_V1'){throw 'INVALID_OUTPUT'}
+      # This is a fresh per-job directory; never enumerate or close user workbooks by name alone.
+      $cleanupPath=Join-Path $jobDir 'excel-cleanup.log'
+      foreach($xml in (Get-ChildItem -LiteralPath $jobDir -File -Filter 'SIG-FBL3N-*.XML' -ErrorAction SilentlyContinue)){
+       if($xml.Name -cnotmatch '^SIG-FBL3N-\d{6,10}-\d{6}-[0-9a-f]{12}\.XML$' -or
+          ($xml.Attributes -band [IO.FileAttributes]::ReparsePoint)){continue}
+       try{$closed=Close-SigSavedEvidenceWorkbook $xml.FullName}catch{$closed=5}
+       $label=switch($closed){0{'CLOSED'} 3{'NOT_OPEN'} 4{'UNSAVED_LEFT_OPEN'} default{'UNVERIFIED'}}
+       try {Add-Content -LiteralPath $cleanupPath -Value ($xml.Name+' '+$label) -Encoding UTF8} catch {}
+      }
      }elseif($job.kind -ceq 'COST_TB_EXTRACT'){
       if(-not $tbCapable){throw 'INVALID_OUTPUT'}
       $tb=$job.parameters

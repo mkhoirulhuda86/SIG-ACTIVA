@@ -132,13 +132,6 @@ def extract(directory, company, gl, low, high):
     if len(count)!=1:raise RuntimeError('MISSING_SAP_ROW_COUNT')
     rows=parse_xml(target,company,gl,low,high)
     if len(rows)!=count[0]:raise RuntimeError('FBL3N_ROW_COUNT_MISMATCH')
-    # Excel may never register itself in the ROT. Never close on uncertain ownership.
-    try:
-        from win32com.client import GetActiveObject
-        book=next((w for w in GetActiveObject('Excel.Application').Workbooks if Path(w.FullName).resolve()==target and w.Saved),None)
-        if book is not None:book.Close(False)
-    except Exception:
-        pass
     return rows
 
 def main():

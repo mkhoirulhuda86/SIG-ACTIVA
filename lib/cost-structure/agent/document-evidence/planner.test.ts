@@ -35,7 +35,12 @@ function mock(currentRow=current,previousRow=prior){
         assert.equal(params[6],'QUEUED');
         queued=true;return [{id:'job-fixture',status:'QUEUED'}];
       }
-      return queued?[]:[{periodId:10,runId:20}];
+      assert.match(sql, /WHERE p.status='FINALIZED'/);
+      assert.match(sql, /p.id=\? AND r.id=\?/);
+      const [, , periodId, repeatedPeriodId, runId]=params;
+      assert.equal(periodId,repeatedPeriodId);
+      return queued||currentRow.status!=='FINALIZED'||(periodId!==null&&(periodId!==10||runId!==20))
+        ?[]:[{periodId:10,runId:20}];
     },
   } as unknown as Prisma.TransactionClient;
   return {tx,calls:()=>calls};
@@ -55,4 +60,17 @@ test('queue prepares exactly one job for the authorized device and pinned pair',
   assert.equal((await queueNextAcceptedEvidence(tx,pair,rollout))?.status,'QUEUED');
   assert.equal(await queueNextAcceptedEvidence(tx,pair,rollout),null);
   assert.equal(calls(),5);
+});
+
+
+test('finalization handoff pins the exact finalized run and shares dedup with the poll recovery',async()=>{
+  const pair=evidenceDevice(device,device)!;
+  const rollout=new Date('2026-01-01');
+  const target={periodId:10,runId:20};
+  const {tx}=mock({...current,status:'FINALIZED'});
+  assert.equal(await queueNextAcceptedEvidence(tx,pair,rollout,{...target,runId:21}),null);
+  assert.equal(await queueNextAcceptedEvidence(mock().tx,pair,rollout,target),null);
+  assert.equal((await queueNextAcceptedEvidence(tx,pair,rollout,target))?.status,'QUEUED');
+  assert.equal(await queueNextAcceptedEvidence(tx,pair,rollout),null);
+  assert.equal(await queueNextAcceptedEvidence(tx,pair,rollout,target),null);
 });

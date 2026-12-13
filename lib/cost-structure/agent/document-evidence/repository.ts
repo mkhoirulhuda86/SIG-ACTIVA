@@ -11,8 +11,13 @@ export function evidenceDevice(deviceId:string, authorizedId:string):EvidenceDev
   return idPattern.test(deviceId)&&deviceId===authorizedId?deviceId as EvidenceDeviceId:null;
 }
 
-/** Keep accept/publish off this path. The active accepted run is the durable source of work. */
-export async function queueNextAcceptedEvidence(tx: Prisma.TransactionClient,deviceId:EvidenceDeviceId,rolloutStart:Date){
+type FinalizedTb = {periodId:number;runId:number};
+
+/** Finalization hands off the exact committed TB. Polling uses the same function
+ * without a selector to recover a missed handoff or a late comparison month. */
+export async function queueNextAcceptedEvidence(tx: Prisma.TransactionClient,deviceId:EvidenceDeviceId,rolloutStart:Date,target?:FinalizedTb){
+  if(target&&[target.periodId,target.runId].some(id=>!Number.isSafeInteger(id)||id<1||id>2147483647))return null;
+  const periodId=target?.periodId??null, runId=target?.runId??null;
   if(!Number.isFinite(rolloutStart.valueOf()))throw new Error('INVALID_EVIDENCE_ROLLOUT');
   // Lock order matches the paired desktop dispatcher: take the device lock before choosing work.
   const devices=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices
@@ -31,11 +36,12 @@ export async function queueNextAcceptedEvidence(tx: Prisma.TransactionClient,dev
     JOIN public.cost_calculation_runs prev_run ON prev_run.id=prev."activeCalculationRunId" AND prev_run."isActive" AND prev_run.status='SUCCESS'
     JOIN public.cost_uploads prev_upload ON prev_upload.id=prev_run."uploadId" AND prev_upload."isActiveVersion"
     WHERE p.status='FINALIZED' AND r."createdAt">=${rolloutStart}
+      AND (${periodId}::integer IS NULL OR (p.id=${periodId} AND r.id=${runId}))
       AND r."sourceSnapshotJson"->>'sourceMode'='SAP_LIVE'
       AND NOT EXISTS (SELECT 1 FROM public.cost_tb_document_evidence_jobs e
         WHERE e.current_run_id=r.id AND e.previous_run_id=prev_run.id AND e.period_id=p.id)
     ORDER BY r."createdAt",r.id LIMIT 1`;
-  if(!candidate)return null;
+  if(!candidate||(target&&(candidate.periodId!==target.periodId||candidate.runId!==target.runId)))return null;
   const plan=await prepareTieredDocumentEvidence(tx,candidate);
   if(!plan)return null;
   const [created]=await tx.$queryRaw<{id:string;status:'QUEUED'|'SKIPPED'}[]>`
