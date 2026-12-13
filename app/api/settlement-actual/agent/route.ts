@@ -1,13 +1,15 @@
 import type { NextRequest } from 'next/server';
 import { AgentError, body, device, fail, reply } from '@/lib/hpp/agent-server';
 import { actualConfig, claimActual, finishActual, heartbeatActual, permitPosting } from '@/lib/settlement/actual-queue';
+import { scopeSettlementDevice } from '@/lib/settlement/actual-device-policy';
 
 export const runtime='nodejs';
 export async function POST(req:NextRequest){
   try {
-    const cfg=actualConfig();
-    if(!cfg)throw new AgentError('Production Run belum aktif.',404);
-    if(await device(req)!==cfg.deviceId)throw new AgentError('Perangkat bukan agen produksi.',403);
+    const main=actualConfig();
+    if(!main)throw new AgentError('Production Run belum aktif.',404);
+    const cfg=scopeSettlementDevice(main,await device(req));
+    if(!cfg)throw new AgentError('Perangkat tidak diizinkan untuk Settlement.',403);
     const b=await body(req);
     if(b.protocol!==1)throw new AgentError('Protokol tidak sah.',400);
     if(b.action==='heartbeat') return reply({ok:true,...await heartbeatActual(cfg)});

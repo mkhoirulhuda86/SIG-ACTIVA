@@ -1,6 +1,6 @@
 'use client';
 
-import { LayoutDashboard, FileText, TrendingUp, Clock, Users, X, ChevronRight, ChevronDown, Calculator, Layers3, ChartNoAxesCombined } from 'lucide-react';
+import { Monitor, LayoutDashboard, FileText, TrendingUp, Clock, Users, X, ChevronRight, ChevronDown, Calculator, Layers3, ChartNoAxesCombined } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
@@ -82,6 +82,7 @@ const menuItems: MenuItem[] = [
     children: closingNavigation,
   },
   { group: 'Admin', icon: Users, label: 'User Management', href: '/user-management', requireAdmin: true, badge: 'Admin' },
+  { group: 'Admin', icon: Monitor, label: 'Desktop Agent', href: '/admin/desktop-agents', requireAdmin: true, badge: null },
 ];
 
 interface SidebarProps {
