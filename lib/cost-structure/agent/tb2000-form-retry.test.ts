@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {buildTb2000RetryPlan,tb2000RetryPin} from './tb2000-form-retry';
+import {buildTb2000RetryPlan,tb2000RetryPin,Tb2000RetryGuardError} from './tb2000-form-retry';
 import {buildTb2000ResumeSnapshot} from './tb2000-form-resume';
 import {desktopMasterHashes,type DesktopMaster} from './desktop-workbook';
 const id='ab000000-0000-0000-0000-000000000000',scope={companyCode:'2000' as const,fiscalYear:2026,fiscalPeriod:10};
@@ -45,4 +45,14 @@ test('repair admits only addon mapping and CoA under two exact pins',()=>{
  }}}));
  assert.throws(()=>buildTb2000RetryPlan({...base,current:{...next,adjustments:[{} as DesktopMaster['adjustments'][number]]},
    pin:{jobId:id,repair:approved}}));
+});
+
+
+test('private guard differentiates prior, approved and current unpinned mapping hashes',()=>{
+ const check=(guard:string)=>(e:unknown)=>e instanceof Tb2000RetryGuardError&&e.guard===guard;
+ const next={...prior,coaDirectory:[...prior.coaDirectory,{id:2,code:'600002'}]};
+ const trusted={prior:desktopMasterHashes(prior).mappingSha256,next:desktopMasterHashes(next).mappingSha256};
+ assert.throws(()=>buildTb2000RetryPlan({...base,current:next}),check('UNPINNED_MAPPING_CHANGE'));
+ assert.throws(()=>buildTb2000RetryPlan({...base,current:next,pin:{jobId:id,repair:{...trusted,prior:'a'.repeat(64)}}}),check('ORIGINAL_MAPPING_PIN'));
+ assert.throws(()=>buildTb2000RetryPlan({...base,current:next,pin:{jobId:id,repair:{...trusted,next:'b'.repeat(64)}}}),check('CURRENT_MAPPING_PIN'));
 });

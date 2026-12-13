@@ -2,7 +2,7 @@ import type {NextRequest} from 'next/server';
 import {requireCostStructurePrepare} from '@/lib/cost-structure/auth';
 import {loadDesktopMaster} from '@/lib/cost-structure/agent/desktop-master';
 import {tb2000FormPilot} from '@/lib/cost-structure/agent/tb2000-form-pilot';
-import {buildTb2000RetryPlan,tb2000RetryPin} from '@/lib/cost-structure/agent/tb2000-form-retry';
+import {buildTb2000RetryPlan,tb2000RetryPin,Tb2000RetryGuardError} from '@/lib/cost-structure/agent/tb2000-form-retry';
 import {AgentError,fail,reply} from '@/lib/hpp/agent-server';
 import {prisma} from '@/lib/prisma';
 
@@ -58,7 +58,11 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{id:stri
    if(!current)throw new AgentError('Master periode belum tersedia.',409);
    let retry;
    try{retry=buildTb2000RetryPlan({id,scope:config.scope,plan:row.compactPlan,summary:row.summary,current,pin});}
-   catch{throw new AgentError('Bukti atau master job tidak memenuhi izin pemulihan.',409);}
+   catch(e){
+    // Preview function log only: never emit the exception, job, form, master, or hashes.
+    console.warn('TB2000_FORM_RETRY_REJECTED',e instanceof Tb2000RetryGuardError?e.guard:'UNEXPECTED_VALIDATION_ERROR');
+    throw new AgentError('Bukti atau master job tidak memenuhi izin pemulihan.',409);
+   }
    const changed=await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET status='QUEUED',
      "leaseHash"=NULL,"completedAt"=NULL,"compactPlan"=${JSON.stringify(retry.plan)}::jsonb,
      summary=(summary-'reason')||jsonb_build_object('formRetry',

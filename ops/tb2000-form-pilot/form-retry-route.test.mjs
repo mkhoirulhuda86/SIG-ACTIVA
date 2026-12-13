@@ -30,7 +30,9 @@ test('actual staging route: absent permission, wrong owner, prior result and dup
   await db.query(`INSERT INTO public.cost_tb_agent_jobs(id,"deviceId","requestedById","companyCode","fiscalYear","fiscalPeriod",
     status,"completedAt","compactPlan",summary) VALUES($1,$2,$3,'2000',2026,10,'FAILED',now(),$4::jsonb,$5::jsonb)`,
     [id,device,actor,JSON.stringify(compactPlan),JSON.stringify(summary)]);
-  let actorNow=actor, enabled=true;
+  let actorNow=actor, enabled=true, rejectGuard=false;
+  const privateLogs=[];
+  class GuardError extends Error {constructor(guard){super('must not be returned');this.guard=guard;}}
   const query=(tx,parts,params)=>tx.query(parts.reduce((sql,s,i)=>sql+(i?'$'+i:'')+s,''),params);
   class AgentError extends Error{constructor(message,status){super(message);this.status=status;}}
   const reply=(body,status=200)=>({status,body});
@@ -39,8 +41,10 @@ test('actual staging route: absent permission, wrong owner, prior result and dup
    '@/lib/cost-structure/agent/desktop-master':{loadDesktopMaster:async()=>({scope})},
    '@/lib/cost-structure/agent/tb2000-form-pilot':{tb2000FormPilot:()=>enabled?{deviceId:device,scope}:null},
    '@/lib/cost-structure/agent/tb2000-form-retry':{
-     tb2000RetryPin:()=>({jobId:id,repair:null}),buildTb2000RetryPlan:()=>({plan:compactPlan,sourceSha256:sha,
-      inputsSha256:inputs,previousMappingSha256,mappingSha256})},
+     tb2000RetryPin:()=>({jobId:id,repair:null}),Tb2000RetryGuardError:GuardError,buildTb2000RetryPlan:()=>{
+       if(rejectGuard)throw new GuardError('CURRENT_MAPPING_PIN');
+       return {plan:compactPlan,sourceSha256:sha,inputsSha256:inputs,previousMappingSha256,mappingSha256};
+     }},
    '@/lib/hpp/agent-server':{AgentError,fail:e=>{if(!e.status)throw e;return reply({error:e.message},e.status);},reply},
    '@/lib/prisma':{prisma:{$transaction:cb=>db.transaction(tx=>cb({
     $queryRaw:async(parts,...args)=>(await query(tx,parts,args)).rows,
@@ -49,7 +53,7 @@ test('actual staging route: absent permission, wrong owner, prior result and dup
   };
   const js=ts.transpileModule(route,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
   const exported={};
-  new Function('require','exports',js)(name=>{assert.ok(name in mocks,name);return mocks[name];},exported);
+  new Function('require','exports','console',js)(name=>{assert.ok(name in mocks,name);return mocks[name];},exported,{warn:(...args)=>privateLogs.push(args)});
   const origin='https://preview.example.invalid';
   const invoke=(header=origin,body=null,headers={})=>exported.POST({headers:new Headers({origin:header,...headers}),nextUrl:{origin},body},{params:Promise.resolve({id})});
   enabled=false;assert.equal((await invoke()).status,404);enabled=true;
@@ -58,6 +62,10 @@ test('actual staging route: absent permission, wrong owner, prior result and dup
   assert.equal((await invoke(origin,stream(new Uint8Array([1])))).status,400);
   assert.equal((await invoke(origin,null,{'content-length':'1'})).status,400);
   assert.equal((await invoke(origin,stream(new Uint8Array([1])),{'content-length':'0'})).status,400);
+  rejectGuard=true;
+  assert.deepEqual(await invoke(origin,null),{status:409,body:{error:'Bukti atau master job tidak memenuhi izin pemulihan.'}});
+  assert.deepEqual(privateLogs,[['TB2000_FORM_RETRY_REJECTED','CURRENT_MAPPING_PIN']]);
+  rejectGuard=false;
   assert.equal((await invoke(origin,null)).status,200);
   // Reset this synthetic job only to separately verify the Vercel empty stream shape.
   await db.query(`UPDATE public.cost_tb_agent_jobs SET status='FAILED',"completedAt"=now(),summary=$1::jsonb WHERE id=$2`,
