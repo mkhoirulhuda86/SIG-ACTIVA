@@ -16,6 +16,7 @@ import {scopeSettlementDevice} from '@/lib/settlement/actual-device-policy';
 import type { Prisma } from '@prisma/client';
 import { savePairedTbCapability } from '@/lib/cost-structure/agent/tb-period-capability';
 import {usesTbStagingDatabase} from '@/lib/cost-structure/agent/tb-staging-database';
+import {tb7000FormPilot} from '@/lib/cost-structure/agent/tb7000-form-pilot';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 export async function POST(req:NextRequest){
@@ -31,6 +32,7 @@ export async function POST(req:NextRequest){
   const tbScopes=tb ? advertisedProductionTbScopes(b,process.env,now) : [];
   const tbCapable=tb&&b.tbCapable===true&&b.tbCompactCapable===true&&b.tbArchiveCapable===true&&tbScopes.length>0;
   const tbRevisionCapable=tbCapable&&tbRevisionEnabled()&&b.tbRevisionCapable===true;
+  const formResumeCapable=stagingTbOnly&&tbCapable&&b.tbFormResumeCapable===true&&tb7000FormPilot()?.deviceId===id;
   if(b.kind===TB_EXTRACT_KIND){
     if(!tb)throw new AgentError('Sinkronisasi TB belum aktif untuk perangkat ini.',404);
     return reply(await handleTbAgent(id,b));
@@ -74,7 +76,7 @@ export async function POST(req:NextRequest){
     if(active.count!==1)throw new AgentError('Unauthorized',401);
     if(tb)await savePairedTbCapability(tx,id,tbCapable?tbScopes:[],now);
     if(stagingTbOnly){
-     const queue=await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbScopes);
+     const queue=await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbScopes,formResumeCapable);
      return {ok:true,...desktopQueueDecision({hpp:{},settlement:null,tb:queue,tbCapable})};
     }
     const hpp=await tx.hppSyncJob.findFirst({where:{deviceId:id,status:'QUEUED'},select:{createdAt:true},orderBy:{createdAt:'asc'}});
@@ -92,7 +94,7 @@ export async function POST(req:NextRequest){
     if(active.count!==1)throw new AgentError('Unauthorized',401);
     if(tb)await savePairedTbCapability(tx,id,tbCapable?tbScopes:[],now);
     if(stagingTbOnly){
-      const stagingJob=tbCapable?await claimTb(tx,id,true,tbRevisionCapable,false,tbScopes):null;
+      const stagingJob=tbCapable?await claimTb(tx,id,true,tbRevisionCapable,false,tbScopes,formResumeCapable):null;
       if(stagingJob)await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{runtimeState:'RUNNING'}});
       return {job:stagingJob};
     }
