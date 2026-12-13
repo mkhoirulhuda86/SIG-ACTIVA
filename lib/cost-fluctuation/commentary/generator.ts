@@ -1,3 +1,4 @@
+import { formatIdrBillions } from '../../../components/cost-fluctuation/analysis/formatting';
 import { Prisma } from '@prisma/client';
 import type { ComparedNode, ComparisonType } from '../analysis/types';
 
@@ -15,13 +16,7 @@ export type GeneratedCommentary = { text: string; metadata: Record<string, unkno
 
 const decimal = (value: string | number) => new Prisma.Decimal(value);
 const sign = (value: Prisma.Decimal) => value.cmp(0);
-const rupiah = (value: Prisma.Decimal) => {
-  const negative = value.isNegative();
-  const [whole, fraction = ''] = value.abs().toFixed(2).split('.');
-  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-  const trimmedFraction = fraction.replace(/0+$/, '');
-  return `${negative ? '-' : ''}Rp${grouped}${trimmedFraction ? `,${trimmedFraction}` : ''}`;
-};
+const rupiah = (value: Prisma.Decimal) => formatIdrBillions(value.toFixed());
 const percent = (value: string | Prisma.Decimal) => {
   const normalized = value instanceof Prisma.Decimal ? value : decimal(value);
   const [whole, fraction = ''] = normalized.toFixed(2).split('.');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { advertisedProductionTbCompanies, matchesProductionTbScope, productionTbArchiveConfig, TB_PRODUCTION_SCOPE } from './tb-production-release';
+import { advertisedProductionTbCompanies, matchesProductionTbScope, productionTbArchiveConfig, productionTbScopes, TB_PRODUCTION_SCOPE } from './tb-production-release';
 
 const ref = 'qkduwopjxagzcdvzsddf';
 const stage = 'hrphqahroytajufkfkxg';
@@ -42,4 +42,15 @@ test('permits November 2000 only if flag and exact worker capability are present
  assert.deepEqual(advertisedProductionTbCompanies({tbCompanyCode:'7000'},enabled),['7000']);
  assert.deepEqual(advertisedProductionTbCompanies({tbCompanyCodes:['7000','2000','2009']},enabled),['7000','2000']);
  assert.deepEqual(advertisedProductionTbCompanies({tbCompanyCodes:['7000','2000']},{}),['7000']);
+});
+
+test('period picker and queue authorization share the exact permitted company and period', () => {
+  assert.deepEqual(productionTbScopes({}), [TB_PRODUCTION_SCOPE]);
+  const enabled={COST_TB_2000_PRODUCTION_ENABLED:'true'};
+  const scopes = productionTbScopes(enabled);
+  assert.deepEqual(scopes.map(({companyCode,fiscalYear,fiscalPeriod})=>[companyCode,fiscalYear,fiscalPeriod]), [
+    ['7000',2026,11], ['2000',2026,11],
+  ]);
+  assert.ok(scopes.every(scope=>matchesProductionTbScope(scope, enabled)));
+  assert.ok(scopes.every(scope=>!matchesProductionTbScope({...scope,fiscalYear:2027}, enabled)));
 });

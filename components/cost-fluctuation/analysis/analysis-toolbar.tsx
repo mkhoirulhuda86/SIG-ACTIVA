@@ -17,10 +17,8 @@ export function AnalysisToolbar(props: Props) {
     <div className={`flex flex-wrap items-end gap-3 ${props.contextual?'':'border-t border-slate-100 pt-4'}`}>
       <label className="grid gap-1 text-xs font-semibold text-slate-600">Kelompok biaya<select className={field} value={props.filters.group} onChange={e=>props.onFilters({...props.filters,group:e.target.value,nature:''})}><option value="">Semua Kelompok biaya</option>{props.groups.map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
       <label className="grid gap-1 text-xs font-semibold text-slate-600">Jenis biaya<select className={field} value={props.filters.nature} onChange={e=>props.onFilters({...props.filters,nature:e.target.value})}><option value="">Semua Jenis biaya</option>{props.natures.map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
-      <label className="flex h-10 items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={props.filters.materialOnly} onChange={e=>props.onFilters({...props.filters,materialOnly:e.target.checked})}/> Material saja</label>
-      <label className="flex h-10 items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={props.filters.needsCommentary} onChange={e=>props.onFilters({...props.filters,needsCommentary:e.target.checked})}/> Perlu penjelasan</label>
       {props.filters.unexplainedNatureOnly&&<span className="mb-1 rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900">Jenis biaya material tanpa penjelasan</span>}
-      <button className="flex h-10 items-center gap-2 rounded-lg border px-3 text-sm" onClick={()=>props.onFilters({group:'',nature:'',materialOnly:false,needsCommentary:false})}><RotateCcw className="h-4 w-4"/>Reset filter</button>
+      <button className="flex h-10 items-center gap-2 rounded-lg border px-3 text-sm" onClick={()=>props.onFilters({group:'',nature:'',materialOnly:false,needsCommentary:false})}><RotateCcw className="h-4 w-4"/>{props.filters.unexplainedNatureOnly?'Tampilkan semua':'Reset filter'}</button>
     </div>
   </div>;
 }

@@ -2,15 +2,14 @@
 
 import { useCallback,useEffect,useRef,useState,type FormEvent } from 'react';
 import { CloudDownload, Download, RefreshCcw } from 'lucide-react';
+import { formatIdr as rupiah, periodLabel } from '@/components/cost-fluctuation/analysis/formatting';
 import { Card, CardContent, CardHeader, CardTitle } from '@/app/components/ui/card';
 
 const api='/api/cost-structure/tb-sync';
+type Scope={companyCode:string;fiscalYear:number;fiscalPeriod:number};
+const scopeKey=(scope:Scope)=>`${scope.fiscalYear}-${String(scope.fiscalPeriod).padStart(2,'0')}`;
 type Device={id:string;name:string;lastSeenAt:string|null;runtimeState:string|null};
 type Job={id:string;companyCode:string;fiscalYear:number;fiscalPeriod:number;status:string;createdAt:string;summary?:{reason?:string;sourceMode?:string;kind?:string;comparisonDecision?:'KEEP_CURRENT';comparison?:{disposition:'NEW'|'PASS_IDENTICAL'|'REPLACE_CONFIRMATION'|'UNVERIFIED';locked:boolean;runId:number|null;uploadId:number|null;changedKeys:number;sample:Array<{key:string;label?:string;before:string;after:string;sourceChanged?:boolean;adjustmentChanged?:boolean}>};detailCount?:number;companyTotal?:string;workbook?:{sourceWithSeparateAdjustments:boolean;revised?:boolean};groupTotals?:Array<{group:string;amount:string}>}};
-function rupiah(amount:string){
- const [whole,cents]=amount.split('.');
- return 'Rp '+whole.replace(/\B(?=(\d{3})+(?!\d))/g,'.')+','+(cents??'00');
-}
 const stateLabel:Record<string,string>={QUEUED:'Dalam antrean',RUNNING:'Sedang diproses',REVIEW:'Siap diperiksa',FAILED:'Gagal'};
 const reason:Record<string,string>={LEASE_EXPIRED:'Waktu proses habis',FISCAL_HEADER_INVALID:'Periode workbook tidak sesuai',WORKBOOK_NOT_READY:'Sumber workbook belum lengkap',WORKBOOK_ARCHIVE_FAILED:'Workbook belum berhasil disimpan',REVISION_SUPERSEDED:'Digantikan oleh penyesuaian yang lebih baru'};
 
@@ -18,12 +17,16 @@ export default function TbSyncPanel({compact=false,initialCompany}: {compact?:bo
  const dialog=useRef<HTMLDialogElement>(null);
  const [devices,setDevices]=useState<Device[]>([]);
  const [device,setDevice]=useState('');
- const [companies,setCompanies]=useState<string[]>([]);
+ const [scopes,setScopes]=useState<Scope[]>([]);
+ const [period,setPeriod]=useState('');
  const [company,setCompany]=useState(initialCompany??'');
  const [items,setItems]=useState<Job[]>([]);
  const [message,setMessage]=useState('');
  const [busy,setBusy]=useState(false);
  const [isOpen,setIsOpen]=useState(false);
+ const companies=Array.from(new Set(scopes.map(scope=>scope.companyCode)));
+ const available=scopes.filter(scope=>scope.companyCode===company).sort((a,b)=>scopeKey(b).localeCompare(scopeKey(a)));
+ const selectedScope=available.find(scope=>scopeKey(scope)===period)??(available.length===1?available[0]:undefined);
  const refresh=useCallback(async(id:string)=>{
   if(!id){setItems([]);return;}
   const response=await fetch(`${api}?deviceId=${encodeURIComponent(id)}`,{cache:'no-store'});
@@ -36,21 +39,22 @@ export default function TbSyncPanel({compact=false,initialCompany}: {compact?:bo
   tick(); const timer=setInterval(tick,15000);return ()=>clearInterval(timer);
  },[device,isOpen,refresh]);
  async function open(){
-  setMessage('');dialog.current?.showModal();setIsOpen(true);
+  setMessage('');setScopes([]);dialog.current?.showModal();setIsOpen(true);
   try{
    const response=await fetch(api,{cache:'no-store'});if(!response.ok)throw new Error('Akses tarikan TB belum tersedia untuk akun ini.');
    const data=await response.json();
    const found:Device[]=data.devices??[];setDevices(found);
-   const allowed:string[]=(data.companies??[]).filter((code:unknown)=>code==='7000'||code==='2000');
-   setCompanies(allowed);setCompany(current=>allowed.includes(current)?current:allowed[0]??'');
+   const allowed:Scope[]=data.scopes??[];setScopes(allowed);
+   setCompany(current=>allowed.some(scope=>scope.companyCode===current)?current:allowed[0]?.companyCode??'');
    setDevice(current=>found.some(d=>d.id===current)?current:found[0]?.id??'');
   }catch(e){setMessage(e instanceof Error?e.message:'Koneksi gagal.');}
  }
  async function submit(event:FormEvent<HTMLFormElement>){
-  event.preventDefault(); if(!device||!companies.includes(company)||busy)return;
+  event.preventDefault(); if(!device||!selectedScope||busy)return;
+  const submittedDevice=device;
   setBusy(true);setMessage('');
   try{
-   const response=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({deviceId:device,scope:{companyCode:company,fiscalYear:2026,fiscalPeriod:11}})});
+   const response=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({deviceId:submittedDevice,scope:selectedScope})});
    const result=await response.json();if(!response.ok)throw new Error(result.error??'Gagal menambahkan antrean.');
    await refresh(device);setMessage('Permintaan masuk antrean Desktop Agent.');
   }catch(e){setMessage(e instanceof Error?e.message:'Koneksi gagal.');}finally{setBusy(false);}
@@ -75,14 +79,15 @@ export default function TbSyncPanel({compact=false,initialCompany}: {compact?:bo
   finally{setBusy(false);}
  }
  const selected=devices.find(d=>d.id===device);
- return <>{!compact&&<Card data-cost-motion><CardHeader><CardTitle>Tarik Trial Balance dari SAP</CardTitle></CardHeader><CardContent><p className="text-sm text-muted-foreground">November 2026. Hasil identik tidak membuat versi baru.</p></CardContent></Card>}
+ return <>{!compact&&<Card data-cost-motion><CardHeader><CardTitle>Tarik Trial Balance dari SAP</CardTitle></CardHeader><CardContent><p className="text-sm text-muted-foreground">Pilih perusahaan dan periode tarikan. Hasil identik tidak membuat versi baru.</p></CardContent></Card>}
   <button className="inline-flex min-h-10 items-center gap-2 rounded-md border bg-card px-3 py-2 text-sm font-medium hover:bg-accent" type="button" onClick={()=>void open()}><CloudDownload aria-hidden="true" className="h-4 w-4"/>Tarik dari SAP</button>
   <dialog ref={dialog} onClose={()=>setIsOpen(false)} aria-labelledby="tb-sync-title" className="m-auto w-[min(95vw,44rem)] rounded-xl border bg-card p-5 text-card-foreground shadow-xl backdrop:bg-black/50">
    <div className="mb-4 flex items-center justify-between gap-3"><h2 id="tb-sync-title" className="text-lg font-semibold">Antrean Trial Balance SAP</h2><button type="button" onClick={()=>dialog.current?.close()} className="rounded-md border px-3 py-1.5 text-sm hover:bg-muted">Tutup</button></div>
    <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
     <label className="text-sm">Desktop Agent<select className="mt-1 block w-full rounded-md border bg-background p-2" value={device} onChange={e=>{setItems([]);setDevice(e.target.value);}} required><option value="">Pilih perangkat</option>{devices.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select>{selected&&<span className="mt-1 block text-xs text-muted-foreground">Kontak terakhir: {selected.lastSeenAt?new Date(selected.lastSeenAt).toLocaleString('id-ID'):'belum terhubung'}</span>}</label>
-    <label className="text-sm">Company · November 2026<select className="mt-1 block w-full rounded-md border bg-background p-2" value={company} onChange={e=>setCompany(e.target.value)} required><option value="">Pilih company</option>{companies.map(code=><option key={code} value={code}>{code}</option>)}</select></label>
-    <button type="submit" disabled={busy||!device||!company} className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">Masukkan antrean</button>
+    <label className="text-sm">Company<select className="mt-1 block w-full rounded-md border bg-background p-2" value={company} onChange={e=>{setCompany(e.target.value);setPeriod('');}} required><option value="">Pilih company</option>{companies.map(code=><option key={code} value={code}>{code}</option>)}</select></label>
+    <label className="text-sm sm:col-span-2">Periode SAP<select disabled={busy||!available.length} className="mt-1 block w-full rounded-md border bg-background p-2 disabled:opacity-50" value={selectedScope?scopeKey(selectedScope):''} onChange={e=>setPeriod(e.target.value)} required><option value="">Pilih periode</option>{available.map(scope=><option key={scopeKey(scope)} value={scopeKey(scope)}>{periodLabel(scope.fiscalYear,scope.fiscalPeriod)}</option>)}</select><span className="mt-1 block text-xs text-muted-foreground">Hanya periode yang tersedia untuk penarikan SAP. Periode arsip tidak otomatis tersedia.</span></label>
+    <button type="submit" disabled={busy||!device||!selectedScope} className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">Masukkan antrean</button>
     <button type="button" disabled={!device} onClick={()=>void refresh(device).catch(()=>setMessage('Antrean belum bisa dibaca.'))} className="inline-flex justify-center gap-2 rounded-md border px-4 py-2 text-sm disabled:opacity-50"><RefreshCcw className="h-4 w-4"/>Perbarui</button>
    </form>
    <p className="my-3 min-h-5 text-sm" role="status">{message}</p>
@@ -93,7 +98,7 @@ export default function TbSyncPanel({compact=false,initialCompany}: {compact?:bo
     {j.summary?.comparison?.disposition==='REPLACE_CONFIRMATION'&&<details className="text-xs">
      <summary className="cursor-pointer">{j.summary.comparison.changedKeys} rincian berbeda</summary>
      <p className="py-1">{j.summary.comparison.locked?'Periode sudah final; versi aktif tidak dapat diganti.':'Perbandingan versi aktif → hasil baru:'}</p>
-     <ul>{j.summary.comparison.sample.map(d=><li key={d.key}>{d.label??d.key}: {rupiah(d.before)} → {rupiah(d.after)}{d.before===d.after&&(d.sourceChanged||d.adjustmentChanged)?' (komponen berubah)':''}</li>)}</ul>
+     <ul>{j.summary.comparison.sample.map(d=><li key={d.key}>{d.label??d.key}: {rupiah(d.before)} → {rupiah(d.after)}{d.before===d.after&&(d.sourceChanged||d.adjustmentChanged)?' (komponen berubah)':d.before!==d.after&&rupiah(d.before)===rupiah(d.after)?' (selisih tidak terlihat setelah pembulatan)':''}</li>)}</ul>
     </details>}
     {j.summary?.comparison?.disposition==='UNVERIFIED'&&<span className="text-xs">Versi aktif belum bisa dibandingkan dengan aman.</span>}
     {j.summary?.sourceMode==='SAP_LIVE'&&j.summary.workbook&&!j.summary.workbook.sourceWithSeparateAdjustments&&

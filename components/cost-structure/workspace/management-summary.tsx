@@ -4,7 +4,7 @@ import { verifyCostStructureReadSession } from '@/lib/cost-structure/auth';
 import { getSessionCookieName } from '@/lib/session';
 import { CostTrendChart } from './cost-trend-chart';
 import { ArrowLeftRight, BarChart3, CalendarClock, ChevronDown, CircleAlert } from 'lucide-react';
-import { formatIdr, formatPercent, periodLabel } from '@/components/cost-fluctuation/analysis/formatting';
+import { formatIdrBillions, formatPercent, periodLabel } from '@/components/cost-fluctuation/analysis/formatting';
 import { loadManagementComparison, loadTrend } from '@/lib/cost-fluctuation/ui/management-data';
 import { basisLabels, moneyCents, comparisonBarScale, workspaceHref, type WorkspaceBasis, type WorkspacePeriod } from '@/lib/cost-fluctuation/ui/workspace';
 import { resolveComparisonMonths } from '@/lib/cost-fluctuation/analysis/periods';
@@ -44,7 +44,7 @@ function ComparisonBars({ amount, scale, baseline, currentLabel, previousLabel }
           {baseline>0&&<span className="absolute inset-y-0 z-10 border-l border-muted-foreground/70" style={{left:`${baseline}%`}}/>}
           <span className={`absolute inset-y-0 rounded-sm ${current?'bg-[#367687]':'bg-slate-400/55'}`} style={{left:`${scale[key].left}%`,width:`${scale[key].width}%`}}/>
         </span>
-        <span className={`text-right text-[11px] tabular-nums sm:text-xs ${current?'font-medium':'text-muted-foreground'}`}><span className="sr-only">{month}: </span>{formatIdr(amount[key])}</span>
+        <span className={`text-right text-[11px] tabular-nums sm:text-xs ${current?'font-medium':'text-muted-foreground'}`}><span className="sr-only">{month}: </span>{formatIdrBillions(amount[key])}</span>
       </span>;
     })}
   </span>;
@@ -58,19 +58,19 @@ export async function CostComparison({ period, periods, comparison,basis }: { pe
   if(model.state!=='available') {
     const monthly=(await loadTrend(period,basis).catch(()=>[])).at(-1);
     return <div className="grid gap-4 lg:grid-cols-3">
-      <Metric name="Total biaya bulanan" value={monthly?.amounts.TOTAL!=null?formatIdr(monthly.amounts.TOTAL):'—'} detail={label(period)} />
+      <Metric name="Total biaya bulanan" value={monthly?.amounts.TOTAL!=null?formatIdrBillions(monthly.amounts.TOTAL):'—'} detail={label(period)} />
       <section className={`${panel} lg:col-span-2`}><h2 className="flex items-center gap-2 font-semibold"><CalendarClock aria-hidden="true" className="h-4 w-4"/>Pembanding {comparison} belum tersedia</h2><p className="mt-2 text-sm text-muted-foreground">{model.state==='error'?'Data perbandingan belum bisa diverifikasi. Angka selisih tidak ditampilkan.':model.missing.length?`${model.state==='basis-unavailable'?'Sumber Derivatif belum tersedia':'TB final belum lengkap'}: ${model.missing.map(label).join(', ')}.`:'Periode pembanding tidak dapat digunakan.'}</p><Link prefetch={false} href={workspaceHref('/cost-structure/upload',context)} className="mt-3 inline-block text-sm font-semibold text-primary hover:underline">Periksa data TB</Link></section>
     </div>;
   }
   const scale=comparisonBarScale(model.groups);
   const periodRange=(months:MonthRef[])=>months.length>1?`${label(months[0])} – ${label(months[months.length-1])}`:label(months[0]);
   const currentLabel=periodRange(compare.current),previousLabel=periodRange(compare.comparison);
-  const signed=(value:string)=>`${moneyCents(value)>BigInt(0)?'+':''}${formatIdr(value)}`;
+  const signed=(value:string)=>formatIdrBillions(value,true);
   return <div className="space-y-4">
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      <Metric name={comparison==='YTD'?'Total biaya YTD':'Total biaya'} value={formatIdr(model.current)} detail={`${basisLabels[basis]} · ${model.label}`}/>
-      <Metric name="Biaya pembanding" value={formatIdr(model.previous)} detail={previousLabel}/>
-      <Metric name="Perubahan biaya" value={formatIdr(model.variance)} detail={formatPercent(model.variancePercent,model.variancePercentStatus)} className={tone(model.variance)}/>
+      <Metric name={comparison==='YTD'?'Total biaya YTD':'Total biaya'} value={formatIdrBillions(model.current)} detail={`${basisLabels[basis]} · ${model.label}`}/>
+      <Metric name="Biaya pembanding" value={formatIdrBillions(model.previous)} detail={previousLabel}/>
+      <Metric name="Perubahan biaya" value={formatIdrBillions(model.variance)} detail={formatPercent(model.variancePercent,model.variancePercentStatus)} className={tone(model.variance)}/>
       <Metric name="Perubahan biaya yang perlu dijelaskan" value={`${model.unexplained+model.explained} item`}
         detail={`${model.unexplained} belum dijelaskan · ${model.explained} sudah dijelaskan`}
         note={model.unevaluated>0?`${model.unevaluated} belum bisa dinilai dan belum termasuk hitungan.`:undefined}

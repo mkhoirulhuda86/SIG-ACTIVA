@@ -6,15 +6,18 @@ export const TB_PRODUCTION_STORAGE_BUCKET = 'cost-tb-workbooks-production';
 
 export const TB_2000_PRODUCTION_SCOPE = { companyCode: '2000', fiscalYear: 2026, fiscalPeriod: 11 } as const;
 
+export function productionTbScopes(env: Config = process.env) {
+  return [TB_PRODUCTION_SCOPE, ...(env.COST_TB_2000_PRODUCTION_ENABLED === 'true' ? [TB_2000_PRODUCTION_SCOPE] : [])];
+}
+
 export function matchesProductionTbScope(scope: TbScope, env: Config = process.env): boolean {
-  return scope.fiscalYear === 2026 && scope.fiscalPeriod === 11 &&
-    (scope.companyCode === '7000' || (scope.companyCode === '2000' && env.COST_TB_2000_PRODUCTION_ENABLED === 'true'));
+  return productionTbScopes(env).some(allowed => allowed.companyCode === scope.companyCode &&
+    allowed.fiscalYear === scope.fiscalYear && allowed.fiscalPeriod === scope.fiscalPeriod);
 }
 
 export function advertisedProductionTbCompanies(body: Record<string, unknown>, env: Config = process.env) {
   const list = Array.isArray(body.tbCompanyCodes) ? body.tbCompanyCodes : [body.tbCompanyCode];
-  return (['7000','2000'] as const).filter(companyCode => list.includes(companyCode) &&
-    matchesProductionTbScope({companyCode, fiscalYear:2026, fiscalPeriod:11},env));
+  return Array.from(new Set(productionTbScopes(env).map(scope => scope.companyCode).filter(code => list.includes(code))));
 }
 
 export function productionTbArchiveConfig(env: Config) {
