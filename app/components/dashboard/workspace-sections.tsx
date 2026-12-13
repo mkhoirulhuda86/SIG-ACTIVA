@@ -11,9 +11,10 @@ const percentLabel = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 1, 
 const accents = {
   accrual: { badge: 'bg-blue-100 text-blue-800 [.dark_&]:bg-blue-950 [.dark_&]:text-blue-200', bar: 'bg-[#dc2626] [.dark_&]:bg-red-400' },
   prepaid: { badge: 'bg-teal-100 text-teal-800 [.dark_&]:bg-teal-950 [.dark_&]:text-teal-200', bar: 'bg-[#059669] [.dark_&]:bg-emerald-400' },
-  fluktuasi: { badge: 'bg-violet-100 text-violet-800 [.dark_&]:bg-violet-950 [.dark_&]:text-violet-200', bar: 'bg-[#7c3aed] [.dark_&]:bg-violet-400' },
+  fluktuasi: { badge: 'bg-violet-100 text-violet-800 [.dark_&]:bg-violet-950 [.dark_&]:text-violet-200' },
   material: { badge: 'bg-indigo-100 text-indigo-800 [.dark_&]:bg-indigo-950 [.dark_&]:text-indigo-200' },
 } as const;
+const signedAmountBars = { negative: 'bg-[#dc2626] [.dark_&]:bg-red-400', positive: 'bg-[#059669] [.dark_&]:bg-emerald-400', zero: 'bg-muted-foreground' } as const;
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
 type AmountRow = { label: string; value: number };
@@ -105,38 +106,37 @@ function Metrics({ items }: { items: Array<{ title: string; value: string; descr
   );
 }
 
-function ReviewList({ id, review, allowLinks }: { id: string; review?: Review; allowLinks: boolean }) {
+type KnownReviewItem = ReviewItem & { count: number };
+
+function ReviewList({ id, periodLabel, items, allowLinks }: {
+  id: string; periodLabel: string; items: KnownReviewItem[]; allowLinks: boolean;
+}) {
   return (
     <div className="min-w-0 space-y-3" aria-labelledby={id}>
       <div>
         <h4 id={id} className="text-sm font-semibold">Perlu diperiksa</h4>
-        {review && <p className="text-sm text-muted-foreground">Periode {review.period.label}</p>}
+        <p className="text-sm text-muted-foreground">Periode {periodLabel}</p>
       </div>
-      {!review || review.items.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Ringkasan tindak lanjut belum tersedia.</p>
-      ) : (
-        <ul className="divide-y rounded-lg border">
-          {review.items.map(({ key, label, count, href, description }) => (
-            <li key={key} className="flex flex-wrap items-start justify-between gap-3 p-3">
-              <div className="min-w-0 space-y-1">
-                <p className="text-sm font-medium">{label}</p>
-                <p className={'text-sm font-semibold tabular-nums ' + (
-                  count === null ? 'text-muted-foreground' :
-                    count > 0 ? 'text-amber-800 [.dark_&]:text-amber-200' : 'text-emerald-800 [.dark_&]:text-emerald-200'
-                )}>{count === null ? 'Belum terverifikasi' : countLabel.format(count) + ' item'}</p>
-                {description && <p className="text-sm leading-relaxed text-muted-foreground">{description}</p>}
-              </div>
-              {allowLinks && count !== null && count > 0 && href && (
-                <Button asChild variant="outline" className="min-h-11">
-                  <Link href={href} prefetch={false} aria-label={'Periksa ' + label}>
-                    Periksa <ArrowRight aria-hidden="true" />
-                  </Link>
-                </Button>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
+      <ul className="divide-y rounded-lg border">
+        {items.map(({ key, label, count, href, description }) => (
+          <li key={key} className="flex flex-wrap items-start justify-between gap-3 p-3">
+            <div className="min-w-0 space-y-1">
+              <p className="text-sm font-medium">{label}</p>
+              <p className={'text-sm font-semibold tabular-nums ' + (
+                count > 0 ? 'text-amber-800 [.dark_&]:text-amber-200' : 'text-emerald-800 [.dark_&]:text-emerald-200'
+              )}>{countLabel.format(count) + ' item'}</p>
+              {description && <p className="text-sm leading-relaxed text-muted-foreground">{description}</p>}
+            </div>
+            {allowLinks && count > 0 && href && (
+              <Button asChild variant="outline" className="min-h-11">
+                <Link href={href} prefetch={false} aria-label={'Periksa ' + label}>
+                  Periksa <ArrowRight aria-hidden="true" />
+                </Link>
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -162,18 +162,21 @@ function AmountBars({ id, title, description, rows, tone, chronological = false 
           {rows.map((row, index) => {
             const width = Math.abs(row.value) / maxAbsolute * (axis === 50 ? 50 : 100);
             const recent = chronological && index === rows.length - 1;
+            const bar = tone === 'fluktuasi'
+              ? signedAmountBars[row.value < 0 ? 'negative' : row.value > 0 ? 'positive' : 'zero']
+              : accents[tone].bar;
             return (
               <li key={row.label} className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
                   <span className={'min-w-0 break-words ' + (recent ? 'font-semibold' : 'font-medium')}>
                     {row.label}
                   </span>
-                  <span className="shrink-0 font-medium tabular-nums">{rupiah(row.value, hasNegative || chronological)}</span>
+                  <span className="shrink-0 font-medium tabular-nums">{rupiah(row.value, tone === 'fluktuasi' || hasNegative)}</span>
                 </div>
                 <div className="relative h-2 rounded-full bg-muted" aria-hidden="true">
                   {axis === 50 && <div className="absolute inset-y-0 w-px bg-muted-foreground/50" style={{ left: '50%' }} />}
                   <div
-                    className={'absolute inset-y-0 rounded-full ' + (chronological && !recent ? 'bg-violet-500 [.dark_&]:bg-violet-500' : accents[tone].bar)}
+                    className={'absolute inset-y-0 rounded-full ' + bar}
                     style={{ left: (row.value < 0 ? axis - width : axis) + '%', width: width + '%' }}
                   />
                 </div>
@@ -195,21 +198,23 @@ function OperationsSection({ kind, metrics, review, rows, allowReviewLinks }: {
 }) {
   const isAccrual = kind === 'accrual';
   const id = 'dashboard-' + kind;
+  const verifiedItems = review?.items.filter((item): item is KnownReviewItem => item.count !== null && Number.isFinite(item.count)) ?? [];
+  const showReview = review !== undefined && verifiedItems.length > 0;
   return (
     <section aria-labelledby={id}>
       <Card>
         <SectionHeading
           id={id}
           title={isAccrual ? 'Monitoring Accrual' : 'Monitoring Prepaid'}
-          description={isAccrual ? 'Saldo, realisasi, dan pekerjaan yang perlu diperiksa.' : 'Saldo, jadwal amortisasi, dan pekerjaan yang perlu diperiksa.'}
+          description={isAccrual ? 'Saldo, realisasi, dan tindak lanjut berdasarkan data.' : 'Saldo dan amortisasi sesuai jadwal atau input.'}
           href={isAccrual ? '/monitoring-accrual' : '/monitoring-prepaid'}
           icon={isAccrual ? Clock3 : CreditCard}
           tone={kind}
         />
         <CardContent className="space-y-5 px-4 pb-5 sm:px-5">
           <Metrics items={metrics} />
-          <div className="grid gap-5 lg:grid-cols-2">
-            <ReviewList id={id + '-review'} review={review} allowLinks={allowReviewLinks} />
+          <div className={showReview ? 'grid gap-5 lg:grid-cols-2' : 'min-w-0'}>
+            {showReview && <ReviewList id={id + '-review'} periodLabel={review.period.label} items={verifiedItems} allowLinks={allowReviewLinks} />}
             <AmountBars
               id={id + '-bars'}
               title={isAccrual ? '5 klasifikasi saldo accrual terbesar' : '5 klasifikasi nilai awal prepaid terbesar'}
@@ -245,18 +250,18 @@ function FluktuasiSection({ data }: { data: DashboardWorkspaceSnapshot['fluktuas
           <Metrics items={[
             { title: 'Akun-periode tersimpan', value: countLabel.format(data.total) + ' catatan' },
             { title: 'Nilai bersih seluruh periode', value: rupiah(data.netAmount) },
-            { title: 'Perubahan dari periode sebelumnya', value: hasComparison ? rupiah(data.momChange, true) : '—', description: comparisonText },
-            {
-              title: 'Persentase perubahan',
-              value: previous && previous.value !== 0 && Number.isFinite(data.momPct) ? percentLabel.format(data.momPct) + '%' : '—',
-              description: previous?.value === 0 ? 'Tidak dihitung karena nilai pembanding nol.' : undefined,
-            },
+            ...(hasComparison && Number.isFinite(data.momChange)
+              ? [{ title: 'Perubahan dari periode sebelumnya', value: rupiah(data.momChange, true), description: comparisonText }]
+              : []),
+            ...(previous && previous.value !== 0 && Number.isFinite(data.momPct)
+              ? [{ title: 'Persentase perubahan', value: percentLabel.format(data.momPct) + '%' }]
+              : []),
           ]} />
           <div className="grid gap-5 lg:grid-cols-2">
             <AmountBars
               id="dashboard-fluktuasi-trend"
               title="Nilai bersih OI/EXP: hingga 6 periode tersimpan terakhir"
-              description="Jumlah nilai bertanda (+/−) dari akun OI/EXP per periode di modul Fluktuasi OI/EXP. Periode tanpa data tidak ditampilkan."
+              description="Jumlah nilai bertanda (+/−) dari akun OI/EXP per periode di modul Fluktuasi OI/EXP. Positif (+) hijau, negatif (−) merah. Periode tanpa data tidak ditampilkan."
               rows={periods.map(row => ({ label: periodLabel(row.periode), value: row.value }))}
               tone="fluktuasi"
               chronological
@@ -264,7 +269,7 @@ function FluktuasiSection({ data }: { data: DashboardWorkspaceSnapshot['fluktuas
             <AmountBars
               id="dashboard-fluktuasi-classes"
               title="5 klasifikasi OI/EXP dengan nilai absolut terbesar"
-              description="Nilai bersih per klasifikasi, dijumlahkan dari seluruh periode tersimpan."
+              description="Nilai bersih per klasifikasi dari seluruh periode tersimpan. Positif (+) hijau, negatif (−) merah."
               rows={data.topByKlasifikasi}
               tone="fluktuasi"
             />
@@ -331,11 +336,9 @@ export function DashboardSections({ snapshot, allowReviewLinks }: { snapshot: Da
         metrics={[
           { title: 'Nilai awal prepaid', value: rupiah(prepaid.financial.total) },
           { title: 'Saldo prepaid tercatat', value: rupiah(prepaid.financial.remaining) },
-          {
-            title: 'Amortisasi sesuai jadwal/input',
-            value: prepaid.financial.amortizedByScheduleOrInput == null ? '—' : rupiah(prepaid.financial.amortizedByScheduleOrInput),
-            description: 'Bukan konfirmasi bahwa jurnal sudah diposting.',
-          },
+          ...(prepaid.financial.amortizedByScheduleOrInput != null && Number.isFinite(prepaid.financial.amortizedByScheduleOrInput)
+            ? [{ title: 'Amortisasi sesuai jadwal/input', value: rupiah(prepaid.financial.amortizedByScheduleOrInput) }]
+            : []),
           { title: 'Jumlah prepaid', value: countLabel.format(prepaid.total) + ' item' },
         ]}
       />

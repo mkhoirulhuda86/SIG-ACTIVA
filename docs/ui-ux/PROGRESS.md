@@ -188,3 +188,15 @@ and webpack build with 98/98 static pages. Browser and build data were
 synthetic. Real role, report accuracy/export and performance release gates
 remain open. No Production write, deployment promotion, or desktop-panel
 change is included in this web batch.
+
+### Verified data and OI/EXP sign colors
+
+- The dashboard shows measured indicators only. Amounts or counts of zero
+  remain visible when known; unverified journal indicators and empty review
+  panels are not rendered. Module data and the summary API contract remain
+  intact, including missing values. Review links still use the existing
+  exact filtered scope.
+- Both OI/EXP amount charts use the approved red for negative values and
+  emerald for positive values. Zero stays neutral and signed amounts are
+  always readable as text; colors encode sign, not performance judgment.
+  The other module and brand colors do not change.
