@@ -1343,7 +1343,7 @@ export default function OverviewFluktuasiPage() {
                             <p className="text-xs font-semibold text-slate-800">{row.klasifikasi}</p>
                             <Badge
                               variant="outline"
-                              className={`h-5 text-[10px] ${row.delta >= 0 ? 'border-emerald-200 text-emerald-700 bg-emerald-50' : 'border-rose-200 text-rose-700 bg-rose-50'}`}
+                              className={`h-5 text-[10px] ${row.delta > 0 ? 'border-emerald-200 text-emerald-700 bg-emerald-50' : row.delta < 0 ? 'border-red-200 text-red-700 bg-red-50' : 'border-slate-200 text-slate-600 bg-slate-50'}`}
                             >
                               {row.delta >= 0 ? 'Naik' : 'Turun'} {fmtCompact(Math.abs(row.delta))}
                             </Badge>
@@ -1381,7 +1381,7 @@ export default function OverviewFluktuasiPage() {
                                             <span className="text-[10px] text-slate-500">{c.accountName}</span>
                                             <Badge
                                               variant="outline"
-                                              className={`ml-auto h-5 text-[10px] ${c.delta >= 0 ? 'border-emerald-200 text-emerald-700 bg-emerald-50' : 'border-rose-200 text-rose-700 bg-rose-50'}`}
+                                              className={`ml-auto h-5 text-[10px] ${c.delta > 0 ? 'border-emerald-200 text-emerald-700 bg-emerald-50' : c.delta < 0 ? 'border-red-200 text-red-700 bg-red-50' : 'border-slate-200 text-slate-600 bg-slate-50'}`}
                                             >
                                               {c.delta >= 0 ? '+' : '-'}{fmtCompact(Math.abs(c.delta))}
                                             </Badge>

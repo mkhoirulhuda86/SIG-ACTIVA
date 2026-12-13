@@ -11,6 +11,9 @@ import ChartMonthTarget from './ChartMonthTarget';
 import CogmExplanationChart from './CogmExplanationChart';
 import { delta, fmt, key, latestPeriod, makeCsv, months, pct, positive, sortRows, status, statusLabel, summarize, validateSnapshot, type HppRow, type Observation, type SortKey } from './model';
 
+import { chartSeriesColors, signedChartColor } from '@/lib/ui/financial-chart-palette';
+
+const quantityColor=chartSeriesColors()[1];
 const inputStyle = 'h-9 w-full min-w-0 rounded-md border border-border bg-background px-2 text-xs';
 const buttonStyle = 'inline-flex min-h-9 items-center justify-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs font-semibold transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40';
 const red = '#ba4d43', teal = '#167c75', blue = '#2878a7';
@@ -45,8 +48,8 @@ function Trend({values,current,base,year}:{values:Observation[];current:number;b
       {Array.from({length:5},(_,i)=>{const v=min+(max-min)*i/4;return <g key={i}><line x1={L} x2={W-R} y1={y(v)} y2={y(v)} stroke="#e0e8ee"/><text x={L-8} y={y(v)+4} textAnchor="end" fill="#687c8b" fontSize="11">{fmt(v)}</text></g>;})}
       <rect x={x(current)-10} y={T} width="20" height={H-B-T} fill="#dcebf3" opacity=".7"/>
       {current!==base&&<line x1={x(base)} x2={x(base)} y1={T} y2={H-B} stroke="#9baeba" strokeDasharray="4 4"/>}
-      {hover!==null&&<line x1={x(hover)} x2={x(hover)} y1={T} y2={H-B} stroke={blue} strokeDasharray="3 3"/>}
-      {months.map((m,i)=>{const v=values[i];return <g key={m}><text x={x(i)} y={H-10} textAnchor="middle" fontSize="11" fill="#687c8b" fontWeight={i===current||i===hover?700:400}>{m}</text>{v!==null&&<rect x={x(i)-11} y={Math.min(y(v),y(0))} width="22" height={Math.max(1,Math.abs(y(0)-y(v)))} fill={i===current||i===hover?blue:'#5f96b5'}/>}</g>;})}
+      {hover!==null&&<line x1={x(hover)} x2={x(hover)} y1={T} y2={H-B} stroke={quantityColor} strokeDasharray="3 3"/>}
+      {months.map((m,i)=>{const v=values[i];return <g key={m}><text x={x(i)} y={H-10} textAnchor="middle" fontSize="11" fill="#687c8b" fontWeight={i===current||i===hover?700:400}>{m}</text>{v!==null&&<rect x={x(i)-11} y={Math.min(y(v),y(0))} width="22" height={Math.max(1,Math.abs(y(0)-y(v)))} fill={v===0?signedChartColor(0):quantityColor}/>}</g>;})}
       {months.map((m,i)=><ChartMonthTarget key={m} center={x(i)} top={T} hitWidth={(W-L-R)/11} hitHeight={H-T} labelBaseline={H-10} aria-label={m+' '+year+' Delivery quantity '+fmt(values[i],3)} onPointerEnter={()=>setHover(i)} onFocus={()=>setHover(i)} onBlur={()=>setHover(null)} onClick={()=>setHover(i)} onKeyDown={e=>{if(e.key==='Escape')setHover(null);if(e.key==='Enter'||e.key===' '){e.preventDefault();setHover(i);}}}/>)}
     </svg>
     {hover!==null&&<div role="tooltip" className="pointer-events-none absolute top-0 z-10 w-[min(14rem,85%)] rounded-md border border-border bg-popover p-3 text-popover-foreground shadow-lg" style={{left:hover<6?'auto':0,right:hover<6?0:'auto'}}>

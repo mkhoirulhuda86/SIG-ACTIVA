@@ -200,3 +200,17 @@ change is included in this web batch.
   emerald for positive values. Zero stays neutral and signed amounts are
   always readable as text; colors encode sign, not performance judgment.
   The other module and brand colors do not change.
+
+### Approved chart colors across modules
+
+- Reused the approved Preview palette as shared chart colors. Category and
+  series colors stay distinct; signed OI/EXP amounts use emerald/red, with
+  neutral zero. Labels and line patterns complement color.
+- Applied to Laporan Material, OI/EXP, Balance Monitoring, Cost Structure
+  and HPP. The existing corporate red, dashboard module colors and
+  comparison shadow are retained. No change to formula, data, or exports.
+- UI/UX Pro Max settings: variance 4, motion 3, density 7. Used legible
+  chart marks, compact legends and direct labels; did not adopt an
+  alternative app theme or add a chart library.
+- Local regression: Cost Structure 449/449; HPP 62/62; focused OI/EXP and
+  Balance Monitoring 5/5. No Production data was used.
