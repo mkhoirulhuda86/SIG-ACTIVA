@@ -1,0 +1,35 @@
+--- /dev/null
++++ b/Copy-Tb7000FormRetryInputs.py
+@@ -0,0 +1,32 @@
++import sys, stat, json, hashlib, shutil
++from pathlib import Path
++def must(ok):
++    if not ok: raise ValueError('FORM_RETRY_INPUT_BINDING')
++def get(root,n):
++    p=root / n; s=p.stat(follow_symlinks=False)
++    must(p.resolve(strict=True)==p and stat.S_ISREG(s.st_mode) and not getattr(s,'st_file_attributes',0)&1024 and 0<s.st_size<=100*1024*1024)
++    return p
++def sha(p):
++    with p.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
++def main():
++    f,dig,src,dst,claim=sys.argv[1:]
++    f=Path(f); must(sha(f)==dig)
++    plan=json.loads(f.read_bytes())
++    src=Path(src);dst=Path(dst); claim=Path(claim)
++    must(src.resolve(strict=True)==src and dst.parent.resolve(strict=True)==dst.parent and src.name==dst.name==plan['jobId'] and src!=dst)
++    got={}
++    for name,digest in plan['artifacts'].items():
++        pp=Path(name)
++        must(len(pp.parts) in (1,2) and (len(pp.parts)==1 or pp.parts[0]=='tb7000-native') and '..' not in pp.parts)
++        x=get(src,pp);must(sha(x)==digest);got[name]=x
++    form=json.loads(got['form-resume.json'].read_text(encoding='utf-8-sig'))
++    must(form==json.loads(claim.read_text(encoding='utf-8-sig')) and form['inputsSha256']==plan['inputsSha256'] and form['sourceSha256']==plan['sourceSha256'])
++    dst.mkdir()
++    (dst/'tb7000-native').mkdir()
++    for name, x in got.items():
++        t=dst/('form-original.json' if name=='form-resume.json' else name)
++        shutil.copy2(x,t);must(sha(get(dst,t.relative_to(dst)))==plan['artifacts'][name])
++if __name__=='__main__':
++    try: main()
++    except (ValueError,OSError,KeyError) as e:
++        print('FORM_RETRY_INPUT_BINDING',file=sys.stderr);sys.exit(2)

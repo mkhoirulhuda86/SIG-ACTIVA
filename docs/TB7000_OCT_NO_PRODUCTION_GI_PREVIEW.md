@@ -73,3 +73,61 @@ after the previous transaction. Preserve the checkpoint and use the exact
 staging-only full-checkpoint recovery contract rather than replaying verified
 reports. Log sanitized control-stage outcomes so the next failure can be
 localized without printing lines, document identifiers or tokens.
+
+The exact full-checkpoint recovery took a fresh same-job lease and skipped
+all previously verified reports. It reached MB51's selection screen; the
+strict scope guard stopped before report execution and restored SAP Easy
+Access. A later selector-only diagnosis identified an inherited order value
+in AUFNR-LOW. It was not a missing financial result. The finished recovery
+attempt did not open the form or produce an Excel archive, and its one-shot
+recovery record must not be reset. A corrected collector must show that the
+order constraint is absent without changing a saved variant, then validate
+the complete intended native export before another end-to-end request.
+
+A focused V25 SAP check then passed selector validation and native export
+without changing or saving a variant. It cleared the inherited transient
+AUFNR-LOW value on the selection screen and verified it stayed clear before
+running the report. The bounded export reconciled seven rows: three type 101,
+two type 102, and two type 311; no type 261 or 262 appeared. This verifies only
+that exact MB51 scope. The fresh full V25 staging job, form handoff, and
+downloadable Excel still need end-to-end verification.
+
+A separate Preview-only one-shot form retry is for a fresh-capture October
+job that already received the genuine same-job input form and failed in
+assembly before producing an archive. It does not retry capture or accept
+replacement prices, adjustments, master data, evidence or workbook bytes.
+The operator pins the exact job, source digest and canonical form digest with
+the `COST_TB7000_FORM_RETRY_*` settings. Only the original requester with
+PREPARE access can request retry; a paired worker explicitly advertising the
+retry contract can claim the original job with a fresh lease. The worker
+must independently revalidate the retained native proof and original form
+before running the fixed assembler without SAP.
+
+The retry request must be made within two hours of the original failure,
+independent of the overall project access window. The retry-only worker poll
+can claim only the exact marked job and does not advertise SAP readiness.
+
+## V25 form and same-job assembly acceptance
+
+A clean staging job passed every selected native SAP report, supplied the
+verified MB51 no-production-GI evidence, accepted the approved Low DMO and
+HPP adjustment, and was reclaimed in FORM_RESUME under the same ID. Assembly
+stopped before an Excel archive was created because the PASAR debit planner
+did not route two nonzero G/L accounts to their existing R1 detail rows.
+An isolated replay against copies of the exact SAP and form bytes restored
+the dynamic debit routing and passed the native validator and Excel calculation.
+This replay was not a signed application download.
+
+The October R1 totals include historical manual formula literals and paired
+reclassifications. The legacy CKM3N Solar addition is not substituted for
+the current FBL3N Solar rule. A signed adjustment already reflected in R1
+must be applied once to the native base, not subtracted a second time from
+the comparison target. Compare the workbook to the unshifted R1, identify
+historical inputs separately, and do not infer detail-level or all-period
+acceptance from aggregate agreement.
+
+The narrowly scoped staging form retry keeps the original approved inputs,
+native capture, and job ID. It claims only the exact job for offline
+calculation, does not call SAP, and is limited to the original failure
+window. It verifies the final application archive independently of local
+recalculation and cannot approve or publish the result.

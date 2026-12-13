@@ -6,7 +6,7 @@ import { TB7000_SIMULATED_DMO,isTb7000SimulationScope } from './tb7000-simulatio
 import type { Tb7000NoProductionGi } from './tb7000-no-production-gi';
 import type { Tb7000DmoInactivity } from './tb7000-dmo-inactivity';
 
-function canonicalize(value:unknown):unknown {
+export function canonicalize(value:unknown):unknown {
   if(Array.isArray(value))return value.map(canonicalize);
   if(value&&typeof value==='object'){
     const record=value as Record<string,unknown>;

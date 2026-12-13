@@ -1,0 +1,22 @@
+--- a/native/Collect-Tb7000November2026.ps1
++++ b/native/Collect-Tb7000November2026.ps1
+@@ -116,7 +116,18 @@
+  if(-not $FormSnapshotPath -or -not $OriginalJobId){throw 'Staging resume requires the same job form payload.'}
+  $formArgs=@("-FormSnapshotPath",$FormSnapshotPath,"-OriginalJobId",$OriginalJobId)
+ }
+-& $child -NoLogo -NoProfile -NonInteractive -File ($modules['ASSEMBLE'].FullName) -RequestPath $request.FullName -SapProfilePath $SapProfilePath -EvidenceDirectory $evidence.FullName -RunNonce $RunNonce -ModuleReceiptPath $assembleReceipt -JobStartedEpoch $started @formArgs
++$assemblyPath=$modules['ASSEMBLE'].FullName
++if($env:SIG_ACTIVA_TB7000_V26_FORM_RETRY -ceq '1'){
++ if(-not $ResumeFinalization -or $OriginalJobId -cne '__LOCAL_RETRY_JOB_ID__' -or
++    $manifestHash -cne '__LOCAL_CAPTURE_MODULE_MANIFEST_SHA256__' -or
++    $request.Directory.Parent.Name -cnotmatch '^attempt-1-[a-f0-9]{32}$' -or
++    (Get-FileHash -LiteralPath (Join-Path $request.DirectoryName 'form-original.json') -Algorithm SHA256).Hash.ToLowerInvariant() -cne '__LOCAL_ORIGINAL_FORM_FILE_SHA256__'){
++   throw 'TB7000_FORM_RETRY_ASSEMBLY_SCOPE'
++ }
++ $assemblyPath=(Get-PinnedFile (Join-Path $PSScriptRoot 'retry-assembly/Tb7000-ASSEMBLE.ps1') '1151501f79e318eb4a9579d8e83390ffb804ac6d4adf1985f646e9baac50b339').FullName
++ Write-Host 'TB7000_FORM_RETRY_ASSEMBLY_PINNED'
++}
++& $child -NoLogo -NoProfile -NonInteractive -File $assemblyPath -RequestPath $request.FullName -SapProfilePath $SapProfilePath -EvidenceDirectory $evidence.FullName -RunNonce $RunNonce -ModuleReceiptPath $assembleReceipt -JobStartedEpoch $started @formArgs
+ if($LASTEXITCODE -ne 0){throw 'TB 7000 finalization failed. No workbook was submitted.'}
+ $assemblyFile=Get-Item -LiteralPath $assembleReceipt
+ if($assemblyFile.PSIsContainer -or ($assemblyFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $assemblyFile.Length -gt 65536){throw 'Invalid assembly receipt.'}

@@ -1,0 +1,147 @@
+--- a/Run-DesktopAgent.ps1
++++ b/Run-DesktopAgent.ps1
+@@ -199,8 +199,18 @@
+  if($LASTEXITCODE -ne 0){throw 'INVALID_OUTPUT'}
+  $proof | ConvertFrom-Json
+ }
++$retry26=$null
++if($env:SIG_ACTIVA_TB7000_V26_FORM_RETRY -ceq '1'){
++ $retryPlanFile=Join-Path $PSScriptRoot 'form-retry-plan.local.json'
++ if(-not $Tb7000FormStaging -or -not $tb7000NoGiReady -or $null -ne $fullCaptureRecovery -or
++    (Get-FileHash -LiteralPath $retryPlanFile -Algorithm SHA256).Hash.ToLowerInvariant() -cne '__LOCAL_RETRY_PLAN_SHA256__'){
++  throw 'TB7000_FORM_RETRY_CONFIG'
++ }
++ $retry26=Get-Content -LiteralPath $retryPlanFile -Raw|ConvertFrom-Json
++}
+ function Send-Request($payload){
+  $payload.protocol=1
++ if($null -ne $retry26){$payload.tb7000FormRetryCapable=$true}
+  if($null -ne $fullCaptureRecovery){
+   $payload.tbCaptureRecoveryCapable=$true
+   $payload.tbFullCaptureRecoveryCapable=$true
+@@ -372,6 +382,10 @@
+   if(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'pause-agent.flag')){break}
+   $job=$null
+   try{
++   if($null -ne $retry26){
++    $poll=Send-Request @{action='poll';tb7000FormRetryOnly=$true}
++    $job=$poll.job
++   }else{
+    $state=Get-SapReadiness
+    $ping=Heartbeat $state
+    if(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'pause-agent.flag')){break}
+@@ -397,6 +411,7 @@
+     $state=Get-SapReadiness -Open
+     $null=Heartbeat $state
+    }
++   }
+    if($null -ne $job){
+     if($previewForm -and ($job.kind -cne 'COST_TB_EXTRACT' -or
+        [string]$job.id -cnotmatch '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$')){throw 'INVALID_OUTPUT'}
+@@ -409,12 +424,19 @@
+     $requestPath=Join-Path $jobDir 'request.json'
+     $resultPath=Join-Path $jobDir 'result.json'
+     $result=$null
+-    $null=Heartbeat 'RUNNING'
++    if($null -eq $retry26){$null=Heartbeat 'RUNNING'}else{Write-Status 'RUNNING'}
+     try{
+      $entry=$catalog.handlers.PSObject.Properties[[string]$job.kind]
+      if($job.kind -ceq 'COST_TB_EXTRACT'){
+       if(-not $tbCapable){throw 'INVALID_OUTPUT'}
+       $tb=$job.parameters
++      if($null -ne $retry26 -and ($job.id -cne $retry26.jobId -or
++          $null -eq $tb.PSObject.Properties['phase'] -or $tb.phase -cne 'FORM_RESUME')){
++        throw 'TB7000_FORM_RETRY_WRONG_PHASE'
++      }
++      if($null -eq $retry26 -and $null -ne $tb.PSObject.Properties['form7000Retry']){
++        throw 'TB7000_FORM_RETRY_NOT_CONFIGURED'
++      }
+       $plan=$tb.PSObject.Properties['compactPlan']
+       $revision=if($null -ne $plan){$plan.Value.PSObject.Properties['workbookRevision']}else{$null}
+       $phase=$tb.PSObject.Properties['phase']
+@@ -457,6 +479,32 @@
+        $resume=$plan.Value.formResume
+        $stageProof=[string]$resume.inputsSha256
+        if($Tb7000FormStaging){
++        if($null -ne $retry26){
++         $rf=$tb.PSObject.Properties['form7000Retry']
++         if($null -eq $rf -or $null -eq $rf.Value -or @($rf.Value.PSObject.Properties).Count -ne 3 -or
++            $rf.Value.attempt -ne 1 -or ($rf.Value.attempt -isnot [int] -and $rf.Value.attempt -isnot [long]) -or
++            $job.id -cne $retry26.jobId -or $resume.jobId -cne $retry26.jobId -or
++            $rf.Value.sourceSha256 -cne $retry26.sourceSha256 -or $resume.sourceSha256 -cne $retry26.sourceSha256 -or
++            $rf.Value.inputsSha256 -cne $retry26.inputsSha256 -or $stageProof -cne $retry26.inputsSha256){
++          throw 'TB7000_FORM_RETRY_CLAIM_BINDING'
++         }
++         $copyHelper=Join-Path $PSScriptRoot 'Copy-Tb7000FormRetryInputs.py'
++         if((Get-FileHash -LiteralPath $copyHelper -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'a5decbbdfa2b677b6309d1dc3b27310a644631ca61e4d51c722f2c3e5bf936d0'){
++          throw 'TB7000_FORM_RETRY_HELPER_PIN'
++         }
++         $orig=$jobDir
++         $retryRoot=Join-Path $PSScriptRoot ('attempt-1-'+[guid]::NewGuid().ToString('N'))
++         $null=New-Item -ItemType Directory -Path $retryRoot
++         $jobDir=Join-Path $retryRoot ([string]$job.id)
++         $claimFile=Join-Path $retryRoot 'form-claim.json'
++         [IO.File]::WriteAllText($claimFile,($resume | ConvertTo-Json -Depth 30 -Compress))
++         & $tb7000NoGiConfig.pythonPath -B -I $copyHelper $retryPlanFile '__LOCAL_RETRY_PLAN_SHA256__' $orig $jobDir $claimFile
++         if($LASTEXITCODE -ne 0){throw 'TB7000_FORM_RETRY_COPY_FAILED'}
++         $out=Join-Path $jobDir 'workbook.xlsx'
++         $requestPath=Join-Path $jobDir 'request.json'
++         $resultPath=Join-Path $jobDir 'result.json'
++         Write-Host 'TB7000_FORM_RETRY_ORIGINALS_VERIFIED'
++        }
+         $null=Assert-Tb2000OwnerFile $requestPath
+         if(Test-Path -LiteralPath $out){throw 'INVALID_OUTPUT'}
+         $snapshot=Join-Path $jobDir 'form-resume.json'
+@@ -528,7 +576,7 @@
+        $deadline=[Diagnostics.Stopwatch]::StartNew()
+        while(-not $tbProcess.WaitForExit(12000)){
+         if($deadline.Elapsed.TotalMinutes -ge 23){throw 'SCRIPT_TIMEOUT'}
+-        try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}
++        if($null -eq $retry26){try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}}
+        }
+        $expectedExit=if($Tb7000FormStaging -and $stagePhase -ceq 'SAP_CAPTURE'){20}else{0}
+        if($tbProcess.ExitCode -ne $expectedExit){throw 'SCRIPT_FAILED'}
+@@ -625,7 +673,7 @@
+         $engineDeadline=[Diagnostics.Stopwatch]::StartNew()
+         while(-not $engineProcess.WaitForExit(12000)){
+          if($engineDeadline.Elapsed.TotalMinutes -ge 2){throw 'SCRIPT_TIMEOUT'}
+-         try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}
++         if($null -eq $retry26){try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}}
+         }
+         if($engineProcess.ExitCode -ne 0){throw 'INVALID_OUTPUT'}
+        } finally {
+@@ -728,7 +776,7 @@
+       try{
+        while(-not $p.WaitForExit(12000)){
+         if($deadline.Elapsed.TotalMinutes -ge 25){throw 'SCRIPT_TIMEOUT'}
+-        try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}
++        if($null -eq $retry26){try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}}
+        }
+        if($p.ExitCode -ne 0){
+         $state=Get-SapReadiness
+@@ -746,7 +794,7 @@
+      }
+     }catch{
+      $result=$null
+-     if($null -ne $fullCaptureRecovery){
++     if($null -ne $fullCaptureRecovery -or $null -ne $retry26){
+       $code=$_.FullyQualifiedErrorId
+       if($code -cnotmatch '^[A-Za-z0-9_,.]{1,100}$'){$code='SANITIZED'}
+       Write-Warning ('TB7000_RECOVERY_GUARD_FAILURE='+$code+';LINE='+$_.InvocationInfo.ScriptLineNumber)
+@@ -767,6 +815,7 @@
+        $complete=@{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;scope=$result.scope;mode=$result.mode;sha256=$result.sha256;sourceSha256=$result.sourceSha256;compactJson=$result.compactJson}
+        if($result.ContainsKey('inputsSha256')){$complete.inputsSha256=$result.inputsSha256}
+        if($result.ContainsKey('workbookSha256')){$complete.workbookSha256=$result.workbookSha256}
++       if($result.ContainsKey('dmoNoProductionGiVerifiedSha256')){$complete.dmoNoProductionGiVerifiedSha256=$result.dmoNoProductionGiVerifiedSha256}
+        $ack=Send-Result $complete
+       }else{
+        $ack=Send-Result @{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;scope=$result.scope;mode=$result.mode;sha256=$result.sha256;workbook=$result.workbook}
+@@ -775,7 +824,7 @@
+       $ack=Send-Result @{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;result=$result}
+      }
+      Write-Host "Job $($job.id): $($ack.status)"
+-     $null=Heartbeat (Get-SapReadiness)
++     if($null -eq $retry26){$null=Heartbeat (Get-SapReadiness)}
+     }
+    }
+   }catch{

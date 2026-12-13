@@ -35,7 +35,7 @@ export const compactTbEnabled=()=>archiveTbEnabled();
 export const tbEnabled=()=>compactTbEnabled();
 export const validTbId=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(x);
 
-export async function tbState(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,scopes: readonly TbJobScope[]=[],formResumeCapable=false,captureRecoveryCapable=false,dmoCollectorSha256='',form2000Capable=false,form2000RetryCapable=false,form7000SimulationCapable=false,noProductionGiCollectorSha256='',fullCaptureRecoveryJob='') {
+export async function tbState(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,scopes: readonly TbJobScope[]=[],formResumeCapable=false,captureRecoveryCapable=false,dmoCollectorSha256='',form2000Capable=false,form2000RetryCapable=false,form7000SimulationCapable=false,noProductionGiCollectorSha256='',fullCaptureRecoveryJob='',form7000RetryJob='') {
   const [row]=await tx.$queryRaw<{active:boolean;oldest:Date|null;revisionQueued:boolean;resume2000Queued:boolean}[]>`SELECT
     EXISTS(SELECT 1 FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='RUNNING' AND "leaseUntil">now()) AS active,
     (SELECT min("createdAt") FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED'
@@ -45,6 +45,7 @@ export async function tbState(tx:Queryable,id:string,compactCapable=false,revisi
       AND (${captureRecoveryCapable} OR NOT COALESCE(summary ? 'captureRecovery', false))
       AND (summary#>>'{captureRecovery,checkpointKind}' IS NULL OR
            (summary#>>'{captureRecovery,checkpointKind}'='FULL_NATIVE' AND id::text=${fullCaptureRecoveryJob}))
+      AND (NOT COALESCE(summary ? 'form7000Retry',false) OR id::text=${form7000RetryJob})
       AND (${form2000RetryCapable} OR NOT COALESCE(summary ? 'formRetry',false))
       AND (${form7000SimulationCapable} OR NOT COALESCE("compactPlan" ? 'simulationMode',false))
       AND (summary#>'{formResume,dmoInactivity}' IS NULL OR
@@ -115,8 +116,8 @@ const validDigest=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{64}$/
 export async function tbHistory(tx:Queryable,id:string){
   return tx.$queryRaw<(Pending & {status:string; summary:unknown})[]>`SELECT id,"companyCode","fiscalYear","fiscalPeriod",status,"createdAt",
     CASE WHEN "compactPlan" ? 'simulationMode' THEN
-      COALESCE(summary,'{}'::jsonb)-'formCapture'-'formResume'-'captureRecovery'||jsonb_build_object('simulationMode',"compactPlan"->'simulationMode')
-      ELSE summary-'formCapture'-'formResume'-'captureRecovery' END AS summary FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} ORDER BY "createdAt" DESC LIMIT 60`;
+      COALESCE(summary,'{}'::jsonb)-'formCapture'-'formResume'-'captureRecovery'-'form7000Retry'||jsonb_build_object('simulationMode',"compactPlan"->'simulationMode')
+      ELSE summary-'formCapture'-'formResume'-'captureRecovery'-'form7000Retry' END AS summary FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} ORDER BY "createdAt" DESC LIMIT 60`;
 }
 
 export async function enqueueTb(id:string, actor:number, scope:TbJobScope,simulated=false){
@@ -154,10 +155,11 @@ export async function enqueueTb(id:string, actor:number, scope:TbJobScope,simula
   });
 }
 
-export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,scopes: readonly TbJobScope[]=[],formResumeCapable=false,captureRecoveryCapable=false,dmoCollectorSha256='',resume2000Only=false,form2000RetryCapable=false,form7000SimulationCapable=false,noProductionGiCollectorSha256='',fullCaptureRecoveryJob=''){
+export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,scopes: readonly TbJobScope[]=[],formResumeCapable=false,captureRecoveryCapable=false,dmoCollectorSha256='',resume2000Only=false,form2000RetryCapable=false,form7000SimulationCapable=false,noProductionGiCollectorSha256='',fullCaptureRecoveryJob='',form7000RetryJob=''){
   // The caller already holds the shared desktop_agent_devices row lock.
   await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET status='FAILED', "completedAt"=now(),"leaseUntil"=NULL,
-    summary=COALESCE(summary,'{}'::jsonb)||'{"reason":"LEASE_EXPIRED"}'::jsonb WHERE "deviceId"=${id} AND status='RUNNING' AND "leaseUntil"<=now()`;
+    summary=COALESCE(summary,'{}'::jsonb)||'{"reason":"LEASE_EXPIRED"}'::jsonb WHERE "deviceId"=${id} AND status='RUNNING' AND "leaseUntil"<=now()
+    AND (${form7000RetryJob}='' OR id::text=${form7000RetryJob})`;
   const lease=secret(),leaseUntil=new Date(Date.now()+25*60_000);
   const [row]=await tx.$queryRaw<(Pending & {compactPlan:TbMaster|null;summary:unknown})[]>`UPDATE public.cost_tb_agent_jobs SET status='RUNNING',"leaseHash"=${sha(lease)},"leaseUntil"=${leaseUntil}
     WHERE id=(SELECT id FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED' AND ((NOT ${compactTbEnabled()} AND "compactPlan" IS NULL) OR (${compactCapable} AND "compactPlan" IS NOT NULL))
@@ -166,6 +168,8 @@ export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisi
       AND (${captureRecoveryCapable} OR NOT COALESCE(summary ? 'captureRecovery', false))
       AND (summary#>>'{captureRecovery,checkpointKind}' IS NULL OR
            (summary#>>'{captureRecovery,checkpointKind}'='FULL_NATIVE' AND id::text=${fullCaptureRecoveryJob}))
+      AND ((${form7000RetryJob}='' AND NOT COALESCE(summary ? 'form7000Retry',false)) OR
+           (${form7000RetryJob}<>'' AND id::text=${form7000RetryJob} AND summary ? 'form7000Retry'))
       AND (${form2000RetryCapable} OR NOT COALESCE(summary ? 'formRetry',false))
       AND (${form7000SimulationCapable} OR NOT COALESCE("compactPlan" ? 'simulationMode',false))
       AND (summary#>'{formResume,dmoInactivity}' IS NULL OR
@@ -198,11 +202,18 @@ export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisi
     throw new AgentError('Bukti retry TB 2000 tidak sesuai.',409);
   const formRetry=audit?{attempt:1,sourceSha256:audit.sourceSha256,inputsSha256:audit.inputsSha256,
     beforeMappingSha256:audit.beforeMappingSha256,mappingSha256:audit.mappingSha256}:null;
+  const retry7000=(row.summary as {form7000Retry?:Record<string,unknown>}|null)?.form7000Retry;
+  if(retry7000&&(form7000RetryJob!==row.id||row.companyCode!=='7000'||row.fiscalYear!==2026||row.fiscalPeriod!==10||
+    scopedPhase!=='FORM_RESUME'||!usesTbStagingDatabase(process.env)||!restored||retry7000.reason!=='SCRIPT_FAILED'||
+    !validDigest(retry7000.sourceSha256)||retry7000.sourceSha256!==restored.sourceSha256||
+    !validDigest(retry7000.inputsSha256)||retry7000.inputsSha256!==restored.inputsSha256))
+    throw new AgentError('Bukti retry TB 7000 tidak sesuai.',409);
+  const form7000Retry=retry7000?{attempt:1,sourceSha256:retry7000.sourceSha256,inputsSha256:retry7000.inputsSha256}:null;
   const fullRecovery=recovery?.checkpointKind==='FULL_NATIVE';
   if(recovery&&(!captureRecoveryCapable||!validDigest(recovery.checkpointSha256)||
     (fullRecovery&&(fullCaptureRecoveryJob!==row.id||!validDigest(recovery.nativeCheckpointSha256)||
       recovery.nativeCheckpointSha256===recovery.checkpointSha256))))throw new AgentError('Bukti recovery tidak sesuai.',409);
-  return {id:row.id, kind:TB_EXTRACT_KIND, parameters:{companyCode:row.companyCode,fiscalYear:row.fiscalYear,fiscalPeriod:row.fiscalPeriod,...(row.compactPlan?.needsForm===true?{phase:scopedPhase,...(formRetry?{formRetry}:{}),...(scopedPhase==='SAP_CAPTURE_RECOVERY'?{recoveryPlanSha256:recovery!.checkpointSha256,...(fullRecovery?
+  return {id:row.id, kind:TB_EXTRACT_KIND, parameters:{companyCode:row.companyCode,fiscalYear:row.fiscalYear,fiscalPeriod:row.fiscalPeriod,...(row.compactPlan?.needsForm===true?{phase:scopedPhase,...(formRetry?{formRetry}:{}),...(form7000Retry?{form7000Retry}:{}),...(scopedPhase==='SAP_CAPTURE_RECOVERY'?{recoveryPlanSha256:recovery!.checkpointSha256,...(fullRecovery?
       {recoveryCheckpointKind:'FULL_NATIVE',recoveryNativeCheckpointSha256:recovery!.nativeCheckpointSha256}:{})}:{})}:{}),...(row.compactPlan?{compactPlan:row.compactPlan,...(archiveTbEnabled()?{archiveRequired:true}:{})}:{})},lease,leaseUntil:leaseUntil.toISOString()};
 }
 
@@ -387,6 +398,7 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
             const written=await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs
               SET status='REVIEW',"leaseUntil"=NULL,"completedAt"=now(),"resultHash"=${metadata.digest},
               "compactPacket"=${compactJson},summary=${JSON.stringify({...metadata,...(inJobForm?{formResume:inJobForm}:{}),...(formRetry?{formRetry}:{}),
+                ...((row.summary as {form7000Retry?:unknown}|null)?.form7000Retry?{form7000Retry:(row.summary as {form7000Retry:unknown}).form7000Retry}:{}),
                 ...(simulated?{simulationMode:TB7000_SIMULATED_DMO,captureMode:'SAP_LIVE'}:{}),
                 ...(labeledComparison?{comparison:labeledComparison}:{}),reviewOnly:!!comparison&&comparison.disposition!=='PASS_IDENTICAL',sourceMode:b.mode,...(revision?{revisionOf:revision.baseId}:{}),...(workbook?{workbook}:{})})}::jsonb
               WHERE id=${jobId}::uuid AND status='RUNNING' AND "leaseUntil">now()`;

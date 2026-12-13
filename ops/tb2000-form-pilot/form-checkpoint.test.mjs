@@ -77,7 +77,7 @@ test('the actual shared queue claim cannot lease a second TB company while the d
   assert.ok(statements.length>=2);
   const values={'id':ids.device,'sha(lease)':lease,'leaseUntil':new Date(Date.now()+60_000),
     'compactTbEnabled()':true,'compactCapable':true,'revisionCapable':false,'formResumeCapable':true,
-    'captureRecoveryCapable':false,'dmoCollectorSha256':'','revisionOnly':false,'resume2000Only':false,'form2000RetryCapable':false,'form7000SimulationCapable':false,'noProductionGiCollectorSha256':'','fullCaptureRecoveryJob':'',
+    'captureRecoveryCapable':false,'dmoCollectorSha256':'','revisionOnly':false,'resume2000Only':false,'form2000RetryCapable':false,'form7000SimulationCapable':false,'noProductionGiCollectorSha256':'','fullCaptureRecoveryJob':'','form7000RetryJob':'',
     'scopes.map(tbScopeKey)':['7000:2026-10','2000:2026-10']};
   const params=[];
   const claim=statements[1][1].replace(/\$\{([^}]+)\}/g,(_whole,expr)=>{

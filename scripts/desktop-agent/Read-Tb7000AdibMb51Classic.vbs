@@ -2,7 +2,8 @@ Option Explicit
 Dim tree, nativeNo, moves, dates, plants, seen
 Dim a, eng, con, s, home, res, mode, msg, owner, fs, f, art, t, grid, grids, count, cols, cr, row, key, fields, out, xy, tok, act, statusCode
 Set a=WScript.Arguments
-If a.Count<>4 Then WScript.Quit 2
+If a.Count<>4 And a.Count<>5 Then WScript.Quit 2
+If a.Count=5 Then If a(4)<>"ORDER_CARRY_REQUIRED" Then WScript.Quit 2
 Set fs=CreateObject("Scripting.FileSystemObject")
 art=fs.BuildPath(a(3),"MB51.native.tsv")
 If fs.FileExists(art) Then WScript.Quit 3
@@ -36,7 +37,9 @@ Function Run()
  ' range field. If a user multi-selection is indicated, abort rather than clearing it.
  fieldkeys=Array("MATNR-LOW","MATNR-HIGH","WERKS-LOW","WERKS-HIGH","BWART-LOW","BWART-HIGH","BUDAT-LOW","BUDAT-HIGH")
  vals=Array("112-100-0010","","7702","","","","01.10.2026","31.10.2026")
- If Not FlatSelector(frm) Then WScript.Echo "MB51_OTHER_FILTER_OR_VARIANT":Exit Function
+ If Not FlatSelector(frm,True) Then WScript.Echo "MB51_OTHER_FILTER_OR_VARIANT":Exit Function
+ If Not NormalizeTransientOrder() Then WScript.Echo "MB51_ORDER_SCOPE_NOT_VERIFIED":Exit Function
+ If Not FlatSelector(frm,False) Then WScript.Echo "MB51_OTHER_FILTER_AFTER_ORDER":Exit Function
  If Not NoHiddenMovement(frm) Then WScript.Echo "MB51_MOVEMENT_MULTI_UNVERIFIED":Exit Function
  WScript.Echo "MB51_MOVEMENT_MULTI_EMPTY"
  For i=0 To UBound(fieldkeys)
@@ -46,7 +49,7 @@ Function Run()
   lk.Text=vals(i)
   If Err.Number<>0 Or Trim(CStr(lk.Text))<>vals(i) Then WScript.Echo "MB51_FIELD_READBACK_MISMATCH":Exit Function
  Next
- If Not Ready() Or Not FlatSelector(frm) Then WScript.Echo "MB51_OTHER_FILTER_AFTER_READBACK":Exit Function
+ If Not Ready() Or Not FlatSelector(frm,False) Then WScript.Echo "MB51_OTHER_FILTER_AFTER_READBACK":Exit Function
  WScript.Echo "MB51_FILTER_READBACK=PASS"
  Err.Clear
  s.FindById("wnd[0]/tbar[1]/btn[8]").Press
@@ -70,7 +73,7 @@ Function Run()
  WScript.Echo "MB51_NATIVE_EXPORT_WRITTEN"
  Run=0
 End Function
-Function FlatSelector(o)
+Function FlatSelector(o,allowOrderSingle)
  Dim ch, cl, k, v, ii,sel
  FlatSelector=False
  On Error Resume Next
@@ -80,7 +83,9 @@ Function FlatSelector(o)
   If cl="GuiCTextField" Or cl="GuiTextField" Then
    v=Trim(CStr(ch.Text))
    If Len(v)>0 And (InStr(k,"-LOW")>0 Or InStr(k,"-HIGH")>0) Then
-    If InStr("|MATNR-LOW|MATNR-HIGH|WERKS-LOW|WERKS-HIGH|BUDAT-LOW|BUDAT-HIGH|","|"&k&"|")=0 Then WScript.Echo "OTHER_NONEMPTY_SELECTION="&k:Exit Function
+    If InStr("|MATNR-LOW|MATNR-HIGH|WERKS-LOW|WERKS-HIGH|BUDAT-LOW|BUDAT-HIGH|","|"&k&"|")=0 Then
+     If k<>"AUFNR-LOW" Or Not allowOrderSingle Then WScript.Echo "OTHER_NONEMPTY_SELECTION="&k:Exit Function
+    End If
    End If
   ElseIf cl="GuiButton" And InStr(k,"VALU_PUSH")>0 Then
    ii=UCase(CStr(ch.IconName))
@@ -89,10 +94,163 @@ Function FlatSelector(o)
   End If
   Err.Clear
   If ch.ContainerType Then
-   If Not FlatSelector(ch) Then Exit Function
+   If Not FlatSelector(ch,allowOrderSingle) Then Exit Function
   End If
  Next
  FlatSelector=True
+End Function
+' An already-populated single AUFNR can be a transient SAP parameter carried
+' from KOB1. Do not clear any other selector or save a variant/default.
+Function NormalizeTransientOrder()
+ Dim lo,hi,btn,dlg,cancel,original,expected,valid,re,keys,tabId,tab
+ NormalizeTransientOrder=False
+ On Error Resume Next
+ Err.Clear
+ Set lo=s.FindById("wnd[0]/usr/ctxtAUFNR-LOW",False)
+ Set hi=s.FindById("wnd[0]/usr/ctxtAUFNR-HIGH",False)
+ Set btn=s.FindById("wnd[0]/usr/btn%_AUFNR_%_APP_%-VALU_PUSH",False)
+ If lo Is Nothing Or hi Is Nothing Or btn Is Nothing Or Err.Number<>0 Then WScript.Echo "MB51_ORDER_CONTROLS_UNVERIFIED":Exit Function
+ If Len(Trim(CStr(hi.Text)))>0 Or UCase(CStr(btn.IconName))<>"B_MORE" Or LCase(Trim(CStr(btn.Tooltip)))<>"multiple selection" Then WScript.Echo "MB51_ORDER_RANGE_OR_INDICATOR_UNSAFE":Exit Function
+ original=Trim(CStr(lo.Text))
+ If Err.Number<>0 Then Exit Function
+ If Len(original)=0 Then
+  If a.Count=5 Then WScript.Echo "MB51_TRANSIENT_ORDER_ABSENT":Exit Function
+  NormalizeTransientOrder=True:Exit Function
+ End If
+ Set re=New RegExp
+ re.Pattern="^[0-9]{1,12}$"
+ If Not re.Test(original) Then WScript.Echo "MB51_ORDER_SINGLE_UNRECOGNIZED":Exit Function
+ btn.Press
+ If Err.Number<>0 Then Exit Function
+ Set dlg=ExpectedModal("Multiple Selection for Order")
+ If dlg Is Nothing Then WScript.Echo "MB51_ORDER_MODAL_NOT_VERIFIED":Exit Function
+ Set cancel=s.FindById("wnd[1]/tbar[0]/btn[12]",False)
+ If cancel Is Nothing Or Err.Number<>0 Then Exit Function
+ If Not CaptionIs(cancel.Tooltip,"cancel") Then Exit Function
+ valid=ProbeOrderTabs(dlg,original)
+ ' Discard any popup state; confirm the exact original single value still
+ ' exists before changing only the caller-owned transient selection field.
+ Err.Clear
+ cancel.Press
+ If Err.Number<>0 Or Not Await("MB51",6) Then Exit Function
+ If Not valid Then WScript.Echo "MB51_ORDER_HIDDEN_SCOPE_UNVERIFIED":Exit Function
+ Set lo=s.FindById("wnd[0]/usr/ctxtAUFNR-LOW",False)
+ Set hi=s.FindById("wnd[0]/usr/ctxtAUFNR-HIGH",False)
+ If lo Is Nothing Or hi Is Nothing Or Err.Number<>0 Then Exit Function
+ If CStr(Trim(lo.Text))<>original Or Len(Trim(CStr(hi.Text)))>0 Then Exit Function
+ lo.Text=""
+ If Err.Number<>0 Or Len(Trim(CStr(lo.Text)))>0 Or Len(Trim(CStr(hi.Text)))>0 Then Exit Function
+ WScript.Echo "MB51_TRANSIENT_ORDER_LOW_CLEARED"
+ NormalizeTransientOrder=True
+End Function
+Function ProbeOrderTabs(dlg,original)
+ Dim tab,tabId,tabs,meta,seen,nonempty,bad
+ ProbeOrderTabs=False
+ On Error Resume Next
+ Set tabs=CreateObject("Scripting.Dictionary")
+ GatherOrderTabs dlg,tabs,0
+ If tabs.Count<>4 Then WScript.Echo "MB51_ORDER_TAB_COUNT_UNVERIFIED":Exit Function
+ For Each tabId In tabs.Keys
+  meta=tabs(tabId)
+  If meta(0)="select single values" Then
+   If meta(1)<>1 Then WScript.Echo "MB51_ORDER_INCLUDE_SINGLE_COUNT_NOT_ONE":Exit Function
+  Else
+   If meta(1)>0 Then WScript.Echo "MB51_ORDER_RANGE_OR_EXCLUSION_PRESENT":Exit Function
+  End If
+  Set tab=s.FindById(tabId,False)
+  If tab Is Nothing Then Exit Function
+  Err.Clear
+  tab.Select
+  If Err.Number<>0 Then Exit Function
+  Set dlg=s.FindById("wnd[1]",False)
+  If dlg Is Nothing Or dlg.Text<>"Multiple Selection for Order" Then Exit Function
+  nonempty=ReadOrderTable(tabId,meta(0),original)
+  If nonempty<0 Or nonempty>1 Then WScript.Echo "MB51_ORDER_FIRST_PAGE_CONTENT_UNVERIFIED":Exit Function
+  If meta(0)="select single values" Then
+   If nonempty<>1 Then WScript.Echo "MB51_ORDER_CARRIED_CELL_MISMATCH":Exit Function
+  Else
+   If nonempty<>0 Then WScript.Echo "MB51_ORDER_OTHER_CELLS_NONEMPTY":Exit Function
+  End If
+ Next
+ WScript.Echo "MB51_ORDER_NATIVE_COUNTERS_ONE_ZERO_ZERO_ZERO"
+ ProbeOrderTabs=True
+End Function
+Sub GatherOrderTabs(o,tabs,depth)
+ Dim child,re,n,match,num
+ On Error Resume Next
+ If depth>10 Then Exit Sub
+ If o.Type="GuiTab" Then
+  Set re=New RegExp:re.IgnoreCase=True
+  re.Pattern="^(select single values|select ranges|exclude single values|exclude ranges)(?:\s*\(([0-9]{1,3})\))?$"
+  n=Trim(CStr(o.Text))
+  If re.Test(n) Then
+   Set match=re.Execute(n)(0)
+   num=-1
+   If Len(match.SubMatches(1))>0 Then num=CLng(match.SubMatches(1))
+   tabs(CStr(o.Id))=Array(LCase(match.SubMatches(0)),num)
+  End If
+ End If
+ For Each child In o.Children
+  GatherOrderTabs child,tabs,depth+1
+ Next
+End Sub
+
+' Native SAP labels display a parenthesized positive count, and omit the
+' count when empty. First-page cells corroborate the known count vector.
+Function ReadOrderTable(tabId,mode,original)
+ Dim suffix,key1,key2,tableId,table,i,rows,visible,off,desired,cellId,c,value,n,col
+ ReadOrderTable=-1
+ On Error Resume Next
+ Select Case mode
+  Case "select single values"
+   If Right(tabId,8)<>"tabpSIVA" Then Exit Function
+   suffix="/ssubSCREEN_HEADER:SAPLALDB:3010/tblSAPLALDBSINGLE"
+   key1="RSCSEL-SLOW_I":key2=""
+  Case "select ranges"
+   If Right(tabId,8)<>"tabpINTL" Then Exit Function
+   suffix="/ssubSCREEN_HEADER:SAPLALDB:3020/tblSAPLALDBINTERVAL"
+   key1="RSCSEL-ILOW_I":key2="RSCSEL-IHIGH_I"
+  Case "exclude single values"
+   If Right(tabId,8)<>"tabpNOSV" Then Exit Function
+   suffix="/ssubSCREEN_HEADER:SAPLALDB:3030/tblSAPLALDBSINGLE_E"
+   key1="RSCSEL-SLOW_E":key2=""
+  Case "exclude ranges"
+   If Right(tabId,9)<>"tabpNOINT" Then Exit Function
+   suffix="/ssubSCREEN_HEADER:SAPLALDB:3040/tblSAPLALDBINTERVAL_E"
+   key1="RSCSEL-ILOW_E":key2="RSCSEL-IHIGH_E"
+  Case Else
+   Exit Function
+ End Select
+ tableId=tabId&suffix
+ Err.Clear
+ Set table=s.FindById(tableId,False)
+ If table Is Nothing Or Err.Number<>0 Then Exit Function
+ If table.Type<>"GuiTableControl" Then Exit Function
+ rows=CLng(table.RowCount):visible=CLng(table.VisibleRowCount)
+ If Err.Number<>0 Or rows<1 Or rows>32 Or visible<1 Or visible>16 Then Exit Function
+ off=CLng(table.VerticalScrollbar.Position)
+ If off<>0 Or Err.Number<>0 Then WScript.Echo "MB51_ORDER_TABLE_FIRST_PAGE_UNAVAILABLE":Exit Function
+ n=0
+ ' Native counters above establish all entries. Read the full first page
+ ' only to corroborate the single carried value and visible blanks.
+ For i=0 To visible-1
+  For Each col In Array(1,2)
+   If col=1 Or Len(key2)>0 Then
+    If col=1 Then cellId=key1 Else cellId=key2
+    Err.Clear
+    Set c=s.FindById(tableId&"/ctxt"&cellId&"["&col&","&(i-off)&"]",False)
+    If c Is Nothing Or Err.Number<>0 Then Exit Function
+    If c.Type<>"GuiCTextField" Or c.Name<>cellId Then Exit Function
+    value=Trim(CStr(c.Text))
+    If Err.Number<>0 Then Exit Function
+    If Len(value)>0 Then
+     If mode<>"select single values" Or i<>0 Or col<>1 Or value<>original Then Exit Function
+     n=n+1
+    End If
+   End If
+  Next
+ Next
+ ReadOrderTable=n
 End Function
 Function NoHiddenMovement(form)
  Dim btn,dlg,started,canc,ok,re,tabs

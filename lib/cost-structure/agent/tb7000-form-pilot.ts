@@ -39,3 +39,15 @@ export function tb7000FullCaptureRecoveryJob(env:Record<string,string|undefined>
   return tb7000CaptureRecoveryPilot(env)?.noProductionGi&&jobId&&
     /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(jobId)?jobId:null;
 }
+
+/** One existing job only; never enabled by the ordinary form or capture flags. */
+export function tb7000FormRetryPin(env:Record<string,string|undefined>=process.env){
+  const config=tb7000FormPilot(env);
+  const jobId=env.COST_TB7000_FORM_RETRY_JOB;
+  const sourceSha256=env.COST_TB7000_FORM_RETRY_SOURCE_SHA256;
+  const inputsSha256=env.COST_TB7000_FORM_RETRY_INPUTS_SHA256;
+  return config?.noProductionGi&&matchesNoProductionGiScope(config.scope)&&
+    jobId&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(jobId)&&
+    sourceSha256&&/^[a-f0-9]{64}$/.test(sourceSha256)&&inputsSha256&&/^[a-f0-9]{64}$/.test(inputsSha256)&&sourceSha256!==inputsSha256?
+    {config,jobId,sourceSha256,inputsSha256}:null;
+}

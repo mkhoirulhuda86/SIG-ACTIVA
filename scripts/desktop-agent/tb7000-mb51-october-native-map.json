@@ -1,9 +1,1 @@
-{
-  "transaction": "MB51",
-  "layout": "MB51_EN_MATDOC_ITEM_LAST_V1",
-  "materialItemTechnicalName": "ZEILE",
-  "poItemTechnicalName": "EBELP",
-  "classicCountMethod": "SAP_CLASSIC_LIST_STATUS",
-  "exportMethod": "SAP_NATIVE_DETAIL_TSV",
-  "classicScriptSha256": "6be37b8b50dfeac44abab2b6b91b2c3cb5097e4b2a6a8dd17bcf300fd65607d1"
-}
+{"transaction":"MB51","layout":"MB51_EN_MATDOC_ITEM_LAST_V1","materialItemTechnicalName":"ZEILE","poItemTechnicalName":"EBELP","classicCountMethod":"SAP_CLASSIC_LIST_STATUS","exportMethod":"SAP_NATIVE_DETAIL_TSV","classicScriptSha256":"1940e9b0ecec3d7c0edc38f68520697257faa8078723227a694b1e9c26e2bc56"}
