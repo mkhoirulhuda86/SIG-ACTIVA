@@ -7,6 +7,9 @@ import ts from 'typescript';
 const entry='scripts/desktop-agent/Build-CostStructurePackage.ts';
 const base=process.cwd();
 const allowed=new Set(['@prisma/client','xlsx','node:fs/promises','node:path','node:zlib','node:crypto']);
+const optional=process.argv[3];
+if(process.argv.length>4||(optional!==undefined&&optional!=='--scoped'))throw new Error('Unexpected build option');
+const scope=optional==='--scoped'?'STAGE_TB7000_TYPED_FORM':'PRODUCTION_TB7000_202611';
 const dest=process.argv[2];
 if(!dest||!path.isAbsolute(dest)||fs.existsSync(dest)) throw new Error('Use a new absolute engine package directory.');
 const todo=[entry], seen=new Set(todo), compiled=new Map();
@@ -38,5 +41,5 @@ for(const [n,body] of [...compiled.entries()].sort((a,b)=>a[0].localeCompare(b[0
  fs.writeFileSync(out,body,{flag:'wx'});
  pins[n]=crypto.createHash('sha256').update(body).digest('hex');
 }
-fs.writeFileSync(path.join(dest,'engine-source-manifest.json'),JSON.stringify({scope:'PRODUCTION_TB7000_202611',pins}),{flag:'wx'});
+fs.writeFileSync(path.join(dest,'engine-source-manifest.json'),JSON.stringify({scope,pins}),{flag:'wx'});
 console.log(Object.keys(pins).length+' compiled engine files; requires approved xlsx and @prisma/client runtime');

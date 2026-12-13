@@ -7,6 +7,9 @@ const local=createRequire(import.meta.url);
 const webpackModule=local('next/dist/compiled/webpack/webpack');
 if(typeof webpackModule.init==="function")webpackModule.init();
 const {webpack}=webpackModule;
+const optional=process.argv[4];
+if(process.argv.length>5||(optional!==undefined&&optional!=='--scoped'))throw new Error('Unexpected build option');
+const scope=optional==='--scoped'?'STAGE_TB7000_TYPED_FORM':'PRODUCTION_TB7000_202611';
 const [engine,target]=process.argv.slice(2);
 if (![engine,target].every(x=>x&&path.isAbsolute(x))||fs.existsSync(target)) throw new Error('Use explicit compiled-engine and fresh portable-output directories');
 const input=path.join(engine,'scripts/desktop-agent/Build-CostStructurePackage.js');
@@ -37,9 +40,9 @@ fs.writeFileSync(path.join(target,'build-cost-structure-package.mjs'),"await imp
 fs.copyFileSync(local.resolve('xlsx/package.json').replace('package.json','LICENSE'),path.join(target,'LICENSE-SheetJS'),fs.constants.COPYFILE_EXCL);
 const runtimeLicense=path.join(runtime,'../../LICENSE');
 if(fs.existsSync(runtimeLicense)) fs.copyFileSync(runtimeLicense,path.join(target,'LICENSE-Prisma-Runtime'),fs.constants.COPYFILE_EXCL);
-const manifest={scope:'PRODUCTION_TB7000_202611',includesDatabaseClient:false,pins:{}};
+const manifest={scope,includesDatabaseClient:false,pins:{}};
 for(const n of ['build-cost-structure-package.mjs','build-cost-structure-executable.cjs']){
  manifest.pins[n]=crypto.createHash('sha256').update(fs.readFileSync(path.join(target,n))).digest('hex');
 }
 fs.writeFileSync(path.join(target,'engine-portable-manifest.json'),JSON.stringify(manifest),{flag:'wx'});
-console.log('Portable production engine built; no Node package installation on Windows required');
+console.log('Portable desktop engine built; no Node package installation on Windows required');

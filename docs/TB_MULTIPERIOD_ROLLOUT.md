@@ -76,3 +76,27 @@ balances. No production promotion based on offline tests alone.
   handling for verified October no-GI. Keep it for compatibility only. The
   new generic path must independently verify native evidence for the selected
   month; do not assume missing Medium GI or reuse October adjustments.
+
+### September staging evidence (2000)
+
+- The same original Stage job captured SAP, checkpointed the empty approved
+  adjustment form, and returned the original workbook for review. The initial
+  post-capture calculation exposed missing Chart of Accounts and active mapping
+  entries. The valid entries were verified against native cost-center detail,
+  Rincian Biaya, TB and the CS SIG summary formulas. In the isolated fixture,
+  three catalogue rows and eleven mapped relationships were added; no source
+  data, established mapping, approval or workbook was overwritten.
+- The offline compact-engine replay tied the reference ADUM, PASAR and company
+  controls to the rupiah. The same-job recovery claimed the preserved workbook
+  and form without a SAP call. Stage returned REVIEW and the application's
+  signed download matched the original workbook bytes; seven sheets and 4,699
+  live formulas were preserved. The signed storage path uses the fiscal month
+  as an integer (September is 9), while the application may display 09.
+- Attachment comparison covered available stored reference amounts, not exact
+  style or formula parity against its inaccessible original bytes. The
+  structural HPP subtotal formula had no cached value in the native file;
+  do not silently turn an absent cache into a reported zero. No production
+  deployment, publishing, adjustment or SAP posting occurred.
+- This does not imply a pass for company 7000, other SAP periods or the opening
+  comparator. Verify September 7000 and its own immutable source and forms
+  independently. The per-job recovery flag was disabled after use.

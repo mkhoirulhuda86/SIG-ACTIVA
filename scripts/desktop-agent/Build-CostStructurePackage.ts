@@ -1,6 +1,6 @@
 /** Internal local entry point; resolved inputs come from the allowlisted SAP adapter, never from an arbitrary remote command. */
 import { lstat, readFile, stat, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { Prisma } from '@prisma/client';
@@ -13,6 +13,7 @@ import { calculateLocalTbWorkbook, desktopMasterHashes } from '../../lib/cost-st
 import {buildRevisedWorkbook} from '../../lib/cost-structure/agent/revised-workbook';
 import {partitionEmbedded7000Adjustments} from '../../lib/cost-structure/agent/workbook-embedded-adjustments';
 import {normalizeWorkbookAuditValue} from '../../lib/cost-structure/agent/workbook-audit-value';
+import {validateTb7000ScopedArchive} from '../../lib/cost-structure/agent/tb7000-scoped-rendered';
 import { parseTbJobScope } from '../../lib/cost-structure/agent/tb-protocol';
 
 const auditCodes = new Set(['AUDIT_SI','AUDIT_GHOPO','AUDIT_DERIV']);
@@ -46,7 +47,7 @@ async function main() {
     const raw=resolve(workbookPath), rawStat=await stat(raw);
     if(!rawStat.isFile()||rawStat.size>50*1024*1024)throw new Error('Local workbook exceeds input contract.');
     const bytes=await readFile(raw);
-    const {workbookRevision,scope,needsForm,formResume}=manifest.desktopMaster;
+    const {workbookRevision,scope,needsForm,formResume,scopedForm}=manifest.desktopMaster;
     const resume2000=scope?.companyCode==='2000'&&needsForm===true;
     if(resume2000&&(!/^[a-f0-9]{64}$/.test(formResume?.inputsSha256??'')||
        !/^[a-f0-9]{64}$/.test(formResume?.sourceSha256??'')||
@@ -85,20 +86,36 @@ async function main() {
       throw new Error('Lembar asli Adib CS SIG tidak tersedia; revisi tidak diterbitkan.');
     if(workbookRevision&&createHash('sha256').update(bytes).digest('hex')!==workbookRevision.sourceSha256)
       throw new Error('Excel sumber tidak cocok dengan arsip revisi.');
-    const hasNoGiForm=scope?.companyCode==='7000'&&needsForm===true&&formResume&&Object.hasOwn(formResume,'dmoNoProductionGi');
+    const scoped7000=scope?.companyCode==='7000'&&needsForm===true&&scopedForm===true;
+    if(scoped7000!==Object.hasOwn(manifest,'tb7000ScopedVerifierReceipt'))
+      throw new Error('Bukti render scoped hanya boleh dipakai oleh job TB 7000 yang terautentikasi.');
+    const sealPath=join(out,'rendered-coal-receipt.json');
+    let scoped;
+    if(scoped7000){
+      const [scopedStat, sourceInfo, workbookInfo]=await Promise.all([lstat(sealPath),lstat(source),lstat(raw)]);
+      if(!scopedStat.isFile()||scopedStat.isSymbolicLink()||scopedStat.size<2||scopedStat.size>8192||
+         workbookRevision||Object.hasOwn(manifest,'formRetry')||Object.hasOwn(manifest,'dmoNoProductionGiVerifierReceipt')||
+         source!==join(out,'compact-master.json')||raw!==join(out,'workbook.xlsx')||
+         !sourceInfo.isFile()||sourceInfo.isSymbolicLink()||!workbookInfo.isFile()||workbookInfo.isSymbolicLink()||rawStat.size<2)
+        throw new Error('Sumber lokal render scoped tidak sesuai.');
+      const localSeal=JSON.parse((await readFile(sealPath,'utf8')).replace(/^\uFEFF/,''));
+      scoped=validateTb7000ScopedArchive(bytes,scope,formResume,manifest.tb7000ScopedVerifierReceipt,localSeal,
+        basename(out),manifest.desktopMaster.revision,manifest.desktopMaster.adjustments);
+    }
+    const hasNoGiForm=!scoped7000&&scope?.companyCode==='7000'&&needsForm===true&&formResume&&Object.hasOwn(formResume,'dmoNoProductionGi');
     const noGiReceipt=manifest.dmoNoProductionGiVerifierReceipt;
     if(Boolean(hasNoGiForm)!==Boolean(noGiReceipt))
       throw new Error('Bukti revalidasi no-GI hanya boleh digunakan untuk form TB 7000 asli.');
     const noGi=hasNoGiForm?{form:formResume,receipt:noGiReceipt}:undefined;
-    const packet=await calculateLocalTbWorkbook(bytes,manifest.desktopMaster,resume2000,noGi);
-    if(workbookRevision||reviseInJob||(noGi&&manifest.desktopMaster.adjustments.length)){
-      const before=await calculateLocalTbWorkbook(bytes,{...manifest.desktopMaster,adjustments:[]},resume2000,noGi);
+    const packet=await calculateLocalTbWorkbook(bytes,manifest.desktopMaster,resume2000,noGi,scoped);
+    if(workbookRevision||reviseInJob||((noGi||scoped)&&manifest.desktopMaster.adjustments.length)){
+      const before=await calculateLocalTbWorkbook(bytes,{...manifest.desktopMaster,adjustments:[]},resume2000,noGi,scoped);
       const partitions=manifest.desktopMaster.scope.companyCode==='7000'?
         partitionEmbedded7000Adjustments(XLSX.read(bytes,{type:'buffer',cellFormula:true}),manifest.desktopMaster,
           before.body.groupTotals.find(row=>row.group==='HPP')?.amount):
         {embedded:[],pending:manifest.desktopMaster.adjustments};
       const base=partitions.embedded.length?
-        await calculateLocalTbWorkbook(bytes,{...manifest.desktopMaster,adjustments:partitions.embedded},false,noGi):before;
+        await calculateLocalTbWorkbook(bytes,{...manifest.desktopMaster,adjustments:partitions.embedded},false,noGi,scoped):before;
       // Always produce a separate revision artifact; if all corrections are
       // already present, the added summary is an audit with no pending deltas.
       const revised=buildRevisedWorkbook(bytes,{...manifest.desktopMaster,adjustments:partitions.pending},base.body,packet.body,

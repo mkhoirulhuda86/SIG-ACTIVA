@@ -54,6 +54,7 @@ def fixture(folder,year,month,omission=False,deduct=False):
     gh['B6']="=('Batu bara'!H7+'Batu bara'!H37)/1000"
     gh['B7']="=('Batu bara'!I7+'Batu bara'!I37)/1000"
     gh['L6']="=-'Batu bara'!D30/1000"
+    gh['D19']='=L3+L6'
     gh['A1']=f'{year}-{month:02d}'
     tb=w.create_sheet('tb');tb['A2']='FS ITEM/ACCOUNT';tb['D1']='VARIANCE'
     tb['B1']=f'FY {year} 1 - {month}'

@@ -1,3 +1,4 @@
+import type {VerifiedScopedCoal} from '../agent/tb7000-scoped-rendered';
 import {VERIFIED_NO_GI_COAL,type VerifiedNoGiCoal} from '../agent/tb7000-no-gi-rendered';
 import { Prisma } from '@prisma/client';
 import { calculateTb7000CoalComponents } from './company-7000-script-components';
@@ -43,6 +44,7 @@ export type Company7000AdapterInput = {
   companyCode: '7000';
   fiscalPeriod: number;
   verifiedNoGiCoal?:VerifiedNoGiCoal;
+  verifiedScopedCoal?:VerifiedScopedCoal;
   rows: AdapterSourceRow[];
   mappings: AdapterMapping[];
   natures: Company7000NatureTarget[];
@@ -156,8 +158,19 @@ function selectOaStatComponent(input: Company7000AdapterInput, gl: string, role:
   };
 }
 
-export function selectCompany7000CoalComponents(rows: AdapterSourceRow[],verified?:VerifiedNoGiCoal) {
+export function selectCompany7000CoalComponents(rows: AdapterSourceRow[],verified?:VerifiedNoGiCoal,scoped?:VerifiedScopedCoal) {
   const selected = rows.filter(row=>rawValue(row,'FINAL_COAL_SELECTED')==='GHOPO_FORMULA');
+  if(scoped){
+    if(verified||selected.length!==2||!selected.some(r=>r.sourceRowNumber===scoped.lowRow)||
+      !selected.some(r=>r.sourceRowNumber===scoped.mediumRow))throw new Error('Scoped native DMO rows differ from GHoPO.');
+    const linked=scoped.active.map(x=>{
+      const row=selected.find(r=>r.sourceRowNumber===x.row);
+      if(!row)throw new Error('Scoped native DMO row is absent.');
+      return {...x,row};
+    });
+    return {coal:linked.map(x=>({row:x.row,amount:x.coal})),inbound:linked.map(x=>({row:x.row,amount:x.inbound})),rows:selected,
+      reference:{selector:'verified same-job scoped native DMO',...(scoped.omitted?{omittedSourceRow:scoped.mediumRow}:{})}};
+  }
   if(verified){
     const low=selected.find(row=>row.sourceRowNumber===verified.lowRow);
     if(selected.length!==2||!low||!selected.some(row=>row.sourceRowNumber===verified.mediumRow))
@@ -432,7 +445,7 @@ export function buildCompany7000Input(input: Company7000AdapterInput): Company70
   }
 
   const coalRows = rowsFor(input, 'COAL');
-  const selectedCoal = selectCompany7000CoalComponents(coalRows,input.verifiedNoGiCoal);
+  const selectedCoal = selectCompany7000CoalComponents(coalRows,input.verifiedNoGiCoal,input.verifiedScopedCoal);
   const coalSplit = sum([...selectedCoal.coal, ...selectedCoal.inbound].map(x=>x.amount));
 
   const whrpg = aggregateByCoa(rowsFor(input, 'CC_WHRPG'));
@@ -496,7 +509,7 @@ export function buildCompany7000Input(input: Company7000AdapterInput): Company70
     natures: input.natures,
     sourceLines,
     formulaDependencies: {
-      ...(input.verifiedNoGiCoal?{[VERIFIED_NO_GI_COAL]:true as const}:{}),
+      ...(input.verifiedNoGiCoal||input.verifiedScopedCoal?.omitted?{[VERIFIED_NO_GI_COAL]:true as const}:{}),
       accountGroup5Total: dep(hppTotal.accountGroup5Total, 'TB', hppTotal.accountGroup5Rows, { selector: 'account group starts with 5' }),
       cogsMortar: dep(hppTotal.cogsMortar, 'TB', hppTotal.mortarRows, { coa: MORTAR_COA, absentTreatedAsZero: hppTotal.mortarRows.length === 0 }),
       cogsBuilding: dep(hppTotal.cogsBuilding, 'TB', hppTotal.buildingRows, { coa: BUILDING_COA, absentTreatedAsZero: hppTotal.buildingRows.length === 0 }),

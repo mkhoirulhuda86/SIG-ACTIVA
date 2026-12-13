@@ -1,3 +1,4 @@
+import {readTb7000ScopedCoal,type ScopedCoalReceipt} from './tb7000-scoped-rendered';
 import {readTb7000VerifiedNoGiCoal} from './tb7000-no-gi-rendered';
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
@@ -38,7 +39,7 @@ export function desktopMasterHashes(master: DesktopMaster) {
   };
 }
 
-export async function resolveLocalTbWorkbook(bytes:Uint8Array, master:DesktopMaster, nativeAdib2000=false,noGi?:{form:unknown;receipt:unknown}) {
+export async function resolveLocalTbWorkbook(bytes:Uint8Array, master:DesktopMaster, nativeAdib2000=false,noGi?:{form:unknown;receipt:unknown},scopedCoal?:ScopedCoalReceipt) {
   const scope=parseTbJobScope(master.scope);
   if (!scope || !Number.isSafeInteger(master.revision) || master.revision<1 ||
       !master.mappings.length || !master.coaDirectory.length) throw new Error('Mapping pack is missing or invalid.');
@@ -46,6 +47,8 @@ export async function resolveLocalTbWorkbook(bytes:Uint8Array, master:DesktopMas
       !matchesNativeTbFiscalScope(bytes,scope)) throw new Error('SAP workbook fiscal header does not match the job.');
   if(nativeAdib2000&&scope.companyCode!=='2000')throw new Error('Native Adib profile requires company 2000.');
   if(noGi&&scope.companyCode!=='7000')throw new Error('No-GI preview proof requires company 7000.');
+  if(scopedCoal&&(noGi||scope.companyCode!=='7000'||scopedCoal.scope.fiscalYear!==scope.fiscalYear||scopedCoal.scope.fiscalPeriod!==scope.fiscalPeriod))throw new Error('Scoped native DMO requires exclusive TB 7000 evidence.');
+  const verifiedScopedCoal=scopedCoal?readTb7000ScopedCoal(XLSX.read(bytes,{type:'buffer',cellFormula:true,cellDates:true}),scopedCoal):undefined;
   const verifiedNoGiCoal=noGi?readTb7000VerifiedNoGiCoal(XLSX.read(bytes,{type:'buffer',cellFormula:true}),scope,noGi.form,noGi.receipt):undefined;
   const parsed=await parseWorkbook(bytes,scope.companyCode,{
     final7000FormulaReferences:true,
@@ -75,9 +78,15 @@ export async function resolveLocalTbWorkbook(bytes:Uint8Array, master:DesktopMas
   const adjustments=master.adjustments.map(a=>({...a,amount:new Prisma.Decimal(a.amount)}));
   let resolved:ResolvedEngineInput;
   if(scope.companyCode==='7000') {
-    const input=buildCompany7000Input({companyCode:'7000',fiscalPeriod:scope.fiscalPeriod,verifiedNoGiCoal,rows,mappings:master.mappings,natures:master.natures});
-    const native=readNative7000CoalBasis(XLSX.read(bytes,{type:'buffer',cellFormula:true}),scope,input.formulaDependencies.coalComponents);
-    if(native)input.formulaDependencies.nativeCoalBasis=native;
+    const input=buildCompany7000Input({companyCode:'7000',fiscalPeriod:scope.fiscalPeriod,verifiedNoGiCoal,verifiedScopedCoal,rows,mappings:master.mappings,natures:master.natures});
+    const native=scopedCoal?undefined:readNative7000CoalBasis(XLSX.read(bytes,{type:'buffer',cellFormula:true}),scope,input.formulaDependencies.coalComponents);
+    if(verifiedScopedCoal?.deducted.isPositive())input.formulaDependencies.nativeCoalBasis={
+      amount:verifiedScopedCoal.deducted.neg(),logicalSourceCode:'COAL',
+      sourceRowIds:[...new Set(input.formulaDependencies.coalComponents.flatMap(x=>x.sourceRowIds))],
+      sourceReference:{basisCell:'GHoPO!L6',proofCell:'Batu bara!D30',inputSource:'DMO_SAP_SOURCE',
+        reason:'KOB1 same-period authorized mitigation in native HPP'}
+    };
+    else if(native)input.formulaDependencies.nativeCoalBasis=native;
     resolved={companyCode:'7000',input:{...input,adjustments}};
   } else {
     const candidates=rows.filter((r,i)=>sources.includes(r.logicalSourceCode)&&!excludedNative.has(parsed.rows[i])&&classifySourceRow(parsed.rows[i]).kind==='DETAIL');
@@ -135,8 +144,8 @@ export async function resolveLocalTbWorkbook(bytes:Uint8Array, master:DesktopMas
   return {identity,resolved,audits};
 }
 
-export async function calculateLocalTbWorkbook(bytes:Uint8Array,master:DesktopMaster,nativeAdib2000=false,noGi?:{form:unknown;receipt:unknown}){
-  const {identity,resolved,audits}=await resolveLocalTbWorkbook(bytes,master,nativeAdib2000,noGi);
+export async function calculateLocalTbWorkbook(bytes:Uint8Array,master:DesktopMaster,nativeAdib2000=false,noGi?:{form:unknown;receipt:unknown},scopedCoal?:ScopedCoalReceipt){
+  const {identity,resolved,audits}=await resolveLocalTbWorkbook(bytes,master,nativeAdib2000,noGi,scopedCoal);
   const built=computeDesktopCostPackage(identity,resolved,audits,master.coaDirectory);
   verifyDesktopCostPackage(built.packageJson,built.packageSha256,identity);
   return built;

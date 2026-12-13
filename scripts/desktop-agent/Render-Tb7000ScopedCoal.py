@@ -196,6 +196,9 @@ def render_scoped_coal(workbook, snapshot, receipt, scope, job_id, profile_path,
     current_l6=summary['L6'].value
     check(current_l6 in (None,0) or (isinstance(current_l6,str) and
           current_l6.replace(' ','').replace('$','').upper()=="=-'BATUBARA'!D30/1000"),'Unknown R1 GI summary formula')
+    current_d19=summary['D19'].value
+    check(isinstance(current_d19,str) and current_d19.replace(' ','').replace('$','').upper() in ('=L3','=L3+L6'),
+          'Unknown R1 HPP GI summary inclusion')
     deduct=gi['rule']=='LOW_NET_OF_MEDIUM_GI'
     base_low_q=values[low].quantity; base_low_a=values[low].amount
     if deduct:
@@ -242,6 +245,8 @@ def render_scoped_coal(workbook, snapshot, receipt, scope, job_id, profile_path,
     ar=list(values).index(low)+2
     coal['D29']=f"='{INPUTS}'!E{ar}/'{INPUTS}'!D{ar}"
     coal['D30']=f'=ROUND(D29*C{m},2)' if deduct else None
+    summary['L6']="=-'Batu bara'!D30/1000" if deduct else None
+    summary['D19']='=L3+L6' if deduct else '=L3'
     summary['B6']=f"=('Batu bara'!H{l}+'Batu bara'!H{m})/1000"
     summary['B7']=f"=('Batu bara'!I{l}+'Batu bara'!I{m})/1000"
     return {'period':period_key,'materialRows':{k:r for k,(_,r) in positions.items()},'omitted':medium if medium not in values else None}

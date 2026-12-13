@@ -55,3 +55,29 @@ The local regression suite uses synthetic schemas/values, includes ordinary
 March, April, June, September and leap/common February, and checks absence
 of unsupported opening-month inference. No real SAP values, private selectors,
 materials or dates from financial records are packaged.
+
+## Scoped portable Engine 1
+
+The Stage runner passes the full Node verifier stdout in `compact-master.json`
+as `tb7000ScopedVerifierReceipt` for its authenticated `scopedForm:true` job,
+not the legacy October three-field receipt. The pinned renderer and Windows
+recalculator must then produce the same-job `workbook.xlsx` and exclusive
+`rendered-coal-receipt.json` with exactly
+`{protocol,jobId,scope,captureSha256,profileSha256,sourceSha256,inputsSha256,workbookSha256}`.
+The engine compares the seal against the real bytes and validates the typed
+scope, canonical signed form, same-period native KOB1 report rows, approved
+prices, month selection and expected formula caches before using them. Native
+controls and all other financial reconciliation still apply. Under the no-GI
+rule inherited GI must be detached from GHoPO, never carried forward. Scoped
+form manual adjustments use the separate, fully verified `cost-revision.xlsx`
+archive; the original assembled workbook remains the source. Receipt or scope
+mismatches stop packaging. The historical October/November paths keep their
+existing schemas and behavior.
+
+Build from the repository root with dependencies already installed:
+
+    node scripts/desktop-agent/Build-Tb7000DesktopEngine.mjs /absolute/new/compiled --scoped
+    node scripts/desktop-agent/Bundle-Tb7000PortableEngine.mjs /absolute/new/compiled /absolute/new/portable --scoped
+
+Pair the recorded launcher/executable hashes with the matching Windows worker.
+This local build is not an installation, production promotion or actual SAP test.
