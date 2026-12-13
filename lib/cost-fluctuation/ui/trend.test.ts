@@ -3,7 +3,8 @@ import test from 'node:test';
 import { decimal, ZERO } from '../analysis/math';
 import type { AnalysisBasisCode, AnalyticalSnapshot, SnapshotBasis } from '../analysis/types';
 import { lineageKey } from '../commentary/context';
-import { trendAmounts, trendDriversByDirection, trendMomKey, trendNotes } from './trend';
+import { trendAmounts, trendMomKey, trendNotes } from './trend';
+import { trendDriversByDirection } from './trend-display';
 
 function snapshot(month:number, specs: [AnalysisBasisCode, string, number][], companyCode='7000'):AnalyticalSnapshot {
   const pieces:SnapshotBasis[]=specs.map(([basis,group,amount],i)=>{

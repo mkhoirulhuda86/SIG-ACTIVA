@@ -5,7 +5,8 @@ import { useEffect, useState } from 'react';
 import { formatIdrBillions, periodLabel } from '@/components/cost-fluctuation/analysis/formatting';
 import { basisLabels, workspaceHref, type WorkspaceBasis, type WorkspacePeriod } from '@/lib/cost-fluctuation/ui/workspace';
 import type { ComparisonType } from '@/lib/cost-fluctuation/analysis/types';
-import { trendDriversByDirection, type TrendMetric, type TrendNote, type TrendPoint } from '@/lib/cost-fluctuation/ui/trend';
+import { trendDriversByDirection } from '@/lib/cost-fluctuation/ui/trend-display';
+import type { TrendMetric, TrendNote, TrendPoint } from '@/lib/cost-fluctuation/ui/trend';
 
 const labels:Record<TrendMetric,string>={TOTAL:'Total biaya',HPP:'HPP',ADUM:'ADUM',PASAR:'PASAR'};
 const monthLabel=(month:TrendPoint)=>periodLabel(month.fiscalYear,month.fiscalPeriod);
