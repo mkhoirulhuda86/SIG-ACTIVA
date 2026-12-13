@@ -18,7 +18,7 @@ import { savePairedTbCapability } from '@/lib/cost-structure/agent/tb-period-cap
 import {usesTbStagingDatabase} from '@/lib/cost-structure/agent/tb-staging-database';
 import {supportsNoProductionGi} from '@/lib/cost-structure/agent/tb7000-no-production-gi';
 import {canReportTb7000Simulation,permitsTb7000Simulation} from '@/lib/cost-structure/agent/tb7000-simulation';
-import {canResumeTb7000Form,tb7000FormPilot} from '@/lib/cost-structure/agent/tb7000-form-pilot';
+import {canResumeTb7000Form,tb7000CaptureRecoveryPilot,tb7000FullCaptureRecoveryJob,tb7000FormPilot} from '@/lib/cost-structure/agent/tb7000-form-pilot';
 import {tbScopeKey} from '@/lib/cost-structure/agent/tb-production-release';
 import {canResumeTb2000Form,tb2000FormPilot} from '@/lib/cost-structure/agent/tb2000-form-pilot';
 export const runtime='nodejs';
@@ -48,7 +48,10 @@ export async function POST(req:NextRequest){
   const tbRevisionCapable=tbCapable&&tbRevisionEnabled()&&b.tbRevisionCapable===true;
   const form2000RetryCapable=form2000Setup&&b.tb2000FormRetryCapable===true;
   const formResumeCapable=tbCapable&&(formSetup||form2000Setup);
-  const captureRecoveryCapable=tbCapable&&formSetup&&b.tbCaptureRecoveryCapable===true;
+  const captureRecoveryCapable=tbCapable&&formSetup&&b.tbCaptureRecoveryCapable===true&&
+    tb7000CaptureRecoveryPilot()?.deviceId===id;
+  const fullCaptureRecoveryJob=captureRecoveryCapable&&noProductionGiCollector&&b.tbFullCaptureRecoveryCapable===true?
+    tb7000FullCaptureRecoveryJob()??'':'';
   if(b.kind===TB_EXTRACT_KIND){
     if(!tb)throw new AgentError('Sinkronisasi TB belum aktif untuk perangkat ini.',404);
     return reply(await handleTbAgent(id,b));
@@ -93,7 +96,7 @@ export async function POST(req:NextRequest){
     if(tb)await savePairedTbCapability(tx,id,tbCapable?tbScopes:[],now);
     if(stagingTbOnly){
      const queue=await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbScopes,formResumeCapable,captureRecoveryCapable,
-       typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',form2000Setup,form2000RetryCapable,form7000SimulationCapable,noProductionGiCollector);
+       typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',form2000Setup,form2000RetryCapable,form7000SimulationCapable,noProductionGiCollector,fullCaptureRecoveryJob);
      return {ok:true,...desktopQueueDecision({hpp:{},settlement:null,tb:queue,tbCapable}),
       hasTb2000OfflineResume:form2000Setup&&!queue.active&&queue.resume2000Queued};
     }
@@ -115,7 +118,7 @@ export async function POST(req:NextRequest){
       const resume2000Only=b.tb2000ResumeOnly===true;
       if(resume2000Only&&!form2000Setup)throw new AgentError('Perangkat belum mendukung revisi TB 2000.',403);
       const stagingJob=tbCapable?await claimTb(tx,id,true,tbRevisionCapable,false,tbScopes,formResumeCapable,captureRecoveryCapable,
-        typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',resume2000Only,form2000RetryCapable,form7000SimulationCapable,noProductionGiCollector):null;
+        typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',resume2000Only,form2000RetryCapable,form7000SimulationCapable,noProductionGiCollector,fullCaptureRecoveryJob):null;
       if(stagingJob)await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{runtimeState:'RUNNING'}});
       return {job:stagingJob};
     }

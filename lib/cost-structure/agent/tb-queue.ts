@@ -10,7 +10,7 @@ import { parseTbSourceMode, parseTbJobScope, TB_EXTRACT_KIND, type TbJobScope } 
 import { matchesProductionTbScope, tbRuntimeArchiveConfig, tbScopeKey } from './tb-production-release';
 
 import {usesTbStagingDatabase} from './tb-staging-database';
-import {canResumeTb7000Form,tb7000FormPilot} from './tb7000-form-pilot';
+import {canResumeTb7000Form,tb7000CaptureRecoveryPilot,tb7000FullCaptureRecoveryJob,tb7000FormPilot} from './tb7000-form-pilot';
 import {canResumeTb2000Form,tb2000FormPilot} from './tb2000-form-pilot';
 import { TB7000_SIMULATED_DMO,canReportTb7000Simulation,permitsTb7000Simulation } from './tb7000-simulation';
 import {supportsNoProductionGi,validateNoProductionGi,type Tb7000NoProductionGi} from './tb7000-no-production-gi';
@@ -35,7 +35,7 @@ export const compactTbEnabled=()=>archiveTbEnabled();
 export const tbEnabled=()=>compactTbEnabled();
 export const validTbId=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(x);
 
-export async function tbState(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,scopes: readonly TbJobScope[]=[],formResumeCapable=false,captureRecoveryCapable=false,dmoCollectorSha256='',form2000Capable=false,form2000RetryCapable=false,form7000SimulationCapable=false,noProductionGiCollectorSha256='') {
+export async function tbState(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,scopes: readonly TbJobScope[]=[],formResumeCapable=false,captureRecoveryCapable=false,dmoCollectorSha256='',form2000Capable=false,form2000RetryCapable=false,form7000SimulationCapable=false,noProductionGiCollectorSha256='',fullCaptureRecoveryJob='') {
   const [row]=await tx.$queryRaw<{active:boolean;oldest:Date|null;revisionQueued:boolean;resume2000Queued:boolean}[]>`SELECT
     EXISTS(SELECT 1 FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='RUNNING' AND "leaseUntil">now()) AS active,
     (SELECT min("createdAt") FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED'
@@ -43,6 +43,8 @@ export async function tbState(tx:Queryable,id:string,compactCapable=false,revisi
       AND (${revisionCapable} OR NOT COALESCE("compactPlan" ? 'workbookRevision',false))
       AND (${formResumeCapable} OR NOT COALESCE("compactPlan" ? 'needsForm', false))
       AND (${captureRecoveryCapable} OR NOT COALESCE(summary ? 'captureRecovery', false))
+      AND (summary#>>'{captureRecovery,checkpointKind}' IS NULL OR
+           (summary#>>'{captureRecovery,checkpointKind}'='FULL_NATIVE' AND id::text=${fullCaptureRecoveryJob}))
       AND (${form2000RetryCapable} OR NOT COALESCE(summary ? 'formRetry',false))
       AND (${form7000SimulationCapable} OR NOT COALESCE("compactPlan" ? 'simulationMode',false))
       AND (summary#>'{formResume,dmoInactivity}' IS NULL OR
@@ -152,7 +154,7 @@ export async function enqueueTb(id:string, actor:number, scope:TbJobScope,simula
   });
 }
 
-export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,scopes: readonly TbJobScope[]=[],formResumeCapable=false,captureRecoveryCapable=false,dmoCollectorSha256='',resume2000Only=false,form2000RetryCapable=false,form7000SimulationCapable=false,noProductionGiCollectorSha256=''){
+export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,scopes: readonly TbJobScope[]=[],formResumeCapable=false,captureRecoveryCapable=false,dmoCollectorSha256='',resume2000Only=false,form2000RetryCapable=false,form7000SimulationCapable=false,noProductionGiCollectorSha256='',fullCaptureRecoveryJob=''){
   // The caller already holds the shared desktop_agent_devices row lock.
   await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET status='FAILED', "completedAt"=now(),"leaseUntil"=NULL,
     summary=COALESCE(summary,'{}'::jsonb)||'{"reason":"LEASE_EXPIRED"}'::jsonb WHERE "deviceId"=${id} AND status='RUNNING' AND "leaseUntil"<=now()`;
@@ -162,6 +164,8 @@ export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisi
        AND (${revisionCapable} OR NOT COALESCE("compactPlan" ? 'workbookRevision',false))
       AND (${formResumeCapable} OR NOT COALESCE("compactPlan" ? 'needsForm', false))
       AND (${captureRecoveryCapable} OR NOT COALESCE(summary ? 'captureRecovery', false))
+      AND (summary#>>'{captureRecovery,checkpointKind}' IS NULL OR
+           (summary#>>'{captureRecovery,checkpointKind}'='FULL_NATIVE' AND id::text=${fullCaptureRecoveryJob}))
       AND (${form2000RetryCapable} OR NOT COALESCE(summary ? 'formRetry',false))
       AND (${form7000SimulationCapable} OR NOT COALESCE("compactPlan" ? 'simulationMode',false))
       AND (summary#>'{formResume,dmoInactivity}' IS NULL OR
@@ -182,7 +186,7 @@ export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisi
   if(row.compactPlan?.simulationMode&&(!form7000SimulationCapable||row.compactPlan.simulationMode!==TB7000_SIMULATED_DMO||
      !permitsTb7000Simulation(row)||row.compactPlan.needsForm!==true||row.compactPlan.workbookRevision))
     throw new AgentError('Simulasi DMO tidak tersedia untuk job ini.',409);
-  const recovery=(row.summary as {captureRecovery?:{checkpointSha256?:string}}|null)?.captureRecovery;
+  const recovery=(row.summary as {captureRecovery?:{checkpointSha256?:string;checkpointKind?:string;nativeCheckpointSha256?:string}}|null)?.captureRecovery;
   const scopedPhase=row.compactPlan?.formResume?'FORM_RESUME':recovery?'SAP_CAPTURE_RECOVERY':'SAP_CAPTURE';
   const audit=(row.summary as {formRetry?:Record<string,unknown>}|null)?.formRetry;
   const restored=row.compactPlan?.formResume;
@@ -194,8 +198,12 @@ export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisi
     throw new AgentError('Bukti retry TB 2000 tidak sesuai.',409);
   const formRetry=audit?{attempt:1,sourceSha256:audit.sourceSha256,inputsSha256:audit.inputsSha256,
     beforeMappingSha256:audit.beforeMappingSha256,mappingSha256:audit.mappingSha256}:null;
-  if(recovery&&(!captureRecoveryCapable||!validDigest(recovery.checkpointSha256)))throw new AgentError('Bukti recovery tidak sesuai.',409);
-  return {id:row.id, kind:TB_EXTRACT_KIND, parameters:{companyCode:row.companyCode,fiscalYear:row.fiscalYear,fiscalPeriod:row.fiscalPeriod,...(row.compactPlan?.needsForm===true?{phase:scopedPhase,...(formRetry?{formRetry}:{}),...(scopedPhase==='SAP_CAPTURE_RECOVERY'?{recoveryPlanSha256:recovery!.checkpointSha256}:{})}:{}),...(row.compactPlan?{compactPlan:row.compactPlan,...(archiveTbEnabled()?{archiveRequired:true}:{})}:{})},lease,leaseUntil:leaseUntil.toISOString()};
+  const fullRecovery=recovery?.checkpointKind==='FULL_NATIVE';
+  if(recovery&&(!captureRecoveryCapable||!validDigest(recovery.checkpointSha256)||
+    (fullRecovery&&(fullCaptureRecoveryJob!==row.id||!validDigest(recovery.nativeCheckpointSha256)||
+      recovery.nativeCheckpointSha256===recovery.checkpointSha256))))throw new AgentError('Bukti recovery tidak sesuai.',409);
+  return {id:row.id, kind:TB_EXTRACT_KIND, parameters:{companyCode:row.companyCode,fiscalYear:row.fiscalYear,fiscalPeriod:row.fiscalPeriod,...(row.compactPlan?.needsForm===true?{phase:scopedPhase,...(formRetry?{formRetry}:{}),...(scopedPhase==='SAP_CAPTURE_RECOVERY'?{recoveryPlanSha256:recovery!.checkpointSha256,...(fullRecovery?
+      {recoveryCheckpointKind:'FULL_NATIVE',recoveryNativeCheckpointSha256:recovery!.nativeCheckpointSha256}:{})}:{})}:{}),...(row.compactPlan?{compactPlan:row.compactPlan,...(archiveTbEnabled()?{archiveRequired:true}:{})}:{})},lease,leaseUntil:leaseUntil.toISOString()};
 }
 
 function scopedHash(bytes:Buffer){return createHash('sha256').update(bytes).digest('hex');}
@@ -218,6 +226,20 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
       throw new AgentError('Simulasi DMO tidak tersedia untuk job ini.',409);
     const formConfigMatches=!!formConfig&&formConfig.deviceId===id&&tbScopeKey(formConfig.scope)===tbScopeKey(row);
     if(b.action==='captureForForm'){
+      const recovery=(row.summary as {captureRecovery?:{checkpointSha256?:string;checkpointKind?:string;nativeCheckpointSha256?:string}}|null)?.captureRecovery;
+      const fullRecovery=recovery?.checkpointKind==='FULL_NATIVE';
+      if(recovery?(
+        row.companyCode!=='7000'||tb7000CaptureRecoveryPilot()?.deviceId!==id||
+        b.tbCaptureRecoveryCapable!==true||!validDigest(recovery.checkpointSha256)||
+        recovery.checkpointSha256!==b.recoveryPlanSha256 ||
+        (fullRecovery?(
+          tb7000FullCaptureRecoveryJob()!==jobId||b.tbFullCaptureRecoveryCapable!==true||
+          b.recoveryCheckpointKind!=='FULL_NATIVE'||!validDigest(recovery.nativeCheckpointSha256)||
+          recovery.nativeCheckpointSha256!==b.recoveryNativeCheckpointSha256||
+          !Object.hasOwn(b,'dmoNoProductionGi')||!supportsNoProductionGi(b,row,form7000?.noProductionGi)
+        ):Object.hasOwn(b,'recoveryCheckpointKind')||Object.hasOwn(b,'recoveryNativeCheckpointSha256'))
+      ):['recoveryPlanSha256','recoveryCheckpointKind','recoveryNativeCheckpointSha256'].some(key=>Object.hasOwn(b,key)))
+        throw new AgentError('Bukti recovery tidak sesuai dengan lease job asli.',409);
       if(!formConfigMatches||!formConfig||!(form2000?canResumeTb2000Form(b,form2000.scope):form7000&&canResumeTb7000Form(b,form7000.scope))||row.compactPlan?.needsForm!==true||row.status!=='RUNNING'||
          !row.leaseUntil||row.leaseUntil.valueOf()<=Date.now()||
          !validDigest(b.sourceSha256)||b.tbFormResumeCapable!==true)

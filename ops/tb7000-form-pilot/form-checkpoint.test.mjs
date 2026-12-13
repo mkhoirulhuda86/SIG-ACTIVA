@@ -15,7 +15,7 @@ const values={protocol:1,jobId:ids.job,sourceSha256:source,inputsSha256:'c'.repe
 const get=(db)=>db.query('select id,status,"leaseUntil",summary from public.cost_tb_agent_jobs order by id');
 async function seed(fiscalPeriod=10){
   const db=new PGlite();
-  await db.exec(`create role anon; create role authenticated;
+  await db.exec(`create role anon; create role authenticated; create role sigactiva_tb_preview;
     create table public.desktop_agent_devices(id varchar(36) primary key, "revokedAt" timestamptz);
     create table public.users(id integer primary key);
     create table public.cost_adjustments("periodId" integer not null);
@@ -99,8 +99,10 @@ test('direct browser clients have no recovery privileges',async()=>{
   try {
     const {rows}=await db.query(`SELECT
       has_function_privilege('anon','public.tb7000_request_capture_recovery(uuid,character varying,integer,timestamp with time zone,text)','EXECUTE') AS anon,
-      has_function_privilege('authenticated','public.tb7000_request_capture_recovery(uuid,character varying,integer,timestamp with time zone,text)','EXECUTE') AS authenticated`);
-    assert.deepEqual(rows,[{anon:false,authenticated:false}]);
+      has_function_privilege('authenticated','public.tb7000_request_capture_recovery(uuid,character varying,integer,timestamp with time zone,text)','EXECUTE') AS authenticated,
+      has_function_privilege('sigactiva_tb_preview','public.tb7000_request_capture_recovery(uuid,character varying,integer,timestamp with time zone,text)','EXECUTE') AS stage,
+      (select not prosecdef from pg_proc where oid=to_regprocedure('public.tb7000_request_capture_recovery(uuid,character varying,integer,timestamp with time zone,text)')) AS invoker`);
+    assert.deepEqual(rows,[{anon:false,authenticated:false,stage:true,invoker:true}]);
   }finally{await db.close();}
 });
 
@@ -166,4 +168,49 @@ test('upgrading the existing October staging contract does not enable another pe
       assert.equal(await resume(db,{...form,dmoNoProductionGi:proof}),fiscalPeriod===10);
     } finally { await db.close(); }
   }
+});
+
+test('recovery denies an expired, out-of-scope, archived or simulated original job',async()=>{
+ const db=await seed();
+ try{
+  const call=async()=>{
+   const [{stamp}]=(await db.query('SELECT "completedAt"::text AS stamp FROM public.cost_tb_agent_jobs')).rows;
+   return (await db.query('SELECT public.tb7000_request_capture_recovery($1,$2,$3,$4,$5) as ok',
+    [ids.job,ids.device,ids.actor,stamp,source])).rows[0].ok;
+  };
+  await db.exec(`UPDATE public.cost_tb_agent_jobs SET status='FAILED',"leaseUntil"=NULL,"completedAt"=now()-interval '121 minutes',
+    summary='{"reason":"SCRIPT_FAILED"}'`);
+  assert.equal(await call(),false);
+  await db.exec(`UPDATE public.cost_tb_agent_jobs SET "fiscalPeriod"=9,"completedAt"=now()`);
+  assert.equal(await call(),false);
+  await db.exec(`UPDATE public.cost_tb_agent_jobs SET "fiscalPeriod"=10,"objectKey"='synthetic-archived'`);
+  assert.equal(await call(),false);
+  await db.exec(`UPDATE public.cost_tb_agent_jobs SET "objectKey"=NULL,"compactPlan"="compactPlan"||'{"simulationMode":"synthetic"}'`);
+  assert.equal(await call(),false);
+  await db.exec(`UPDATE public.cost_tb_agent_jobs SET "compactPlan"="compactPlan"-'simulationMode'`);
+  assert.equal(await call(),true);
+ }finally{await db.close();}
+});
+
+test('SECURITY INVOKER never bypasses table privileges or RLS for the staged role',async()=>{
+ const db=await seed();
+ try{
+  await db.exec(`UPDATE public.cost_tb_agent_jobs SET status='FAILED',"leaseUntil"=NULL,"completedAt"=now(),
+    summary='{"reason":"SCRIPT_FAILED"}'`);
+  const [{stamp}]=(await db.query('SELECT "completedAt"::text AS stamp FROM public.cost_tb_agent_jobs')).rows;
+  const call=()=>db.query('SELECT public.tb7000_request_capture_recovery($1,$2,$3,$4,$5) as ok',
+    [ids.job,ids.device,ids.actor,stamp,source]);
+  await db.exec('SET ROLE sigactiva_tb_preview');
+  await assert.rejects(call(),/permission denied/);
+  await db.exec(`RESET ROLE;
+    GRANT SELECT, UPDATE ON public.cost_tb_agent_jobs TO sigactiva_tb_preview;
+    GRANT SELECT ON public.desktop_agent_devices TO sigactiva_tb_preview;
+    SET ROLE sigactiva_tb_preview`);
+  assert.deepEqual((await call()).rows,[{ok:false}]);
+  await db.exec(`RESET ROLE;
+   CREATE POLICY test_staged_visibility ON public.cost_tb_agent_jobs FOR SELECT TO sigactiva_tb_preview USING (true);
+   CREATE POLICY test_staged_job_update ON public.cost_tb_agent_jobs FOR UPDATE TO sigactiva_tb_preview USING (true) WITH CHECK (true);
+   SET ROLE sigactiva_tb_preview`);
+  assert.deepEqual((await call()).rows,[{ok:true}]);
+ }finally{await db.close();}
 });

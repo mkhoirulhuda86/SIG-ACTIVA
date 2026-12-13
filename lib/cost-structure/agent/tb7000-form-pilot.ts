@@ -25,3 +25,17 @@ export function canResumeTb7000Form(body:Record<string,unknown>,scope:typeof tb7
   if(!Object.hasOwn(body,'tbFormResumeSupportedPeriods'))return tbScopeKey(scope)===tbScopeKey(tb7000PilotScope);
   return parseAdvertisedTbScopes(body.tbFormResumeSupportedPeriods)?.some(s=>tbScopeKey(s)===tbScopeKey(scope))??false;
 }
+
+/** Explicitly installed Preview-only recovery. Never use this for a fresh or Production job. */
+export function tb7000CaptureRecoveryPilot(env:Record<string,string|undefined>=process.env){
+  const config=tb7000FormPilot(env);
+  return env.COST_TB7000_CAPTURE_RECOVERY_PREVIEW_ENABLED==='true'&&config&&
+    matchesNoProductionGiScope(config.scope)?config:null;
+}
+
+/** Operator pins one existing terminal stage job; a general capture stays ineligible. */
+export function tb7000FullCaptureRecoveryJob(env:Record<string,string|undefined>=process.env){
+  const jobId=env.COST_TB7000_FULL_CAPTURE_RECOVERY_JOB;
+  return tb7000CaptureRecoveryPilot(env)?.noProductionGi&&jobId&&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(jobId)?jobId:null;
+}

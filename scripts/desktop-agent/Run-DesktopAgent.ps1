@@ -10,6 +10,8 @@ param(
  [switch]$Tb2000AdjustmentStaging,
  [switch]$Tb7000FormStaging,
  [string]$Tb2000StagingCatalogSha256,
+ [string]$Tb7000FullRecoveryPlanPath,
+ [string]$Tb7000FullRecoveryPlanSha256,
  [switch]$SaveToken,
  [switch]$Once
 )
@@ -43,6 +45,7 @@ $tb2000FormScope=$null
 $tb7000NoGiReady=$false
 $tb7000NoGiConfig=$null
 $tb7000NoGiDriverSha=$null
+$fullCaptureRecovery=$null
 function Assert-Tb2000EngineExecutable([string]$entry,[string]$expected) {
  if($expected -cnotmatch '^[a-f0-9]{64}$'){throw 'Missing approved TB 2000 portable executable pin.'}
  $dir=Get-Item -LiteralPath (Split-Path -Parent $entry)
@@ -198,6 +201,10 @@ function Invoke-Tb7000FormEvidence([string]$root,[string]$request,[string]$id,[s
 }
 function Send-Request($payload){
  $payload.protocol=1
+ if($null -ne $fullCaptureRecovery){
+  $payload.tbCaptureRecoveryCapable=$true
+  $payload.tbFullCaptureRecoveryCapable=$true
+ }
  $payload.tbCompactCapable=$tbCompactCapable
  $payload.tbArchiveCapable=$tbCompactCapable
  $payload.tbRevisionCapable=($tbCompactCapable -and -not $previewForm)
@@ -248,6 +255,45 @@ function Assert-Tb2000OwnerFile([string]$path){
 $null=New-Item -Path $workRoot -ItemType Directory -Force
 if($previewForm){$null=Assert-Tb2000OwnerFile $workRoot}
 $statusPath=Join-Path $workRoot 'status.json'
+
+function Read-Tb7000FullRecoveryPlan([switch]$RequireMissingMb51) {
+ if(-not $Tb7000FormStaging -or -not $tb7000NoGiReady -or
+    -not $Tb7000FullRecoveryPlanPath -or $Tb7000FullRecoveryPlanSha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'FULL_NATIVE_RECOVERY_CONFIG'}
+ $file=Assert-Tb2000OwnerFile $Tb7000FullRecoveryPlanPath
+ if($file.Name -cne 'tb7000-full-native-recovery-plan.json' -or $file.PSIsContainer -or
+    $file.Length -lt 128 -or $file.Length -gt 8192 -or
+    (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Tb7000FullRecoveryPlanSha256){throw 'FULL_NATIVE_RECOVERY_PLAN_SHA'}
+ $p=Get-Content -LiteralPath $file.FullName -Raw|ConvertFrom-Json
+ if(@($p.PSObject.Properties).Count -ne 8 -or $p.protocol -ne 1 -or
+    [string]$p.jobId -cnotmatch '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or
+    @($p.scope.PSObject.Properties).Count -ne 3 -or $p.scope.companyCode -cne '7000' -or
+    $p.scope.fiscalYear -ne 2026 -or $p.scope.fiscalPeriod -ne 10 -or
+    [string]$p.captureNonce -cnotmatch '^[a-f0-9]{32}$'){throw 'FULL_NATIVE_RECOVERY_PLAN_SCOPE'}
+ foreach($v in @($p.requestSha256,$p.nativeCheckpointSha256,$p.nativeManifestSha256,$p.sourceSha256)){
+  if($v -isnot [string] -or $v -cnotmatch '^[a-f0-9]{64}$'){throw 'FULL_NATIVE_RECOVERY_PLAN_DIGEST'}
+ }
+ $root=Join-Path $workRoot $p.jobId
+ $request=Assert-Tb2000OwnerFile (Join-Path $root 'request.json')
+ $cpFile=Assert-Tb2000OwnerFile (Join-Path $root 'tb7000-native\\verified-sap-capture.json')
+ if((Get-FileHash -LiteralPath $request.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $p.requestSha256 -or
+    (Get-FileHash -LiteralPath $cpFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $p.nativeCheckpointSha256){throw 'FULL_NATIVE_RECOVERY_ORIGINAL_SHA'}
+ $cp=Get-Content -LiteralPath $cpFile.FullName -Raw|ConvertFrom-Json
+ if($cp.nonce -cne $p.captureNonce -or $cp.manifestSha256 -cne $p.nativeManifestSha256 -or
+    $cp.reports.KOB1_COAL_GI.sha256 -cne $p.sourceSha256 -or
+    $cp.reports.KOB1_COAL_GI.mediumProductionGiEvidenceRequired -isnot [bool] -or
+    -not $cp.reports.KOB1_COAL_GI.mediumProductionGiEvidenceRequired){throw 'FULL_NATIVE_RECOVERY_CHECKPOINT_SCOPE'}
+ $proof=Invoke-Tb7000FormEvidence $root $request.FullName $p.jobId
+ if($proof.sourceSha256 -cne $p.sourceSha256){throw 'FULL_NATIVE_RECOVERY_REPORT_SHA'}
+ foreach($name in @('workbook.xlsx','form-resume.json','tb7000-native\\mb51-native-receipt.json',
+   'tb7000-native\\mb51-native-driver-observation.json','tb7000-native\\MB51.native.tsv')){
+  if($RequireMissingMb51 -and (Test-Path -LiteralPath (Join-Path $root $name))){throw 'FULL_NATIVE_RECOVERY_ARTIFACT_EXISTS'}
+ }
+ return $p
+}
+if($Tb7000FullRecoveryPlanPath -or $Tb7000FullRecoveryPlanSha256){
+ $fullCaptureRecovery=Read-Tb7000FullRecoveryPlan
+ Write-Host 'TB7000_RECOVERY_CHECKPOINT_REVALIDATED'
+}
 $mutex=[Threading.Mutex]::new($false,'Local\SIGActiva-DesktopAgent-Worker')
 $owns=$false
 $lastContact=$null
@@ -355,6 +401,8 @@ try{
     if($previewForm -and ($job.kind -cne 'COST_TB_EXTRACT' -or
        [string]$job.id -cnotmatch '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$')){throw 'INVALID_OUTPUT'}
     if([string]$job.id -notmatch '^[a-f0-9-]{36}$'){throw 'Invalid job ID'}
+    if($null -ne $fullCaptureRecovery -and ([string]$job.id -cne [string]$fullCaptureRecovery.jobId -or
+       $job.parameters.phase -cnotin @('SAP_CAPTURE_RECOVERY','FORM_RESUME'))){throw 'FULL_NATIVE_RECOVERY_WRONG_CLAIM'}
     $jobDir=Join-Path $workRoot ([string]$job.id)
     $null=New-Item -Path $jobDir -ItemType Directory -Force
     if($previewForm){$null=Assert-Tb2000OwnerFile $jobDir}
@@ -371,10 +419,18 @@ try{
       $revision=if($null -ne $plan){$plan.Value.PSObject.Properties['workbookRevision']}else{$null}
       $phase=$tb.PSObject.Properties['phase']
       $stagePhase=if($phase){[string]$phase.Value}else{''}
+      $recovery=$stagePhase -ceq 'SAP_CAPTURE_RECOVERY'
+      if($recovery){
+       if($null -eq $fullCaptureRecovery -or $job.id -cne $fullCaptureRecovery.jobId -or $tb.recoveryCheckpointKind -cne 'FULL_NATIVE' -or
+          $tb.recoveryPlanSha256 -cne $Tb7000FullRecoveryPlanSha256 -or
+          $tb.recoveryNativeCheckpointSha256 -cne $fullCaptureRecovery.nativeCheckpointSha256){throw 'FULL_NATIVE_RECOVERY_CLAIM_MISMATCH'}
+       $null=Read-Tb7000FullRecoveryPlan -RequireMissingMb51
+       Write-Host 'TB7000_RECOVERY_LEASE_CHECKED'
+      }
       if($previewForm){
        if($tb.companyCode -cne $formCompany -or $null -eq $plan -or $revision -or $plan.Value.needsForm -ne $true -or
           $tb.archiveRequired -isnot [bool] -or -not $tb.archiveRequired -or
-          $stagePhase -cnotin @('SAP_CAPTURE','FORM_RESUME')){throw 'INVALID_OUTPUT'}
+          ($stagePhase -cnotin @('SAP_CAPTURE','FORM_RESUME') -and -not $recovery)){throw 'INVALID_OUTPUT'}
       }elseif($stagePhase){throw 'INVALID_OUTPUT'}
       if($null -eq $revision -and $stagePhase -cne 'FORM_RESUME'){
        $state=Get-SapReadiness
@@ -453,7 +509,7 @@ try{
       }else{
       if($stagePhase -ceq 'SAP_CAPTURE' -and ((Test-Path -LiteralPath $requestPath) -or (Test-Path -LiteralPath $out))){throw 'INVALID_OUTPUT'}
       }
-      if(($stagePhase -cne 'FORM_RESUME' -and $null -eq $revision) -or ($Tb7000FormStaging -and $stagePhase -ceq 'FORM_RESUME')){
+      if(-not $recovery -and (($stagePhase -cne 'FORM_RESUME' -and $null -eq $revision) -or ($Tb7000FormStaging -and $stagePhase -ceq 'FORM_RESUME'))){
       $tba=(Resolve-Path -LiteralPath ([string]$tbConfig.adapterPath)).Path
       if($previewForm -and (Get-FileHash -LiteralPath $tba -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$tbConfig.adapterSha256){throw 'INVALID_OUTPUT'}
       if($stagePhase -cne 'FORM_RESUME'){$tbScope | ConvertTo-Json -Compress | Set-Content -LiteralPath $requestPath -Encoding UTF8}
@@ -481,7 +537,7 @@ try{
        $tbProcess.Dispose()
       }
       }
-      if($stagePhase -ceq 'SAP_CAPTURE'){
+      if($stagePhase -ceq 'SAP_CAPTURE' -or $recovery){
        if($Tb7000FormStaging){
         if(Test-Path -LiteralPath $out){throw 'INVALID_OUTPUT'}
         $capturedHash=(Invoke-Tb7000FormEvidence $jobDir $requestPath ([string]$job.id)).sourceSha256
@@ -501,11 +557,32 @@ try{
          $ng=$tbConfig.mb51NativeProof
          if((Get-FileHash -LiteralPath $bridge -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ng.bridgeSha256){throw 'INVALID_OUTPUT'}
          if((Get-SapReadiness) -cne 'READY'){throw 'SAP_DEFER'}
-         $capturedProof=& $bridge -ConfigPath $ng.configPath -ConfigSha256 $ng.configSha256 -Stage SAP_CAPTURE -OriginalJobId ([string]$job.id) -JobRoot $jobDir -SapProfilePath $SapProfilePath
+         if($recovery){Write-Host 'TB7000_RECOVERY_MB51_START'}
+         try{
+          $capturedProof=& $bridge -ConfigPath $ng.configPath -ConfigSha256 $ng.configSha256 -Stage SAP_CAPTURE -OriginalJobId ([string]$job.id) -JobRoot $jobDir -SapProfilePath $SapProfilePath
+         }catch{
+          if($recovery){
+           $e=$_.Exception.Message
+           $nativeCodes='NATIVE_DETAIL_UNAVAILABLE'
+           if($e -cmatch '^Native MB51 capture not verified: ([A-Z0-9_, ]{1,1024})$'){$nativeCodes=$Matches[1]}
+           Write-Warning ('TB7000_RECOVERY_MB51_STOP='+$nativeCodes+';LINE='+$_.InvocationInfo.ScriptLineNumber)
+          }
+          throw
+         }
+         if($recovery){Write-Host 'TB7000_RECOVERY_MB51_COMPLETE'}
          $noGi=$capturedProof | ConvertFrom-Json
          if($noGi.sourceSha256 -cne $capturedHash -or $noGi.collectorSha256 -cne $tb7000NoGiDriverSha){throw 'INVALID_OUTPUT'}
          $payload.dmoNoProductionGi=$noGi
         }
+       }
+       if($recovery){
+        if(-not $payload.ContainsKey('dmoNoProductionGi') -or $capturedHash -cne $fullCaptureRecovery.sourceSha256 -or
+           (Get-FileHash -LiteralPath (Join-Path $jobDir 'tb7000-native\verified-sap-capture.json') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $fullCaptureRecovery.nativeCheckpointSha256){throw 'FULL_NATIVE_RECOVERY_ORIGINAL_SHA'}
+        $payload.recoveryCheckpointKind='FULL_NATIVE'
+        $payload.recoveryPlanSha256=$Tb7000FullRecoveryPlanSha256
+        $payload.recoveryNativeCheckpointSha256=$fullCaptureRecovery.nativeCheckpointSha256
+        $payload.tbFullCaptureRecoveryCapable=$true
+        Write-Host 'TB7000_RECOVERY_SUBMIT_CAPTURE'
        }
        $ack=Send-Result $payload
        if($ack.id -cne $job.id -or $ack.status -cne 'WAITING_FORM'){throw 'INVALID_OUTPUT'}
@@ -669,6 +746,11 @@ try{
      }
     }catch{
      $result=$null
+     if($null -ne $fullCaptureRecovery){
+      $code=$_.FullyQualifiedErrorId
+      if($code -cnotmatch '^[A-Za-z0-9_,.]{1,100}$'){$code='SANITIZED'}
+      Write-Warning ('TB7000_RECOVERY_GUARD_FAILURE='+$code+';LINE='+$_.InvocationInfo.ScriptLineNumber)
+     }
      if($_.Exception.Message -eq 'SAP_DEFER'){
       $null=Send-Request @{action='defer';kind=$job.kind;jobId=$job.id;lease=$job.lease;state=$state}
       $null=Heartbeat $state

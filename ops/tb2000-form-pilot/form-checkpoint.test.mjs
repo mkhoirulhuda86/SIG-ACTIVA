@@ -77,7 +77,7 @@ test('the actual shared queue claim cannot lease a second TB company while the d
   assert.ok(statements.length>=2);
   const values={'id':ids.device,'sha(lease)':lease,'leaseUntil':new Date(Date.now()+60_000),
     'compactTbEnabled()':true,'compactCapable':true,'revisionCapable':false,'formResumeCapable':true,
-    'captureRecoveryCapable':false,'dmoCollectorSha256':'','revisionOnly':false,'resume2000Only':false,'form2000RetryCapable':false,'form7000SimulationCapable':false,'noProductionGiCollectorSha256':'',
+    'captureRecoveryCapable':false,'dmoCollectorSha256':'','revisionOnly':false,'resume2000Only':false,'form2000RetryCapable':false,'form7000SimulationCapable':false,'noProductionGiCollectorSha256':'','fullCaptureRecoveryJob':'',
     'scopes.map(tbScopeKey)':['7000:2026-10','2000:2026-10']};
   const params=[];
   const claim=statements[1][1].replace(/\$\{([^}]+)\}/g,(_whole,expr)=>{
@@ -107,5 +107,17 @@ test('the actual shared queue claim cannot lease a second TB company while the d
    const assigned=(await db.query(claim,params)).rows;
    assert.deepEqual(assigned.map(x=>x.id),[second]);
    assert.equal((await get(db)).rows.find(x=>x.id===first).status,'WAITING_FORM');
+   await db.query(`update public.cost_tb_agent_jobs set status='QUEUED',"leaseUntil"=NULL,
+     "compactPlan"="compactPlan"-'simulationMode',summary='{"captureRecovery":{"checkpointKind":"FULL_NATIVE"}}'::jsonb where id=$1`,[second]);
+   const bindings=[...statements[1][1].matchAll(/\$\{([^}]+)\}/g)].map(match=>match[1]);
+   params[bindings.indexOf('captureRecoveryCapable')]=true;
+   const jobParam=bindings.indexOf('fullCaptureRecoveryJob');
+   assert.ok(jobParam>=0);
+   assert.deepEqual((await db.query(claim,params)).rows,[]);
+   params[jobParam]=first;
+   assert.deepEqual((await db.query(claim,params)).rows,[]);
+   params[jobParam]=second;
+   assert.deepEqual((await db.query(claim,params)).rows.map(x=>x.id),[second]);
+
   }finally{await db.close();}
 });

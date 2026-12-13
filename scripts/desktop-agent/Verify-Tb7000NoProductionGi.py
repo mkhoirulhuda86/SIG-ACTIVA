@@ -102,12 +102,52 @@ def known_number(value):
     return Decimal(value.replace('.','').replace(',','.'))
 
 
+KOB1_FOOTER_FIELDS=frozenset(('MBGBTR','MEINB','WOGBTR','WKGBTR'))
+KOB1_FULL_ALV_FIELDS=frozenset(('BUDAT','PERIO','WERKS','MATNR','MAT_TXT','AUFNR','MBGBTR','USNAM',
+ 'KSTAR','PRTKO','MEINB','BUKRS','CEL_KTXT','WOGBTR','WKGBTR','GKONT','GKONT_KTXT','OBJID','OBJ_TXT','EBELN'))
+KOB1_ALV_SAMPLE_FIELDS=frozenset(('row_index','BUDAT','AUFNR','KSTAR','BUKRS','WOGBTR'))
+
+def verify_kob1_native_footer(path, raw, quantity, amount):
+    # The pinned GHoPO SpreadsheetML exporter retains the native ALV grand
+    # total as a single final control. Its two IDR money cells are scaled by
+    # 100, unlike the separately sampled rendered ALV and canonical details.
+    # Accept only when all three sources reconcile exactly; never add the
+    # control to the transaction count or calculated amounts.
+    total=raw[-1]
+    must(path.name=='KOB1.raw.tsv' and len(raw)>1 and set(total)==KOB1_FULL_ALV_FIELDS
+         and {k for k,v in total.items() if v}==KOB1_FOOTER_FIELDS and total['MEINB']=='TO',
+         'Unrecognized native KOB1 terminal control')
+    must(known_number(total['MBGBTR'])==quantity and
+         all(re.fullmatch(r'[0-9]{1,16},[0-9]{2}',total[k]) and known_number(total[k])*100==amount
+             for k in ('WOGBTR','WKGBTR')),
+         'KOB1 quantity or IDR grand total does not reconcile')
+    for name in ('KOB1.raw.tsv.meta.tsv','KOB1.bulk.XML.meta.tsv'):
+        side=artifact(path.parent,name,0,16384)
+        reader=csv.reader(side.read_text(encoding='utf-16').splitlines(),delimiter='\t',strict=True)
+        must(next(reader,None)==[str(len(raw)),str(len(total))],'KOB1 native and canonical row counts differ')
+    sample_path=artifact(path.parent,'KOB1.bulk.XML.sample.tsv',0,2*1024*1024)
+    sample=rows(sample_path,KOB1_ALV_SAMPLE_FIELDS,20000)
+    must(len(sample)==len(raw) and all(set(r)==KOB1_ALV_SAMPLE_FIELDS and r['row_index']==str(i)
+          for i,r in enumerate(sample)),'KOB1 requires the complete ordered ALV sample for a native footer')
+    for true,view in zip(raw[:-1],sample[:-1],strict=True):
+        must(all(true[k]==view[k] for k in ('BUDAT','AUFNR','KSTAR','BUKRS')) and
+             known_number(view['WOGBTR'])==known_number(true['WOGBTR'])==known_number(true['WKGBTR']),
+             'KOB1 canonical posting differs from its native ALV sample')
+    must(not any(sample[-1][k] for k in ('BUDAT','AUFNR','KSTAR','BUKRS')) and
+         known_number(sample[-1]['WOGBTR'])==amount,'Native KOB1 grand total is not independently corroborated')
+    coois=rows(artifact(path.parent,'COOIS.raw.tsv',0,25*1024*1024),{'AUFNR'},10000)
+    orders={r['AUFNR'] for r in coois if re.fullmatch(r'\d{6,13}',r['AUFNR'])}
+    must(orders and all(r['AUFNR'] in orders for r in raw[:-1]),
+         'KOB1 contains a posting outside the saved original COOIS scope')
+
+
 def validate_low_only_kob1_preview(path):
     raw=rows(path,KOB1_FIELDS,20000)
     first=date(2026,10,1)
     last=date(2026,10,31)
     quantity=amount=Decimal(0);details=0
-    for row in raw:
+    has_footer=bool(raw and not raw[-1]['KSTAR'])
+    for row in (raw[:-1] if has_footer else raw):
         must(row['KSTAR'] in {'62110005','62110004'},'Unexpected G/L in the two-material KOB1 scope')
         q=known_number(row['MBGBTR']); a=known_number(row['WKGBTR'])
         if not row['MATNR'] and q==a==0:
@@ -119,6 +159,9 @@ def validate_low_only_kob1_preview(path):
              and re.fullmatch(r'\d{6,13}',row['AUFNR']),'Partial KOB1 posting scope does not match')
         quantity+=q; amount+=a; details+=1
     must(details>0 and quantity>0 and amount>0,'KOB1 does not prove a positive Low control')
+    if has_footer:
+        must(details==len(raw)-1,'Native KOB1 footer requires only verified detail before it')
+        verify_kob1_native_footer(path,raw,quantity,amount)
     return details
 
 
