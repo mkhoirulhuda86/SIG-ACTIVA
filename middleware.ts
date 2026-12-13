@@ -113,7 +113,7 @@ export async function middleware(request: NextRequest) {
     // Exact route only. The handler enforces the exact environment and paired device bearer.
     return applySecurityHeaders(NextResponse.next());
   }
-  if (pathname === '/api/desktop-agent' && method === 'POST') {
+  if ((pathname === '/api/desktop-agent' || pathname === '/api/desktop-agent/sap-login') && method === 'POST') {
     return applySecurityHeaders(NextResponse.next());
   }
 

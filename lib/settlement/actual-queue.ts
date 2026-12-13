@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { AgentError, secret, sha } from '@/lib/hpp/agent-server';
 import { actualSummary } from './actual-result';
 import { productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
+import {hasActiveSapLogin} from '@/lib/desktop-agent/sap-login-server';
 import { tbState } from '@/lib/cost-structure/agent/tb-queue';
 import { settlementDeviceIds } from './actual-device-policy';
 import type { ActualCompany, ActualScope } from './actual-result';
@@ -108,7 +109,7 @@ export async function claimActual(cfg:ActualConfig){
       // All HPP and Settlement claims serialize on the paired device row.
       const [device]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices
         WHERE id=${cfg.deviceId} AND "revokedAt" IS NULL FOR UPDATE`;
-      if(!device)return null;
+      if(!device||await hasActiveSapLogin(tx,cfg.deviceId))return null;
       // Multiple authorized destinations do not authorize simultaneous Settlement runs.
       // Acquire this lock AFTER the per-device lock, before checking/claiming any Actual job.
       await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(2094253100, 1)`;
