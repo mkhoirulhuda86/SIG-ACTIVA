@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { formatIdr, periodLabel } from '@/components/cost-fluctuation/analysis/formatting';
+import { formatIdrBillions, periodLabel } from '@/components/cost-fluctuation/analysis/formatting';
 import { basisLabels, workspaceHref, type WorkspaceBasis, type WorkspacePeriod } from '@/lib/cost-fluctuation/ui/workspace';
 import type { ComparisonType } from '@/lib/cost-fluctuation/analysis/types';
 import type { TrendMetric, TrendNote, TrendPoint } from '@/lib/cost-fluctuation/ui/trend';
@@ -11,7 +11,7 @@ const labels:Record<TrendMetric,string>={TOTAL:'Total biaya',HPP:'HPP',ADUM:'ADU
 const monthLabel=(month:TrendPoint)=>periodLabel(month.fiscalYear,month.fiscalPeriod);
 const bn=(v:number)=>new Intl.NumberFormat('id-ID',{maximumFractionDigits:1}).format(v/1e9);
 
-const signed=(value:string)=>`${Number(value)>0?'+':''}${formatIdr(value)}`;
+const signed=(value:string)=>formatIdrBillions(value,true);
 function TrendExplanation({note}:{note:TrendNote}) {
   const suggestion=note.suggestion;
   const drivers=(items:NonNullable<TrendNote['suggestion']>['primary'])=>items.map(item=>
@@ -82,7 +82,7 @@ export function CostTrendChart({ months, period, comparison, basis, notesAvailab
         return <g key={month.fiscalYear+'-'+month.fiscalPeriod}>
           <text x={x(i)} y="165" textAnchor="middle" className="fill-muted-foreground text-[9px]">{monthLabel(month)}</text>
           {amount!==null&&id!==undefined?<g tabIndex={0} role="button" aria-pressed={id===current?.id} aria-controls="trend-point-detail"
-            aria-label={`${monthLabel(month)}: ${formatIdr(amount)}`} className="group cursor-pointer focus:outline-none"
+            aria-label={`${monthLabel(month)}: ${formatIdrBillions(amount)}`} className="group cursor-pointer focus:outline-none"
             onMouseEnter={()=>setActiveId(id)} onFocus={()=>setActiveId(id)} onClick={()=>setActiveId(id)}
             onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();setActiveId(id);}}}>
             <circle cx={x(i)} cy={y(Number(amount))} r="14" fill="transparent"/>
@@ -94,7 +94,7 @@ export function CostTrendChart({ months, period, comparison, basis, notesAvailab
     {usable.length<months.length&&<p className="text-xs text-muted-foreground">{months.length-usable.length} bulan belum memiliki nilai yang bisa ditampilkan, bukan nol.</p>}
     {current&&<div id="trend-point-detail" className="mt-3 space-y-2 rounded-lg border bg-muted/30 p-3 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div aria-live="polite"><p className="font-semibold">{monthLabel(current)} · {labels[metric]}</p><p className="tabular-nums">{formatIdr(current.amounts[metric])}{current.version!==undefined&&<span className="ml-2 text-xs text-muted-foreground">TB v{current.version}</span>}</p></div>
+        <div aria-live="polite"><p className="font-semibold">{monthLabel(current)} · {labels[metric]}</p><p className="tabular-nums">{formatIdrBillions(current.amounts[metric])}{current.version!==undefined&&<span className="ml-2 text-xs text-muted-foreground">TB v{current.version}</span>}</p></div>
         <Link prefetch={false} href={workspaceHref('/cost-structure',{...baseContext,comparison})} className="text-xs font-medium text-primary hover:underline">Pilih periode ini</Link>
       </div>
       <div>

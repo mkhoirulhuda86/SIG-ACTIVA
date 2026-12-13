@@ -30,9 +30,9 @@ test('N/M, zero, unavailable, and Indonesian currency are visually distinct with
   assert.equal(formatPercent('0','AVAILABLE'),'0,00%');
   assert.equal(formatPercent('12.345','AVAILABLE'),'12,35%');
   assert.equal(formatIdr(null),'—');
-  assert.equal(formatIdr('-1000'),'-Rp\u00a01.000,00');
-  assert.equal(formatIdr('0'),'Rp\u00a00,00');
-  assert.equal(formatIdr('9007199254740993.12'),'Rp\u00a09.007.199.254.740.993,12');
+  assert.equal(formatIdr('-1000',2),'-Rp\u00a01.000,00');
+  assert.equal(formatIdr('0',2),'Rp\u00a00,00');
+  assert.equal(formatIdr('9007199254740993.12',2),'Rp\u00a09.007.199.254.740.993,12');
 });
 
 test('calculated item remains distinct and context nodes are not commentary targets',()=>{

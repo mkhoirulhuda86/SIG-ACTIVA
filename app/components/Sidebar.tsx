@@ -1,6 +1,6 @@
 'use client';
 
-import { LayoutDashboard, FileText, TrendingUp, Clock, Users, X, ChevronRight, ChevronDown, Layers3, ChartNoAxesCombined } from 'lucide-react';
+import { LayoutDashboard, FileText, TrendingUp, Clock, Users, X, ChevronRight, ChevronDown, Calculator, Layers3, ChartNoAxesCombined } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
@@ -75,7 +75,7 @@ const menuItems: MenuItem[] = [
   { group: 'Financial Accounting', icon: ChartNoAxesCombined, label: 'Balance Monitoring', href: '/balance-monitoring/dashboard', requireAdmin: false, badge: null },
   {
     ...closingMenu,
-    icon: Clock,
+    icon: Calculator,
     disclosureOnly: true,
     requireAdmin: false,
     badge: null,
