@@ -1,3 +1,5 @@
+import type { prepareAnalysisGapReview } from '@/lib/cost-structure/agent/document-evidence/review';
+import type { CompactJournalResult } from '@/lib/cost-structure/agent/document-evidence/sap-compact';
 export type NodeType = 'COMPANY' | 'ANALYSIS_BASIS' | 'COST_GROUP' | 'NATURE' | 'COA' | 'CALCULATED_ITEM';
 
 export type SuggestedParetoDriver = {
@@ -45,6 +47,8 @@ export type Commentary = {
 };
 
 export type AnalysisResponse = {
+  gapReview?:ReturnType<typeof prepareAnalysisGapReview>;
+  journalProof?:{status:string;accounts:CompactJournalResult[]}|null;
   kind?: string;
   status?: string;
   comparisonType?: string;

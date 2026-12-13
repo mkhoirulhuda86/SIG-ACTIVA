@@ -61,6 +61,27 @@ if($null -ne $tbEntry){
   Write-Warning 'TB adapter not ready; existing HPP and Settlement remain available.'
  }
 }
+# Optional evidence adapter: local-only installation, immutable file hashes, no commands from the server.
+$documentCapability=$false
+$documentEntry=$catalog.handlers.PSObject.Properties['COST_TB_DOCUMENT_EVIDENCE']
+if($null -ne $documentEntry){
+ try{
+  $ev=$documentEntry.Value
+  if($uri.AbsoluteUri -cne 'https://sigactiva.vercel.app/' -or $PreviewBypassFile -or -not $TokenFile -or -not $SapProfilePath -or $ev.mode -cne 'SAP_LIVE'){throw 'EVIDENCE_SCOPE'}
+  $evidenceDir=Join-Path $PSScriptRoot 'document-evidence'
+  foreach($name in @('collect.py','normal_save.py','Export-DocumentEvidence.vbs')){
+   $file=Get-Item -LiteralPath (Join-Path $evidenceDir $name)
+   $pin=$ev.hashes.PSObject.Properties[$name]
+   if($null -eq $pin -or [string]$pin.Value -cnotmatch '^[a-f0-9]{64}$' -or $file.PSIsContainer -or
+     ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+     (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$pin.Value){throw 'EVIDENCE_HASH'}
+  }
+  if(-not [IO.Path]::IsPathFullyQualified([string]$ev.pythonPath)){throw 'EVIDENCE_PYTHON'}
+  $evidencePython=(Resolve-Path -LiteralPath ([string]$ev.pythonPath)).Path
+  if([IO.Path]::GetFileName($evidencePython) -ine 'python.exe' -or -not (Test-Path -LiteralPath $evidencePython -PathType Leaf)){throw 'EVIDENCE_PYTHON'}
+  $documentCapability=$true
+ }catch{Write-Warning 'Bukti jurnal belum siap; modul lain tetap tersedia.'}
+}
 if($SaveToken -and -not $TokenFile){throw 'Specify TokenFile when saving a token.'}
 if($SaveToken){
  $secure=Read-Host 'Agent token' -AsSecureString
@@ -83,6 +104,7 @@ if($PreviewBypassFile){
 }
 function Send-Request($payload){
  $payload.protocol=1
+ if($documentCapability){$payload.documentEvidenceCapable=$true}
  $payload.tbCompactCapable=$tbCompactCapable
  $payload.tbArchiveCapable=$tbCompactCapable
  $payload.tbRevisionCapable=$tbCompactCapable
@@ -120,7 +142,7 @@ if($settlementOn -and (-not $TokenFile -or $uri.AbsoluteUri -cne 'https://sigact
  -not [IO.Path]::IsPathFullyQualified($SettlementConfigPath) -or -not [IO.Path]::IsPathFullyQualified($SettlementWorkRoot))){
  throw 'Settlement requires the approved production origin, stored token, and local configuration.'
 }
-$requiresSap=$tbCapable -or $settlementOn -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')
+$requiresSap=$documentCapability -or $tbCapable -or $settlementOn -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')
 if($requiresSap -and -not $SapProfilePath){throw 'Provide -SapProfilePath for SAP extraction.'}
 function Read-LocalSapProfile {
  if(-not (Test-Path -LiteralPath $SapProfilePath -PathType Leaf)){return $null}
@@ -131,6 +153,85 @@ function Read-LocalSapProfile {
  if($candidate.openOnDemand -isnot [bool]){throw 'Invalid local SAP profile.'}
  return $candidate
 }
+function Close-SigSavedEvidenceWorkbook([string]$target){
+
+$ErrorActionPreference='Stop'
+$target=[IO.Path]::GetFullPath($target)
+if (-not ('SigEvidenceExcel' -as [type])) {
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class SigEvidenceExcel {
+    private delegate bool EnumProc(IntPtr window, IntPtr state);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc visit, IntPtr state);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumProc visit, IntPtr state);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+    [DllImport("oleacc.dll")] private static extern int AccessibleObjectFromWindow(IntPtr window, uint id, ref Guid iid,
+      [MarshalAs(UnmanagedType.Interface)] out object model);
+    private static string WindowClass(IntPtr window) {
+        var name = new StringBuilder(128);
+        GetClassName(window, name, name.Capacity);
+        return name.ToString();
+    }
+    public static IntPtr[] Documents() {
+        var list = new List<IntPtr>();
+        EnumWindows((window, state) => {
+            if (WindowClass(window) == "XLMAIN") EnumChildWindows(window, (child, ignored) => {
+                if (WindowClass(child) == "EXCEL7") list.Add(child);
+                return true;
+            }, IntPtr.Zero);
+            return true;
+        }, IntPtr.Zero);
+        return list.ToArray();
+    }
+    public static object Model(IntPtr window) {
+        if (WindowClass(window) != "EXCEL7") return null;
+        var iid = new Guid("00020400-0000-0000-C000-000000000046");
+        object model;
+        return AccessibleObjectFromWindow(window, unchecked((uint)-16), ref iid, out model) == 0 ? model : null;
+    }
+}
+'@
+}
+$inaccessible=$false
+for ($attempt=0; $attempt -lt 3; $attempt++) {
+    $inaccessible=$false
+    try { $active=[Runtime.InteropServices.Marshal]::GetActiveObject('Excel.Application') } catch { $active=$null }
+    $sources= @()
+    if ($active) { $sources+=@($active) }
+    foreach ($window in [SigEvidenceExcel]::Documents()) {
+        try {
+            $model=[SigEvidenceExcel]::Model($window)
+            if ($model) { $sources+=@($model.Application) } else { $inaccessible=$true }
+        } catch { $inaccessible=$true }
+    }
+    foreach ($excel in $sources) {
+        try {
+            $books=$excel.Workbooks
+            for ($i=1; $i -le $books.Count; $i++) {
+                $book=$books.Item($i)
+                $path=[string]$book.FullName
+                if (-not [IO.Path]::IsPathRooted($path)) { continue }
+                if (-not [string]::Equals([IO.Path]::GetFullPath($path),$target,[StringComparison]::OrdinalIgnoreCase)) { continue }
+                if (-not $book.Saved) { return 4 }
+                $book.Close($false)
+                for ($j=1; $j -le $books.Count; $j++) {
+                    $current=[string]$books.Item($j).FullName
+                    if ([string]::Equals($current,$target,[StringComparison]::OrdinalIgnoreCase)) { return 5 }
+                }
+                return 0
+            }
+        } catch { $inaccessible=$true }
+    }
+    if ($attempt -lt 2) { Start-Sleep -Milliseconds 350 }
+}
+if ($inaccessible) { return 5 }
+return 3
+
+}
+
 function Write-Status([string]$state,[bool]$sapLoginNeeded=$false){
  $status=@{state=$state;updatedUtc=[DateTime]::UtcNow.ToString('o');lastContactUtc=$script:lastContact;sapLoginNeeded=$sapLoginNeeded}
  $swap=$statusPath+'.tmp'
@@ -210,7 +311,41 @@ try{
     $null=Heartbeat 'RUNNING'
     try{
      $entry=$catalog.handlers.PSObject.Properties[[string]$job.kind]
-     if($job.kind -ceq 'COST_TB_EXTRACT'){
+     if($job.kind -ceq 'COST_TB_DOCUMENT_EVIDENCE'){
+      if(-not $documentCapability){throw 'INVALID_OUTPUT'}
+      $state=Get-SapReadiness
+      if($state -ne 'READY'){throw 'SAP_DEFER'}
+      if(Test-Path -LiteralPath $requestPath -PathType Leaf){throw 'INVALID_OUTPUT'}
+      $job.parameters | ConvertTo-Json -Depth 12 -Compress | Set-Content -LiteralPath $requestPath -Encoding UTF8
+      $env:TB_TEST_SID=$profile.system
+      $env:TB_TEST_CLIENT=$profile.client
+      $env:TB_TEST_USER=$profile.sapUser
+      $argsEvidence=@('-B',('"'+(Join-Path $evidenceDir 'collect.py')+'"'),'--request',('"'+$requestPath+'"'),'--result',('"'+$resultPath+'"'))
+      try{$cp=Start-Process -FilePath $evidencePython -ArgumentList $argsEvidence -PassThru -WindowStyle Hidden}
+      finally{
+       Remove-Item Env:TB_TEST_SID,Env:TB_TEST_CLIENT,Env:TB_TEST_USER -ErrorAction SilentlyContinue
+      }
+      $watch=[Diagnostics.Stopwatch]::StartNew()
+      try{
+       while(-not $cp.WaitForExit(12000)){
+        if($watch.Elapsed.TotalMinutes -ge 28){throw 'SCRIPT_TIMEOUT'}
+        try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}
+       }
+       if($cp.ExitCode -ne 0){throw 'SCRIPT_FAILED'}
+      }finally{if(-not $cp.HasExited){try{$cp.Kill()}catch{}};$cp.Dispose()}
+      if(-not (Test-Path -LiteralPath $resultPath -PathType Leaf) -or (Get-Item -LiteralPath $resultPath).Length -gt 256KB){throw 'INVALID_OUTPUT'}
+      $result=Get-Content -LiteralPath $resultPath -Raw -Encoding UTF8 | ConvertFrom-Json
+      if($result.format -cne 'SIG_FBL3N_JOURNAL_V1'){throw 'INVALID_OUTPUT'}
+      # This is a fresh per-job directory; never enumerate or close user workbooks by name alone.
+      $cleanupPath=Join-Path $jobDir 'excel-cleanup.log'
+      foreach($xml in (Get-ChildItem -LiteralPath $jobDir -File -Filter 'SIG-FBL3N-*.XML' -ErrorAction SilentlyContinue)){
+       if($xml.Name -cnotmatch '^SIG-FBL3N-\d{6,10}-\d{6}-[0-9a-f]{12}\.XML$' -or
+          ($xml.Attributes -band [IO.FileAttributes]::ReparsePoint)){continue}
+       try{$closed=Close-SigSavedEvidenceWorkbook $xml.FullName}catch{$closed=5}
+       $label=switch($closed){0{'CLOSED'} 3{'NOT_OPEN'} 4{'UNSAVED_LEFT_OPEN'} default{'UNVERIFIED'}}
+       try {Add-Content -LiteralPath $cleanupPath -Value ($xml.Name+' '+$label) -Encoding UTF8} catch {}
+      }
+     }elseif($job.kind -ceq 'COST_TB_EXTRACT'){
       if(-not $tbCapable){throw 'INVALID_OUTPUT'}
       $tb=$job.parameters
       $plan=$tb.PSObject.Properties['compactPlan']

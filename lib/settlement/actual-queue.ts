@@ -1,3 +1,5 @@
+import { documentEvidenceRuntime } from '../cost-structure/agent/document-evidence/runtime-config';
+import { evidenceSlotActive } from '../cost-structure/agent/document-evidence/lifecycle';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/prisma';
 import { AgentError, secret, sha } from '@/lib/hpp/agent-server';
@@ -98,6 +100,8 @@ export async function claimActual(cfg:ActualConfig){
       const [device]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices
         WHERE id=${cfg.deviceId} AND "revokedAt" IS NULL FOR UPDATE`;
       if(!device)return null;
+      const evidence=documentEvidenceRuntime();
+      if(evidence?.device===cfg.deviceId&&await evidenceSlotActive(tx,evidence.device))return null;
       const state=await actualDesktopState(tx,cfg);
       if(state.active||!state.oldest)return null;
       // The same transaction already owns the paired device lock. A direct
