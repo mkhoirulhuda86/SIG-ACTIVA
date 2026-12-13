@@ -116,3 +116,43 @@ previous release as rollback reference.
   recovery and navigation changes; not a blanket validation of all active
   module workflows. Do not merge without representative authenticated checks,
   before/after timings, and a verified deployment/rollback plan.
+
+## Follow-through: recovery on four additional surfaces
+
+- **Proses Closing / Update Cycle SAP:** History and Master restore failed
+  reads in the same scope. New selections cannot display older period
+  responses. If a write has an uncertain outcome the interface points to
+  History; it never reissues the write automatically.
+- **Fluktuasi OI/EXP Overview and Detail:** Distinguish unavailable, stale,
+  partial and denied responses. Read retries keep the selected period; the
+  existing accounting math and permissions are unchanged.
+- **HPP Data Management and SAP Sync:** Distinguish unavailable, empty and
+  denied reads; retry in the same year. No agent command is retried
+  automatically. This does not change the Desktop Agent or its scripts.
+- **Balance Data Management:** Read recovery retains the applicable
+  cursor and committed filter. Obsolete responses cannot cross tabs or
+  periods; denied access clears the prior snapshot. No execution on a real
+  ledger or import dataset was needed to check these UI states.
+
+Implementation follows UI/UX Pro Max guidance for explicit feedback, dense
+layout, stable focus, and reduced motion. Keep the existing SIG colors,
+navigation structure, chart libraries, permissions and report definitions;
+do not introduce new motion libraries or duplicate calculation paths.
+The cited agent browser checks use mocked data. They do not establish the
+production `<=10s` target, live export parity, or SAP job integrity.
+
+Release stays gated on representative authenticated checks, role and export
+parity, timing/IO evidence, and exact commit CI and deployment. Return the
+Preview branch to its previous known-good commit by a reviewed revert if this
+packet regresses. Production remains on its verified prior deployment; no
+database changes are required.
+
+Local follow-through checks: 449 accounting tests, 62 HPP tests and 3 OI
+report-read tests passed. Existing HPP Review assertions remain intact;
+the test harness now supplies the new read hook like the browser does.
+Balance separately passed 21 existing regression tests and frozen-source
+Chromium at 375 and 1440 px, including identical GET retry, stale response
+isolation, 403 clearing, and valid empty states, with zero POSTs. Closing,
+OI/EXP and HPP passed scoped Chromium fixture checks on mobile and/or
+desktop as documented by each workstream. Live authenticated tests remain
+separate.

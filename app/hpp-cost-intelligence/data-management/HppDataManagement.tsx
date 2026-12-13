@@ -3,22 +3,25 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { FileSpreadsheet, RefreshCw, CheckCircle2, LoaderCircle, History, UploadCloud } from 'lucide-react';
 import { toast } from 'sonner';
-import { AnimatedCount, HppLoadingBar, HppSkeleton, useHppReveal } from '../HppUx';
+import { AnimatedCount, HppLoadingBar, useHppReveal } from '../HppUx';
+import { WorkspaceFeedback } from '@/app/components/ui/workspace-feedback';
 import styles from '../dashboard.module.css';
 import { IMPORT_MONTHS, MAX_FILE_BYTES, MAX_IMPORT_ROWS, parseImportGrid, type ImportWorkbook, type PeriodPlan } from '@/lib/hpp/import-model';
 
 type Preview={year:number;hash:string;count:number;periods:PeriodPlan[]};
 type HistoryRow={id:number;fiscalYear:number;fiscalPeriod:number;revision:number;sourceType:string;sourceName:string|null;sourceSha256:string|null;correctionNote:string|null;createdAt:string;publishedAt:string|null;isCurrent:boolean;createdBy:{name:string}|null;_count:{observations:number}};
 type History={year:number|null;years:number[];history:HistoryRow[];truncated:boolean};
-const btn='inline-flex items-center justify-center gap-2 rounded-md border border-border px-3 py-2 text-xs font-semibold transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40';
+const btn='inline-flex min-h-11 items-center justify-center gap-2 rounded-md border border-border px-3 py-2 text-xs font-semibold transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-40';
 const muted='text-xs text-muted-foreground';
 const panel=styles.panel+' min-w-0 rounded-xl border border-border bg-card p-4 shadow';
 const actionLabel:Record<PeriodPlan['action'],string>={new:'Baru',unchanged:'Identik',correction:'Koreksi',blocked:'Diblokir',empty:'Kosong'};
 const actionStyle:Record<PeriodPlan['action'],string>={new:'bg-blue-50 text-blue-800',unchanged:'bg-slate-100 text-slate-700',correction:'bg-amber-100 text-amber-900',blocked:'bg-red-100 text-red-800',empty:'bg-slate-100 text-slate-600'};
 function dateLabel(value:string|null){return value?new Date(value).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB':'—';}
-async function api(body?:unknown,year?:number):Promise<unknown>{
+class HistoryAccessError extends Error {}
+async function api(body?:unknown,year?:number,signal?:AbortSignal):Promise<unknown>{
   const url='/api/hpp/import'+(year===undefined?'':'?year='+year);
-  const res=await fetch(url,body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'});
+  const res=await fetch(url,body===undefined?{cache:'no-store',signal}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'});
+  if(body===undefined&&(res.status===401||res.status===403))throw new HistoryAccessError();
   const data=await res.json();
   if(!res.ok)throw new Error(data.error||'Permintaan gagal');
   return data;
@@ -28,18 +31,30 @@ export default function HppDataManagement(){
   const [preview,setPreview]=useState<Preview|null>(null),[selection,setSelection]=useState<number[]>([]);
   const [reason,setReason]=useState(''),[confirmed,setConfirmed]=useState(false);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
-  const [history,setHistory]=useState<History|null>(null),[historyError,setHistoryError]=useState(''),[historyBusy,setHistoryBusy]=useState(true);
+  const [history,setHistory]=useState<History|null>(null),[historyError,setHistoryError]=useState<'access'|'read'|null>(null),[historyBusy,setHistoryBusy]=useState(true);
+  const [requestedYear,setRequestedYear]=useState<number|undefined>();
+  const [snapshotQueryYear,setSnapshotQueryYear]=useState<number|undefined>();
   const root=useRef<HTMLDivElement>(null);
   useHppReveal(root,preview!==null);
   const [operation,setOperation]=useState<'preview'|'publish'|null>(null);
-  const input=useRef<HTMLInputElement>(null),historyRequest=useRef(0);
+  const input=useRef<HTMLInputElement>(null),historyRequest=useRef<AbortController|null>(null);
   const loadHistory=useCallback(async(year?:number)=>{
-    const id=++historyRequest.current;setHistoryBusy(true);setHistoryError('');
-    try{const result=await api(undefined,year) as History;if(id===historyRequest.current)setHistory(result);}
-    catch(e){if(id===historyRequest.current)setHistoryError(e instanceof Error?e.message:'Histori gagal dimuat');}
-    finally{if(id===historyRequest.current)setHistoryBusy(false);}
+    historyRequest.current?.abort();
+    const request=new AbortController();historyRequest.current=request;
+    setRequestedYear(year);setHistoryBusy(true);
+    try{
+      const result=await api(undefined,year,request.signal) as History;
+      if(request.signal.aborted)return;
+      if(!Array.isArray(result?.history)||!Array.isArray(result.years)||(year!==undefined&&result.year!==year))throw new Error('Unexpected history response');
+      setHistory(result);setSnapshotQueryYear(year);setHistoryError(null);
+    }catch(e){
+      if(request.signal.aborted)return;
+      if(e instanceof HistoryAccessError){setHistory(null);setHistoryError('access');}
+      else setHistoryError('read');
+    }finally{if(!request.signal.aborted)setHistoryBusy(false);}
   },[]);
-  useEffect(()=>{const t=window.setTimeout(()=>void loadHistory(),0);return()=>{window.clearTimeout(t);historyRequest.current++;};},[loadHistory]);
+  useEffect(()=>{const t=window.setTimeout(()=>void loadHistory(),0);return()=>{window.clearTimeout(t);historyRequest.current?.abort();};},[loadHistory]);
+  const currentHistory=history&&snapshotQueryYear===requestedYear?history:null;
   const selectedPlans=preview?.periods.filter(p=>selection.includes(p.period))??[];
   const corrections=selectedPlans.filter(p=>p.action==='correction');
   const eligible=preview?.periods.filter(p=>p.action==='new'||p.action==='correction')??[];
@@ -130,11 +145,11 @@ export default function HppDataManagement(){
       <button type="button" className={btn+' mt-3 bg-primary/10'} disabled={busy||selection.length===0||(corrections.length>0&&(!confirmed||reason.trim().length<5))} onClick={()=>void publish()}>{operation==='publish'&&<LoaderCircle size={15} className="animate-spin motion-reduce:animate-none"/>}{operation==='publish'?'Mempublikasikan…':'Publikasikan '+selection.length+' periode'}</button>
     </section>}
     <section id="hpp-step-4" data-hpp-reveal className={panel+" scroll-mt-24"}>
-      <div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="font-semibold text-base">04 / Histori publikasi</h2><p className={muted}>Versi aktif dan historis, pengguna, sumber, waktu dan alasan koreksi.</p></div><div className="flex items-center gap-2"><select aria-label="Tahun histori" className="rounded border border-border p-2 text-xs" value={history?.year??''} disabled={historyBusy} onChange={e=>void loadHistory(e.target.value?Number(e.target.value):undefined)}><option value="">Tahun terbaru</option>{[...new Set([...(history?.years??[]),...(history?.year?[history.year]:[])])].sort((a,b)=>b-a).map(y=><option key={y} value={y}>{y}</option>)}</select><button className={btn} type="button" disabled={historyBusy} onClick={()=>void loadHistory(history?.year??undefined)}><RefreshCw size={14} className={historyBusy?'animate-spin motion-reduce:animate-none':undefined}/>Refresh</button></div></div>
-      {historyError&&<p role="alert" className="mt-2 text-xs text-red-700">{historyError}</p>}
-      {history?.truncated&&<p className="mt-2 text-xs text-amber-800">Menampilkan 500 versi terbaru pada tahun terpilih.</p>}
-      <div className="mt-3 overflow-x-auto"><table className="w-full border-collapse text-xs"><thead className="bg-muted"><tr>{['Periode','Versi','Status','Jumlah','Sumber','Pengguna','Publikasi','Alasan koreksi'].map(s=><th key={s} className="p-2 text-left">{s}</th>)}</tr></thead><tbody>{history?.history.map(h=><tr key={h.id} className="border-b border-border"><td className="p-2 whitespace-nowrap">{IMPORT_MONTHS[h.fiscalPeriod-1]} {h.fiscalYear}</td><td className="p-2">v{h.revision}</td><td className="p-2"><span className={'rounded px-2 py-1 '+(h.isCurrent?'bg-green-100 text-green-800':'bg-muted')}>{h.isCurrent?'Aktif':h.publishedAt?'Historis':'Belum publikasi'}</span></td><td className="p-2 tabular-nums">{h._count.observations}</td><td className="p-2 break-all" title={h.sourceSha256??''}>{h.sourceName??h.sourceType}</td><td className="p-2">{h.createdBy?.name??'—'}</td><td className="p-2 whitespace-nowrap">{dateLabel(h.publishedAt)}</td><td className="p-2 break-words">{h.correctionNote??'—'}</td></tr>)}</tbody></table></div>
-      {historyBusy&&!history?<HppSkeleton kind="table" label="Memuat histori publikasi…"/>:!history?.history.length&&<p className={muted+' py-5 text-center'}>{historyError?'Histori belum dapat dimuat.':'Belum ada histori yang dapat ditampilkan.'}</p>}
+      <div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="font-semibold text-base">04 / Histori publikasi</h2><p className={muted}>Versi aktif dan historis, pengguna, sumber, waktu dan alasan koreksi.</p></div><div className="flex items-center gap-2"><select aria-label="Tahun histori" className="min-h-11 rounded border border-border p-2 text-xs" value={requestedYear??''} disabled={historyBusy} onChange={e=>void loadHistory(e.target.value?Number(e.target.value):undefined)}><option value="">Tahun terbaru</option>{[...new Set([...(history?.years??[]),...(history?.year?[history.year]:[]),...(requestedYear?[requestedYear]:[])])].sort((a,b)=>b-a).map(y=><option key={y} value={y}>{y}</option>)}</select><button className={btn} type="button" disabled={historyBusy} onClick={()=>void loadHistory(requestedYear)}><RefreshCw size={14} className={historyBusy?'animate-spin motion-reduce:animate-none':undefined}/>Perbarui histori</button></div></div>
+      {historyError==='access'?<WorkspaceFeedback kind="error" className="mt-3" title="Akses histori HPP tidak tersedia" description="Masuk kembali atau hubungi administrator jika akses masih ditolak."/>:historyError==='read'&&<WorkspaceFeedback kind="error" className="mt-3" title="Histori HPP tidak dapat dimuat" description={currentHistory?'Menampilkan hasil terakhir untuk pilihan ini. Perbarui untuk melihat data terbaru.':'Data untuk pilihan tahun ini tidak ditampilkan sebelum permintaan berhasil.'} action={historyBusy?undefined:{label:'Coba lagi',onClick:()=>void loadHistory(requestedYear)}}/>}
+      {historyBusy&&!currentHistory&&<WorkspaceFeedback kind="loading" className="mt-3" title="Memuat histori publikasi…"/>}
+      {currentHistory?.truncated&&<p className="mt-2 text-xs text-amber-800">Menampilkan 500 versi terbaru pada tahun terpilih.</p>}
+      {currentHistory?.history.length?<div className="mt-3 overflow-x-auto focus-visible:outline-2 focus-visible:outline-primary" tabIndex={0} role="region" aria-label="Tabel histori publikasi HPP"><table className="w-full border-collapse text-xs"><thead className="bg-muted"><tr>{['Periode','Versi','Status','Jumlah','Sumber','Pengguna','Publikasi','Alasan koreksi'].map(s=><th key={s} className="p-2 text-left">{s}</th>)}</tr></thead><tbody>{currentHistory.history.map(h=><tr key={h.id} className="border-b border-border"><td className="p-2 whitespace-nowrap">{IMPORT_MONTHS[h.fiscalPeriod-1]} {h.fiscalYear}</td><td className="p-2">v{h.revision}</td><td className="p-2"><span className={'rounded px-2 py-1 '+(h.isCurrent?'bg-green-100 text-green-800':'bg-muted')}>{h.isCurrent?'Aktif':h.publishedAt?'Historis':'Belum publikasi'}</span></td><td className="p-2 tabular-nums">{h._count.observations}</td><td className="p-2 break-all" title={h.sourceSha256??''}>{h.sourceName??h.sourceType}</td><td className="p-2">{h.createdBy?.name??'—'}</td><td className="p-2 whitespace-nowrap">{dateLabel(h.publishedAt)}</td><td className="p-2 break-words">{h.correctionNote??'—'}</td></tr>)}</tbody></table></div>:currentHistory&&!historyError&&!historyBusy?<WorkspaceFeedback kind="empty" className="mt-3" title="Belum ada histori publikasi" description="Versi yang dipublikasikan untuk pilihan tahun ini akan muncul di sini."/>:null}
     </section>
   </div>;
 }

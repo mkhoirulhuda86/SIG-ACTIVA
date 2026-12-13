@@ -1,9 +1,12 @@
 'use client';
 
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import { acceptsSheetRows, readReportJson, readSupplement, type SupplementalSource } from './report-read';
+import { ReportFeedback, useOiReportRead } from './report-feedback';
+import { WorkspaceFeedback } from '../components/ui/workspace-feedback';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
 import dynamic from 'next/dynamic';
-import { Activity, TrendingUp } from 'lucide-react';
+import { Activity } from 'lucide-react';
 import { gsap } from 'gsap';
 import { animate, stagger } from 'animejs';
 import { Bar as ChartBar } from 'react-chartjs-2';
@@ -42,7 +45,7 @@ function PageSkeleton({ isMobileSidebarOpen, setMobileSidebar }: { isMobileSideb
       <div className={`fixed inset-y-0 left-0 z-50 w-64 transform transition-transform duration-300 ${isMobileSidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}>
         <Sidebar onClose={() => setMobileSidebar(false)} />
       </div>
-      <div className="flex-1 lg:ml-64 flex flex-col min-h-0">
+      <div className="min-w-0 flex-1 lg:ml-64 flex flex-col min-h-0">
         <Header title="Overview Fluktuasi OI/EXP" subtitle="Memuat data…" onMenuClick={() => setMobileSidebar(true)} />
         <div ref={skeletonRef} className="flex-1 overflow-y-auto overscroll-contain p-2 space-y-2">
           <Card className="sk-card shadow-sm border border-blue-100 bg-[#eef5ff]">
@@ -600,7 +603,6 @@ const buildOverviewChartOptions = (isCompact: boolean, labelPrev: string, labelC
 // ─── Main Component ────────────────────────────────────────────────────────────
 export default function OverviewFluktuasiPage() {
   const [records, setRecords]                   = useState<ParsedRecord[]>([]);
-  const [loading, setLoading]                   = useState(true);
   const [isMobileSidebarOpen, setMobileSidebar] = useState(false);
   const [isCompact, setIsCompact]               = useState(false);
   const [frameAccountsFromRekap, setFrameAccountsFromRekap] = useState<Record<FrameKey, Set<string>>>(EMPTY_FRAME_ACCOUNT_MAP);
@@ -612,28 +614,16 @@ export default function OverviewFluktuasiPage() {
   const [compPeriodeRaw, setCompPeriodeRaw] = useState<string>('');
 
   // ── Load data ──────────────────────────────────────────────────────────────
-  const loadData = useCallback(() => {
-    // Basis klasifikasi dari tabel akun-periode + reason dari rekap-amounts.
-    Promise.all([
-      fetch('/api/fluktuasi/akun-periodes').then((r) => r.json()),
-      fetch('/api/fluktuasi/rekap-amounts')
-        .then((r) => r.json())
-        .catch(() => ({ success: false, data: [] as RekapReasonRecord[] })),
-      fetch('/api/fluktuasi')
-        .then((r) => r.json())
-        .catch(() => ({ success: false, data: { rekapSheetData: null } } as RekapGroupResponse)),
-      fetch('/api/fluktuasi/keywords')
-        .then((r) => r.json())
-        .catch(() => ({ success: false, data: [] as KeywordRule[] })),
-    ])
-      .then(async ([akunData, rekapData, rekapGroupData, kwResp]: [
-        { success: boolean; data: AkunPeriodeRecord[] },
-        { success: boolean; data: RekapReasonRecord[] },
-        RekapGroupResponse,
-        { success?: boolean; data?: KeywordRule[] },
-      ]) => {
+  const readSnapshot = useCallback(async (signal: AbortSignal, issues: Set<SupplementalSource>) => {
+    const [akunData, rekapData, rekapGroupData, kwResp] = await Promise.all([
+      readReportJson<AkunPeriodeRecord[]>('/api/fluktuasi/akun-periodes', signal, Array.isArray),
+      readSupplement(() => readReportJson<RekapReasonRecord[]>('/api/fluktuasi/rekap-amounts', signal, Array.isArray), 'Rekap dan penjelasan', issues, []),
+      readSupplement(() => readReportJson<RekapGroupResponse['data']>('/api/fluktuasi', signal,
+        v => v === null || (!!v && typeof v === 'object' && Object.hasOwn(v, 'rekapSheetData'))),
+        'Snapshot rekap', issues, { rekapSheetData: null }),
+      readSupplement(() => readReportJson<KeywordRule[]>('/api/fluktuasi/keywords', signal, Array.isArray), 'Aturan klasifikasi', issues, []),
+    ]);
         const groupedAccounts = buildFrameAccountsFromRekap(rekapGroupData);
-        setFrameAccountsFromRekap(groupedAccounts);
 
         // Build: klasifikasi result -> allowed account codes (from master keyword restrictions)
         const scope = new Map<string, Set<string>>();
@@ -651,9 +641,6 @@ export default function OverviewFluktuasiPage() {
             scope.set(result, existing);
           }
         }
-        setKlasifikasiScopeMap(scope);
-
-        if (!akunData.success || !Array.isArray(akunData.data)) return;
 
         const reasonMap = new Map<string, { amount?: number; reasonMoM: string; reasonYoY: string; reasonYtD: string }>();
         if (rekapData?.success && Array.isArray(rekapData.data)) {
@@ -683,65 +670,59 @@ export default function OverviewFluktuasiPage() {
 
         const accountsToFetch = [...sourceRowsByAccount.keys()];
         if (accountsToFetch.length > 0) {
-          try {
-            const res = await fetch(`/api/fluktuasi/sheet-rows?accountCodes=${encodeURIComponent(accountsToFetch.join(','))}`);
-            if (res.ok) {
-              const data = await res.json();
-              if (data?.success && Array.isArray(data.data)) {
-                for (const rec of data.data as Array<{ accountCode?: string; rows?: Record<string, unknown>[] }>) {
-                  const accountCode = String(rec.accountCode ?? '').trim();
-                  if (!accountCode || !Array.isArray(rec.rows)) continue;
+          const sheet = await readSupplement(() =>
+            readReportJson<Array<{ accountCode: string; rows: Record<string, unknown>[] }>>(
+              `/api/fluktuasi/sheet-rows?accountCodes=${encodeURIComponent(accountsToFetch.join(','))}`, signal, acceptsSheetRows),
+            'Rincian transaksi', issues, []);
+          for (const rec of sheet.data) {
+            const accountCode = String(rec.accountCode ?? '').trim();
+            if (!accountCode || !Array.isArray(rec.rows)) continue;
 
-                  const numeric = accountCode.match(/^(\d{5,})/)?.[1];
-                  accountsWithSheetRows.add(accountCode);
-                  if (numeric) accountsWithSheetRows.add(numeric);
+            const numeric = accountCode.match(/^(\d{5,})/)?.[1];
+            accountsWithSheetRows.add(accountCode);
+            if (numeric) accountsWithSheetRows.add(numeric);
 
-                  // Get klasifikasi parts from akun-periodes for this account (fallback for unclassified rows)
-                  const akunRows = sourceRowsByAccount.get(accountCode) ?? [];
-                  const periodeKlasiMap = new Map<string, string>();
-                  for (const r of akunRows) {
-                    periodeKlasiMap.set(r.periode, String(r.klasifikasi ?? '').trim());
-                  }
+            // Get klasifikasi parts from akun-periodes for this account (fallback for unclassified rows)
+            const akunRows = sourceRowsByAccount.get(accountCode) ?? [];
+            const periodeKlasiMap = new Map<string, string>();
+            for (const r of akunRows) {
+              periodeKlasiMap.set(r.periode, String(r.klasifikasi ?? '').trim());
+            }
 
-                  for (const row of rec.rows) {
-                    const rawKlasifikasi = String(row['__klasifikasi'] ?? '').trim();
-                    const periode        = String(row['__periode']     ?? '').trim();
-                    const amount         = Number(row['__amount']      ?? 0);
-                    if (!periode || amount === 0) continue;
+            for (const row of rec.rows) {
+              const rawKlasifikasi = String(row['__klasifikasi'] ?? '').trim();
+              const periode        = String(row['__periode']     ?? '').trim();
+              const amount         = Number(row['__amount']      ?? 0);
+              if (!periode || amount === 0) continue;
 
-                    let klasifikasi = rawKlasifikasi;
+              let klasifikasi = rawKlasifikasi;
 
-                    // Re-apply keywords if __klasifikasi is empty
-                    if (!klasifikasi && kwResp?.data?.length) {
-                      const rawText   = String(row['__klasifikasi_raw'] ?? '').trim();
-                      const docnoText = String(row['__docno_raw'] ?? '').trim();
-                      if (rawText) {
-                        klasifikasi = clientMatchKlasifikasi(rawText, docnoText, kwResp.data as KeywordRule[]);
-                      }
-                    }
-
-                    if (!klasifikasi) {
-                      // Fallback: distribute equally to all klasifikasi from akun-periodes
-                      const fallback = periodeKlasiMap.get(periode) ?? '';
-                      const parts = fallback.split(';').map(s => s.trim()).filter(Boolean);
-                      if (parts.length > 0) {
-                        const share = amount / parts.length;
-                        for (const part of parts) {
-                          const key = `${accountCode}|${part}|${periode}`;
-                          sheetRowAmountMap.set(key, (sheetRowAmountMap.get(key) ?? 0) + share);
-                        }
-                      }
-                      continue;
-                    }
-
-                    const key = `${accountCode}|${klasifikasi}|${periode}`;
-                    sheetRowAmountMap.set(key, (sheetRowAmountMap.get(key) ?? 0) + amount);
-                  }
+              // Re-apply keywords if __klasifikasi is empty
+              if (!klasifikasi && kwResp?.data?.length) {
+                const rawText   = String(row['__klasifikasi_raw'] ?? '').trim();
+                const docnoText = String(row['__docno_raw'] ?? '').trim();
+                if (rawText) {
+                  klasifikasi = clientMatchKlasifikasi(rawText, docnoText, kwResp.data as KeywordRule[]);
                 }
               }
+
+              if (!klasifikasi) {
+                // Fallback: distribute equally to all klasifikasi from akun-periodes
+                const fallback = periodeKlasiMap.get(periode) ?? '';
+                const parts = fallback.split(';').map(s => s.trim()).filter(Boolean);
+                if (parts.length > 0) {
+                  const share = amount / parts.length;
+                  for (const part of parts) {
+                    const key = `${accountCode}|${part}|${periode}`;
+                    sheetRowAmountMap.set(key, (sheetRowAmountMap.get(key) ?? 0) + share);
+                  }
+                }
+                continue;
+              }
+
+              const key = `${accountCode}|${klasifikasi}|${periode}`;
+              sheetRowAmountMap.set(key, (sheetRowAmountMap.get(key) ?? 0) + amount);
             }
-          } catch {
-            // best-effort: fallback tetap pakai akun-periodes
           }
         }
 
@@ -790,13 +771,14 @@ export default function OverviewFluktuasiPage() {
           }
         }
 
-        setRecords(expanded);
-      })
-      .catch(console.error)
-      .finally(() => setLoading(false));
+    return () => {
+      setFrameAccountsFromRekap(groupedAccounts);
+      setKlasifikasiScopeMap(scope);
+      setRecords(expanded);
+    };
   }, []);
+  const { state: reportState, load: loadData, loading } = useOiReportRead(readSnapshot);
 
-  useEffect(() => { loadData(); }, [loadData]);
   useEffect(() => {
     const onResize = () => setIsCompact(window.innerWidth < 768);
     onResize();
@@ -804,10 +786,13 @@ export default function OverviewFluktuasiPage() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
   const _fluktuasiDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (_fluktuasiDebounce.current) clearTimeout(_fluktuasiDebounce.current);
+  }, []);
   useRealtimeUpdates(['fluktuasi'], useCallback(() => {
     if (_fluktuasiDebounce.current) clearTimeout(_fluktuasiDebounce.current);
     _fluktuasiDebounce.current = setTimeout(loadData, 400);
-  }, [loadData]));;
+  }, [loadData]));
 
   const allPeriodes = useMemo(() => {
     const periodeSet = new Set<string>();
@@ -1145,25 +1130,22 @@ export default function OverviewFluktuasiPage() {
   // The initial page-entry GSAP timeline already handles first-render animation.
 
   // ── Loading ────────────────────────────────────────────────────────────────
-  if (loading) return <PageSkeleton isMobileSidebarOpen={isMobileSidebarOpen} setMobileSidebar={setMobileSidebar} />;
+  if (loading) return <><div role="status" className="sr-only">Memuat laporan OI/EXP</div><PageSkeleton isMobileSidebarOpen={isMobileSidebarOpen} setMobileSidebar={setMobileSidebar} /></>;
 
   // ── Empty ──────────────────────────────────────────────────────────────────
-  if (records.length === 0) return (
+  if (!reportState.hasSnapshot || records.length === 0) return (
     <div className="flex h-dvh bg-[#f0f4fa] overflow-hidden">
       <div className={`fixed inset-y-0 left-0 z-50 w-64 transform transition-transform duration-300 ${isMobileSidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}>
         <Sidebar onClose={() => setMobileSidebar(false)} />
       </div>
-      <div className="flex-1 lg:ml-64 flex flex-col min-h-0">
+      <div className="min-w-0 flex-1 lg:ml-64 flex flex-col min-h-0">
         <Header title="Overview Fluktuasi OI/EXP" subtitle="Dashboard ringkasan data fluktuasi" onMenuClick={() => setMobileSidebar(true)} />
-        <div className="flex-1 overflow-y-auto overscroll-contain flex items-center justify-center p-8">
-          <Card className="p-10 text-center space-y-4 shadow-lg">
-            <div className="w-20 h-20 rounded-full bg-gradient-to-br from-blue-100 to-blue-200 flex items-center justify-center mx-auto shadow-inner">
-              <TrendingUp size={36} className="text-blue-600" />
-            </div>
-            <p className="text-xl font-bold text-slate-800">Belum ada data fluktuasi</p>
-            <p className="text-sm text-slate-500">Upload file Excel di halaman <strong className="text-blue-600">Fluktuasi OI/EXP</strong> terlebih dahulu</p>
-          </Card>
-        </div>
+        <main className="flex-1 overflow-y-auto overscroll-contain p-3 sm:p-8">
+          {reportState.phase === 'ready'
+            ? <WorkspaceFeedback kind="empty" title="Belum ada data fluktuasi" description="Jika data belum diimpor, buka Fluktuasi OI/EXP."
+                action={{ label: 'Buka Fluktuasi OI/EXP', href: '/fluktuasi-oi' }} />
+            : <ReportFeedback state={reportState} load={() => void loadData()} />}
+        </main>
       </div>
     </div>
   );
@@ -1178,7 +1160,7 @@ export default function OverviewFluktuasiPage() {
         <Sidebar onClose={() => setMobileSidebar(false)} />
       </div>
 
-      <div className="flex-1 lg:ml-64 flex flex-col min-h-0">
+      <div className="min-w-0 flex-1 lg:ml-64 flex flex-col min-h-0">
 
         {/* Header */}
         <Header
@@ -1192,6 +1174,8 @@ export default function OverviewFluktuasiPage() {
           ref={contentRef}
           className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-1.5 sm:p-2 pb-24 sm:pb-2 space-y-2 bg-gradient-to-b from-slate-50 to-[#edf3ff] [padding-bottom:calc(env(safe-area-inset-bottom)+96px)] sm:[padding-bottom:8px]"
         >
+
+          <ReportFeedback state={reportState} load={() => void loadData()} />
 
           {/* 4 Frames: masing-masing 1 histogram gabungan */}
           <Card
@@ -1229,6 +1213,7 @@ export default function OverviewFluktuasiPage() {
                 <div className="overview-chip inline-flex items-center gap-1.5 rounded-md border border-blue-100 bg-[#f4f8ff] px-2 py-1">
                   <span className="text-slate-500 font-semibold uppercase">Periode</span>
                   <select
+                    aria-label="Periode fluktuasi"
                     value={compPeriode}
                     onChange={e => setCompPeriodeRaw(e.target.value)}
                     className="text-[10px] font-semibold border border-blue-200 rounded px-1.5 py-0.5 bg-white text-slate-700 focus:outline-none focus:border-blue-400 transition-colors"
