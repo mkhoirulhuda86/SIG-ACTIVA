@@ -6,6 +6,7 @@ import {productionTbArchiveConfig} from '@/lib/cost-structure/agent/tb-productio
 import {actualConfig} from '@/lib/settlement/actual-queue';
 import {deviceSummary,registerDesktopDevice} from '@/lib/desktop-agent/registry';
 import {hasSafeDesktopAdminDataTarget,isDesktopId} from '@/lib/desktop-agent/admin-data-target';
+import {queueSapLogin,readSapLoginPanel} from '@/lib/desktop-agent/sap-login-server';
 import {adminJobState} from '@/lib/desktop-agent/admin-jobs';
 export const dynamic='force-dynamic';
 export const runtime='nodejs';
@@ -54,13 +55,13 @@ async function snapshots(tx:Prisma.TransactionClient,deviceId:string|null){
 }
 export async function GET(req:NextRequest){
  try{
-  await user(req,false,true);
+  const actor=await user(req,false,true);
   if(!hasSafeDesktopAdminDataTarget())return reply({error:'Monitoring perangkat belum aktif pada lingkungan ini.'},404);
   const deviceId=req.nextUrl.searchParams.get('deviceId');
   if(deviceId!==null&&!isDesktopId(deviceId))throw new AgentError('Perangkat tidak valid.',400);
-  const [devices,jobs]=await Promise.all([prisma.desktopAgentDevice.findMany({select:deviceSummary,orderBy:[{revokedAt:{sort:'asc',nulls:'first'}},{name:'asc'}],take:100}),
-   prisma.$transaction(tx=>snapshots(tx,deviceId),{isolationLevel:'RepeatableRead'})]);
-  return reply({devices,jobs,registrationEnabled:process.env.NEXT_PUBLIC_HPP_AGENT_ENABLED==='true'});
+  const [devices,jobs,login]=await Promise.all([prisma.desktopAgentDevice.findMany({select:deviceSummary,orderBy:[{revokedAt:{sort:'asc',nulls:'first'}},{name:'asc'}],take:100}),
+   prisma.$transaction(tx=>snapshots(tx,deviceId),{isolationLevel:'RepeatableRead'}),readSapLoginPanel(actor.id)]);
+  return reply({devices,jobs,login,registrationEnabled:process.env.NEXT_PUBLIC_HPP_AGENT_ENABLED==='true'});
  }catch(e){return fail(e);}
 }
 export async function POST(req:NextRequest){
@@ -72,6 +73,7 @@ export async function POST(req:NextRequest){
    if(process.env.NEXT_PUBLIC_HPP_AGENT_ENABLED!=='true')throw new AgentError('Registrasi Desktop Agent belum aktif.',404);
    return reply(await registerDesktopDevice(b.name,actor.id),201);
   }
+  if(b.action==='sap-login'&&Object.keys(b).length===2&&isDesktopId(b.deviceId))return reply(await queueSapLogin(b.deviceId,actor.id),202);
   throw new AgentError('Perintah tidak valid.',400);
  }catch(e){return fail(e);}
 }

@@ -120,7 +120,9 @@ if($settlementOn -and (-not $TokenFile -or $uri.AbsoluteUri -cne 'https://sigact
  -not [IO.Path]::IsPathFullyQualified($SettlementConfigPath) -or -not [IO.Path]::IsPathFullyQualified($SettlementWorkRoot))){
  throw 'Settlement requires the approved production origin, stored token, and local configuration.'
 }
-$requiresSap=$tbCapable -or $settlementOn -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')
+. (Join-Path $PSScriptRoot 'RemoteSapLogin.ps1')
+$remoteSapLoginConfigured=$null -ne (Get-RemoteSapLoginConfig)
+$requiresSap=$remoteSapLoginConfigured -or $tbCapable -or $settlementOn -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')
 if($requiresSap -and -not $SapProfilePath){throw 'Provide -SapProfilePath for SAP extraction.'}
 function Read-LocalSapProfile {
  if(-not (Test-Path -LiteralPath $SapProfilePath -PathType Leaf)){return $null}
@@ -143,7 +145,8 @@ function Write-Status([string]$state,[bool]$sapLoginNeeded=$false){
  }
 }
 function Heartbeat([string]$state){
- $reply=Send-Request @{action='heartbeat';state=$state}
+ $sapLoginCapable=$null -ne $script:profile -and $null -ne (Get-RemoteSapLoginConfig)
+ $reply=Send-Request @{action='heartbeat';state=$state;sapLoginCapable=$sapLoginCapable}
  if($reply.ok -ne $true){throw 'HEARTBEAT_REJECTED'}
  $script:lastContact=[DateTime]::UtcNow.ToString('o')
  $queued=$reply.PSObject.Properties['hasQueued']
@@ -181,6 +184,13 @@ try{
    $state=Get-SapReadiness
    $ping=Heartbeat $state
    if(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'pause-agent.flag')){break}
+   $loginCommand=$ping.PSObject.Properties['hasSapLoginCommand']
+   if($state -eq 'WAITING_LOGIN' -and $loginCommand -and $loginCommand.Value -is [bool] -and $loginCommand.Value -and
+      $null -ne $profile -and $null -ne (Get-RemoteSapLoginConfig)){
+    try {
+     if(Invoke-RemoteSapLoginJob){$state=Get-SapReadiness;$ping=Heartbeat $state}
+    } catch {Write-Warning 'Remote SAP login result could not be exchanged; no automatic login retry.'}
+   }
    if($state -eq 'READY'){
     $opened=$false
     if($script:settlementQueued){

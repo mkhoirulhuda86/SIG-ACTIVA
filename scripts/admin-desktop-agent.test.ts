@@ -64,11 +64,11 @@ test('isolated Admin page and API honor signed roles; status reads and registrat
   const result=await status.json();
   assert.deepEqual(result.devices,[{...device,createdAt:device.createdAt.toISOString(),lastSeenAt:device.lastSeenAt.toISOString()}]);
   assert.deepEqual(result.jobs.map((j:{kind:string;state:string})=>[j.kind,j.state]),[['HPP','working'],['TB','complete'],['SETTLEMENT','complete']]);
-  assert.equal('login' in result,false);
+  assert.equal(result.login,null);
   const post=(data:unknown,origin='https://fixture.invalid',session=admin)=>new NextRequest(url,{method:'POST',body:JSON.stringify(data),headers:{cookie:cookie(session),origin,'Content-Type':'application/json'}});
   assert.equal((await POST(post({action:'register',name:'Test'},'https://other.invalid'))).status,403);
   assert.equal((await POST(post({action:'register',name:'Test'},'https://fixture.invalid',user))).status,403);
-  assert.equal((await POST(post({action:'sap-login',deviceId:id}))).status,400);
+  assert.equal((await POST(post({action:'sap-login',deviceId:id}))).status,404);
   assert.equal((await POST(post({action:'register',name:'\u0000test'}))).status,400);
   assert.equal(writes.length,0);
   const accepted=await POST(post({action:'register',name:' Agent trial '}));
@@ -98,6 +98,7 @@ test('Admin preview cannot query Production; jobs retain queue and review distin
  assert.equal(adminJobState('TB','REVIEW',null,new Date(),'KEEP_CURRENT'),'complete');
  assert.equal(adminJobState('SETTLEMENT','UNVERIFIED',null,new Date()),'review');
  const page=readFileSync('app/admin/desktop-agents/DesktopAgentAdmin.tsx','utf8');
- assert.doesNotMatch(page,/sendLogin|Kirim Login SAP|sap-login/);
- assert.match(page,/tombol Login SAP yang sudah ada di Desktop Agent/);
+ assert.match(page,/listing\?\.login&&<td/);
+ assert.match(page,/action:'sap-login',deviceId:confirm.id/);
+ assert.match(page,/disabled=\{busy\|\|inProgress\|\|!sap\}/);
 });

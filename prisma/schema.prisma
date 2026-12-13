@@ -53,6 +53,7 @@ model User {
 
   hppPeriodVersions HppPeriodVersion[] @relation("HppPeriodVersionCreatedBy")
 
+  requestedDesktopSapLogins DesktopAgentSapLogin[]
   costTbAgentJobs CostTbAgentJob[]
 
   costAdjustmentsReviewed CostAdjustment[] @relation("CostAdjustmentReviewedBy")
@@ -1500,6 +1501,8 @@ model DesktopAgentDevice {
   runtimeState String? @db.VarChar(24)
   revokedAt   DateTime?
   jobs HppSyncJob[]
+  sapLoginJobs DesktopAgentSapLogin[]
+  sapLoginPresence DesktopAgentSapLoginPresence?
   costTbAgentJobs CostTbAgentJob[]
 
   @@map("desktop_agent_devices")
@@ -1816,4 +1819,30 @@ model CostTbAgentJob {
 
   @@index([deviceId, createdAt(sort: Desc)], map: "cost_tb_agent_history")
   @@map("cost_tb_agent_jobs")
+}
+
+// Private, feature-flagged Admin Desktop Agent commands.
+model DesktopAgentSapLogin {
+  id          String   @id @db.VarChar(36)
+  deviceId    String   @map("device_id") @db.VarChar(36)
+  requestedBy Int      @map("requested_by")
+  state       String   @default("QUEUED") @db.VarChar(12)
+  outcome     String?  @db.VarChar(32)
+  claimHash   String?  @map("claim_hash") @db.VarChar(64)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt   DateTime @map("expires_at") @db.Timestamptz(6)
+  device      DesktopAgentDevice @relation(fields:[deviceId],references:[id],onDelete:NoAction,onUpdate:NoAction)
+  requester   User @relation(fields:[requestedBy],references:[id],onDelete:NoAction,onUpdate:NoAction)
+
+  @@index([deviceId,createdAt(sort: Desc)],map:"desktop_agent_sap_login_history")
+  @@map("desktop_agent_sap_login")
+}
+
+model DesktopAgentSapLoginPresence {
+  deviceId String   @id @map("device_id") @db.VarChar(36)
+  capable  Boolean
+  checkedAt DateTime @default(now()) @map("checked_at") @db.Timestamptz(6)
+  device DesktopAgentDevice @relation(fields:[deviceId],references:[id],onDelete:NoAction,onUpdate:NoAction)
+
+  @@map("desktop_agent_sap_login_presence")
 }
