@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {tbStagingDatabase, usesTbStagingDatabase} from './tb-staging-database';
 import { advertisedProductionTbCompanies, advertisedProductionTbScopes, availableProductionTbScopes, matchesProductionTbScope, productionTbArchiveConfig, productionTbScopes, tbRuntimeArchiveConfig, TB_PRODUCTION_SCOPE } from './tb-production-release';
 
 const ref = 'qkduwopjxagzcdvzsddf';
@@ -47,6 +48,20 @@ test('Preview is pinned to a separate staging database and private archive', () 
     {SUPABASE_URL:config.SUPABASE_URL}, {DATABASE_URL:config.DATABASE_URL},
     {COST_TB_STAGING_ARCHIVE_ACCESS:''}, {VERCEL_ENV:'production'},
   ]) assert.equal(tbRuntimeArchiveConfig({...stageEnv,...override}),null);
+});
+
+test('existing staging secret never falls back to the Production connection or changes production', () => {
+ const ca='-----BEGIN CERTIFICATE-----\nplaceholder-for-unit-test\n-----END CERTIFICATE-----';
+ const legacy=`postgres://sigactiva_tb_preview.${stage}:unit-test@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres?sslmode=require`;
+ const env={...config, VERCEL_ENV:'preview', COST_TB_PRODUCTION_ENABLED:'false', COST_TB_PRODUCTION_ARCHIVE_ACCESS:'',
+  COST_TB_MULTIPERIOD_STAGING_ENABLED:'true', SUPABASE_URL:`https://${stage}.supabase.co`,
+  COST_TB_PREVIEW_DATABASE_URL:legacy,COST_TB_PREVIEW_DB_CA:ca};
+ assert.equal(tbStagingDatabase(env)?.ca,ca);
+ assert.equal(new URL(tbStagingDatabase(env)!.connectionString).searchParams.has('sslmode'),false);
+ assert.equal(tbStagingDatabase({...env,COST_TB_PREVIEW_DATABASE_URL:config.DATABASE_URL}),null);
+ assert.equal(tbStagingDatabase({...env,COST_TB_PREVIEW_DATABASE_URL:legacy.replace('sigactiva_tb_preview','postgres')}),null);
+ assert.equal(tbStagingDatabase({...env,COST_TB_PREVIEW_DB_CA:''}),null);
+ assert.equal(usesTbStagingDatabase({...env,VERCEL_ENV:'production'}),false);
 });
 
 test('release scope is only the approved November 2026 company 7000 run', () => {
@@ -103,4 +118,13 @@ test('website additional months intersect server rollout, canary and last ready 
  ]);
  assert.deepEqual(availableProductionTbScopes([december],current,current,{...launch,COST_TB_ADDITIONAL_PERIODS:'7000:2026-12,7000:2026-99'}),[]);
  assert.deepEqual(availableProductionTbScopes([],current,current,launch),[]);
+});
+
+test('staging exposes no November fallback and only a current October capability', () => {
+ const env={VERCEL_ENV:'preview',COST_TB_MULTIPERIOD_STAGING_ENABLED:'true',...launch};
+ const oct={companyCode:'7000',fiscalYear:2026,fiscalPeriod:10};
+ assert.deepEqual(availableProductionTbScopes(undefined,undefined,current,env),[]);
+ assert.equal(matchesProductionTbScope(TB_PRODUCTION_SCOPE,env,current),false);
+ assert.equal(matchesProductionTbScope(december,env,current),false);
+ assert.deepEqual(availableProductionTbScopes([oct,TB_PRODUCTION_SCOPE,december],current,current,env),[oct]);
 });

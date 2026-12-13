@@ -15,6 +15,7 @@ import { desktopQueueDecision } from '@/lib/cost-structure/agent/tb-queue-order'
 import {scopeSettlementDevice} from '@/lib/settlement/actual-device-policy';
 import type { Prisma } from '@prisma/client';
 import { savePairedTbCapability } from '@/lib/cost-structure/agent/tb-period-capability';
+import {usesTbStagingDatabase} from '@/lib/cost-structure/agent/tb-staging-database';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 export async function POST(req:NextRequest){
@@ -24,6 +25,9 @@ export async function POST(req:NextRequest){
   if(b.protocol!==1)throw new AgentError('Unsupported protocol',400);
   const now=new Date();
   const tb=tbRuntimeArchiveConfig(process.env)?.deviceId===id;
+  const stagingTbOnly=usesTbStagingDatabase(process.env);
+  if(stagingTbOnly&&(!tb||(!['heartbeat','poll'].includes(String(b.action)) && b.kind!==TB_EXTRACT_KIND)))
+    throw new AgentError('Khusus uji TB staging untuk perangkat terdaftar.',404);
   const tbScopes=tb ? advertisedProductionTbScopes(b,process.env,now) : [];
   const tbCapable=tb&&b.tbCapable===true&&b.tbCompactCapable===true&&b.tbArchiveCapable===true&&tbScopes.length>0;
   const tbRevisionCapable=tbCapable&&tbRevisionEnabled()&&b.tbRevisionCapable===true;
@@ -69,6 +73,10 @@ export async function POST(req:NextRequest){
     const active=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{lastSeenAt:now,runtimeState:b.state as string}});
     if(active.count!==1)throw new AgentError('Unauthorized',401);
     if(tb)await savePairedTbCapability(tx,id,tbCapable?tbScopes:[],now);
+    if(stagingTbOnly){
+     const queue=await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbScopes);
+     return {ok:true,...desktopQueueDecision({hpp:{},settlement:null,tb:queue,tbCapable})};
+    }
     const hpp=await tx.hppSyncJob.findFirst({where:{deviceId:id,status:'QUEUED'},select:{createdAt:true},orderBy:{createdAt:'asc'}});
     const actual=cfg?await actualDesktopState(tx,cfg):null;
     const tbQueue=tb?await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbScopes):null;
@@ -83,6 +91,11 @@ export async function POST(req:NextRequest){
     const active=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{lastSeenAt:now,runtimeState:'READY'}});
     if(active.count!==1)throw new AgentError('Unauthorized',401);
     if(tb)await savePairedTbCapability(tx,id,tbCapable?tbScopes:[],now);
+    if(stagingTbOnly){
+      const stagingJob=tbCapable?await claimTb(tx,id,true,tbRevisionCapable,false,tbScopes):null;
+      if(stagingJob)await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{runtimeState:'RUNNING'}});
+      return {job:stagingJob};
+    }
     await tx.hppSyncJob.updateMany({where:{deviceId:id,status:'RUNNING',leaseUntil:{lte:now}},data:{status:'FAILED',errorCode:'LEASE_EXPIRED',completedAt:now,leaseHash:null,leaseUntil:null}});
     if(await tx.hppSyncJob.count({where:{deviceId:id,status:'RUNNING'}}))return {job:null};
     const job=await tx.hppSyncJob.findFirst({where:{deviceId:id,status:'QUEUED'},orderBy:{createdAt:'asc'}});

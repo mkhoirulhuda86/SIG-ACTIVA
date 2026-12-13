@@ -9,11 +9,14 @@ import { compareTbToActive } from './tb-active-comparison';
 import { tbArchivePath } from './tb-archive';
 import { matchesProductionTbScope, tbRuntimeArchiveConfig, tbScopeKey } from './tb-production-release';
 
+import {usesTbStagingDatabase} from './tb-staging-database';
+
 const digestPattern = /^[a-f0-9]{64}$/;
 type Plan = DesktopMaster & { workbookRevision?: { baseId: string; sourceSha256: string } };
 type Archive = { sha256: string; size: number; sourceWithSeparateAdjustments?: boolean };
 
 export async function acceptTbReview(id: string, actorId: number, replace?:{runId:number;uploadId:number}) {
+  if(usesTbStagingDatabase(process.env))throw new AgentError('Uji staging tidak dapat memublikasikan TB.',403);
   const config = tbRuntimeArchiveConfig(process.env);
   if (!config) throw new AgentError('Sinkronisasi TB belum aktif.',404);
   return prisma.$transaction(async tx => {

@@ -9,6 +9,7 @@ import { parseTbSourceMode, parseTbJobScope, TB_EXTRACT_KIND, type TbJobScope } 
 
 import { matchesProductionTbScope, tbRuntimeArchiveConfig, tbScopeKey } from './tb-production-release';
 
+import {usesTbStagingDatabase} from './tb-staging-database';
 import { selectablePairedTbScopes } from './tb-period-capability';
 
 type Queryable = Pick<typeof prisma,'$queryRaw'|'$executeRaw'>;
@@ -102,7 +103,7 @@ export async function enqueueTb(id:string, actor:number, scope:TbJobScope){
     if(!company)throw new AgentError('Company belum tersedia.',409);
     const key={companyId:company.id,fiscalYear:scope.fiscalYear,fiscalPeriod:scope.fiscalPeriod};
     // The requested slot is initialized without touching any existing period data.
-    await tx.costPeriod.upsert({where:{companyId_fiscalYear_fiscalPeriod:key},update:{},create:{...key,
+    if(!usesTbStagingDatabase(process.env))await tx.costPeriod.upsert({where:{companyId_fiscalYear_fiscalPeriod:key},update:{},create:{...key,
       periodStart:new Date(Date.UTC(scope.fiscalYear,scope.fiscalPeriod-1,1)),
       periodEnd:new Date(Date.UTC(scope.fiscalYear,scope.fiscalPeriod,0)),status:'NOT_STARTED'}});
     const compact=compactTbEnabled();
