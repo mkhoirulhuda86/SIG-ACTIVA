@@ -19,6 +19,7 @@ import {usesTbStagingDatabase} from '@/lib/cost-structure/agent/tb-staging-datab
 import {supportsNoProductionGi} from '@/lib/cost-structure/agent/tb7000-no-production-gi';
 import {canReportTb7000Simulation,permitsTb7000Simulation} from '@/lib/cost-structure/agent/tb7000-simulation';
 import {canResumeTb7000Form,tb7000CaptureRecoveryPilot,tb7000FullCaptureRecoveryJob,tb7000FormPilot,tb7000FormRetryPin} from '@/lib/cost-structure/agent/tb7000-form-pilot';
+import {tb7000MaterializePin} from '@/lib/cost-structure/agent/tb7000-materialize';
 import {tbScopeKey} from '@/lib/cost-structure/agent/tb-production-release';
 import {canResumeTb2000Form,tb2000FormPilot} from '@/lib/cost-structure/agent/tb2000-form-pilot';
 export const runtime='nodejs';
@@ -53,10 +54,15 @@ export async function POST(req:NextRequest){
   const fullCaptureRecoveryJob=captureRecoveryCapable&&noProductionGiCollector&&b.tbFullCaptureRecoveryCapable===true?
     tb7000FullCaptureRecoveryJob()??'':'';
   const retry7000Only=b.tb7000FormRetryOnly===true;
+  const materialize7000Only=b.tb7000MaterializeOnly===true;
+  const offline7000Only=retry7000Only||materialize7000Only;
   const form7000RetryPin=retry7000Only&&tbCapable&&formSetup&&noProductionGiCollector&&b.tb7000FormRetryCapable===true?tb7000FormRetryPin():null;
   const form7000RetryJob=form7000RetryPin?.config.deviceId===id?form7000RetryPin.jobId:'';
-  if(retry7000Only&&(b.action!=='poll'||!form7000RetryJob||b.tb2000ResumeOnly===true||b.kind!==undefined))
+  const materializePin=materialize7000Only&&tbCapable&&formSetup&&noProductionGiCollector&&b.tb7000MaterializeCapable===true?tb7000MaterializePin():null;
+  if(retry7000Only&&(b.action!=='poll'||!form7000RetryJob||b.tb2000ResumeOnly===true||b.kind!==undefined||materialize7000Only))
     throw new AgentError('Mode pemulihan TB 7000 tidak tersedia.',403);
+  if(materialize7000Only&&(b.action!=='poll'||materializePin?.config.deviceId!==id||b.tb2000ResumeOnly===true||b.kind!==undefined))
+    throw new AgentError('Mode materialisasi TB 7000 tidak tersedia.',403);
   if(b.kind===TB_EXTRACT_KIND){
     if(!tb)throw new AgentError('Sinkronisasi TB belum aktif untuk perangkat ini.',404);
     return reply(await handleTbAgent(id,b));
@@ -116,15 +122,15 @@ export async function POST(req:NextRequest){
   if(b.action==='poll'){
    const result=await prisma.$transaction(async tx=>{
     // Lock the device row: revoke and poll/submit are serialized for this device.
-    const active=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{lastSeenAt:now,...(retry7000Only?{}:{runtimeState:'READY'})}});
+    const active=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{lastSeenAt:now,...(offline7000Only?{}:{runtimeState:'READY'})}});
     if(active.count!==1)throw new AgentError('Unauthorized',401);
-    if(tb&&!retry7000Only)await savePairedTbCapability(tx,id,tbCapable?tbScopes:[],now);
+    if(tb&&!offline7000Only)await savePairedTbCapability(tx,id,tbCapable?tbScopes:[],now);
     if(stagingTbOnly){
       const resume2000Only=b.tb2000ResumeOnly===true;
       if(resume2000Only&&!form2000Setup)throw new AgentError('Perangkat belum mendukung revisi TB 2000.',403);
       const stagingJob=tbCapable?await claimTb(tx,id,true,tbRevisionCapable,false,tbScopes,formResumeCapable,captureRecoveryCapable,
-        typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',resume2000Only,form2000RetryCapable,form7000SimulationCapable,noProductionGiCollector,fullCaptureRecoveryJob,form7000RetryJob):null;
-      if(stagingJob&&!retry7000Only)await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{runtimeState:'RUNNING'}});
+        typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',resume2000Only,form2000RetryCapable,form7000SimulationCapable,noProductionGiCollector,fullCaptureRecoveryJob,form7000RetryJob,materializePin):null;
+      if(stagingJob&&!offline7000Only)await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{runtimeState:'RUNNING'}});
       return {job:stagingJob};
     }
     await tx.hppSyncJob.updateMany({where:{deviceId:id,status:'RUNNING',leaseUntil:{lte:now}},data:{status:'FAILED',errorCode:'LEASE_EXPIRED',completedAt:now,leaseHash:null,leaseUntil:null}});

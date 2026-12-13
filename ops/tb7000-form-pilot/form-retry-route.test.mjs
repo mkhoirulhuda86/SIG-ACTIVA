@@ -88,8 +88,109 @@ test('offline retry-only poll cannot offer normal SAP capture or advertise readi
  const queue=readFileSync(new URL('../../lib/cost-structure/agent/tb-queue.ts',import.meta.url),'utf8').split('export async function claimTb')[1];
  assert.match(api,/retry7000Only.*b.tb7000FormRetryOnly===true/);
  assert.match(api,/retry7000Only&&\(b.action!=='poll'\|\|!form7000RetryJob/);
- assert.match(api,/if\(tb&&!retry7000Only\)await savePairedTbCapability/);
- assert.match(api,/retry7000Only\?\{\}:\{runtimeState:'READY'\}/);
+ assert.match(api,/if\(tb&&!offline7000Only\)await savePairedTbCapability/);
+ assert.match(api,/offline7000Only\?\{\}:\{runtimeState:'READY'\}/);
  assert.match(queue,/form7000RetryJob.*='' AND NOT COALESCE\(summary \? 'form7000Retry'/);
  assert.match(queue,/form7000RetryJob.*<>'' AND id::text=.*form7000RetryJob.* AND summary \? 'form7000Retry'/);
+});
+
+const sha=x=>createHash('sha256').update(JSON.stringify(canon(x))).digest('hex');
+const masterHashes=m=>({mappingSha256:sha({scope:m.scope,revision:m.revision,coaDirectory:m.coaDirectory,mappings:m.mappings,natures:m.natures}),
+ adjustmentSha256:sha(m.adjustments)});
+const materialize=load(agent+'tb7000-materialize.ts',n=>({
+ './desktop-workbook':{desktopMasterHashes:masterHashes},'./tb7000-form-resume':{canonicalize:canon},
+ './tb7000-form-pilot':{tb7000FormRetryPin:()=>({...pin,config:{deviceId:'stage-only',scope,noProductionGi:trust}})},
+ './tb7000-form-retry':validator
+})[n]??real(n));
+const original={...plan,coaDirectory:[{id:1,code:'60000001'},{id:2,code:'60000002'}],
+ mappings:[{id:3,coaId:2,sourceLogicalCode:'CS',mappingAction:'INCLUDE'}]};
+const amended={...original,mappings:[...original.mappings,
+ {id:4,coaId:1,sourceLogicalCode:'CC_ADUM',mappingAction:'INCLUDE',groupCode:'ADUM',natureCode:'N07',targetActive:true},
+ {id:5,coaId:2,sourceLogicalCode:'CC_PROD',mappingAction:'EXCLUDE'}]};
+const materialForm={...form,baselineAdjustmentSha256:masterHashes(original).adjustmentSha256};
+const materialPin={...pin,inputsSha256:sha(materialForm),beforeMappingSha256:masterHashes(original).mappingSha256,
+ mappingSha256:masterHashes(amended).mappingSha256,baseWorkbookSha256:'f'.repeat(64),config:{scope,deviceId:'stage-only'}};
+const materialSummary={...summary,reason:'INVALID_OUTPUT',formResume:{...materialForm,inputsSha256:materialPin.inputsSha256},
+ form7000Retry:{actorId:99,reason:'SCRIPT_FAILED',retryAt:'2026-10-31T08:45:00Z',sourceSha256,inputsSha256:materialPin.inputsSha256}};
+
+test('materialize requires matching period ID and two exact hash-pinned additive rules; preserves CS and signed form',()=>{
+ const run=(current=amended,changes={})=>materialize.buildTb7000MaterializePlan({plan:original,summary:materialSummary,current,actor:99,
+  pin:{...materialPin,mappingSha256:masterHashes(current).mappingSha256},...changes});
+ const updated=run();
+ assert.deepEqual(updated,amended);assert.deepEqual(updated.mappings[0],original.mappings[0]);
+ assert.equal(updated.formResume,undefined);
+ for(const m of [{revision:2},{adjustments:[{amount:'1'}]},{natures:[{active:true}]},
+  {mappings:[{...amended.mappings[0],mappingAction:'EXCLUDE'},...amended.mappings.slice(1)]},
+  {mappings:[...amended.mappings,{...amended.mappings[2],id:6}]},
+  {mappings:[...amended.mappings.slice(0,2),{...amended.mappings[2],coaId:9}]},
+  {coaDirectory:[{id:1,code:'60000002'},{id:2,code:'60000002'}]},
+ ])assert.equal(run({...amended,...m}),null);
+ assert.equal(run(amended,{actor:98}),null);
+ assert.equal(run(amended,{summary:{...materialSummary,form7000Materialize:{}}}),null);
+ assert.equal(run(amended,{summary:{...materialSummary,archiveDigest:'f'.repeat(64)}}),null);
+ assert.equal(run(amended,{summary:{...materialSummary,formResume:{...materialSummary.formResume,prices:[]}}}),null);
+ assert.equal(materialize.matchesMaterializeProof(materialize.materializeProof(materialPin),materialPin),true);
+ assert.equal(materialize.matchesMaterializeProof({...materialize.materializeProof(materialPin),baseWorkbookSha256:sourceSha256},materialPin),false);
+});
+
+test('materialize route rejects stale or repeated access and writes only the recovery audit, never the original plan',async()=>{
+ let enabled=false,issued=false,expired=false,owner=99;
+ const origin='https://preview.example.invalid';
+ class AgentError extends Error{constructor(msg,status){super(msg);this.status=status;}}
+ const reply=(body,status=200)=>({body,status});
+ const tx={
+  $queryRaw:async(strings,...args)=>{
+   const q=strings.join('?');
+   if(q.includes('desktop_agent_devices'))return [{id:materialPin.config.deviceId}];
+   assert.match(q,/"requestedById"=\?/);assert.match(q,/FOR UPDATE/);assert.match(q,/"objectKey" IS NULL/);
+   assert.ok(q.includes(`"completedAt">statement_timestamp()-interval '2 hours'`));
+   return !issued&&!expired&&args[2]===99?[{compactPlan:original,summary:materialSummary}]:[];
+  },
+  $executeRaw:async(strings,...args)=>{
+   const q=strings.join('?');
+   assert.ok(q.includes(`"completedAt">statement_timestamp()-interval '2 hours'`));
+   assert.match(q,/NOT \(summary \? 'form7000Materialize'\)/);
+   assert.doesNotMatch(q,/"compactPlan"\s*=/);
+   assert.deepEqual(JSON.parse(args[0]),materialize.materializeProof(materialPin));
+   assert.equal(args[1],99);assert.equal(args.at(-2),materialPin.inputsSha256);assert.equal(args.at(-1),sourceSha256);
+   issued=true;return 1;
+  }
+ };
+ const mocks={
+  '@/lib/cost-structure/auth':{requireCostStructurePrepare:async()=>({user:{uid:owner}})},
+  '@/lib/cost-structure/agent/tb7000-materialize':{...materialize,tb7000MaterializePin:()=>enabled?materialPin:null},
+  '@/lib/cost-structure/agent/desktop-master':{loadDesktopMaster:async()=>amended},
+  '@/lib/hpp/agent-server':{AgentError,reply,fail:e=>{if(!e.status)throw e;return reply({},e.status);}},
+  '@/lib/prisma':{prisma:{$transaction:async cb=>cb(tx)}}
+ };
+ const {POST}=load('app/api/cost-structure/tb-sync/[id]/materialize-failed-7000/route.ts',n=>mocks[n]??real(n));
+ const call=(body=null,o=origin)=>POST(Object.assign(new Request(origin,{method:'POST',body,headers:{origin:o}}),{nextUrl:{origin}}),
+   {params:Promise.resolve({id:jobId})});
+ assert.equal((await call()).status,404);enabled=true;
+ assert.equal((await call(null,'https://different.invalid')).status,403);
+ assert.equal((await call('{}')).status,400);
+ expired=true;assert.equal((await call()).status,409);expired=false;
+ owner=98;assert.equal((await call()).status,409);owner=99;
+ assert.deepEqual(await call(),{body:{id:jobId,status:'QUEUED',phase:'MATERIALIZE_ONLY'},status:200});
+ assert.equal((await call()).status,409);
+});
+
+test('materialize queue selects only marked job and fixes workbook identity through prepare and complete',()=>{
+ const api=readFileSync(new URL('../../app/api/desktop-agent/route.ts',import.meta.url),'utf8');
+ const queue=readFileSync(new URL('../../lib/cost-structure/agent/tb-queue.ts',import.meta.url),'utf8');
+ assert.match(api,/materialize7000Only.*b.tb7000MaterializeOnly===true/);
+ assert.match(queue,/materializeJob.*<>'' AND id::text=.*materializeJob.* AND summary \? 'form7000Materialize'/);
+ assert.match(queue,/materializeJob.*='' AND NOT COALESCE\(summary \? 'form7000Materialize'/);
+ assert.match(queue,/materialize&&\(b.action==='prepareWorkbook'\|\|complete\)/);
+ assert.match(queue,/b.sourceSha256!==pin.baseWorkbookSha256/);
+ assert.match(queue,/Job materialisasi tidak boleh menarik SAP/);
+});
+
+test('materialization lease rederives the same mapping without writing original compact plan',()=>{
+ const recovery={...materialSummary,archiveDigest:'some previously prepared archive',form7000Materialize:{
+   ...materialize.materializeProof(materialPin),actorId:99,queuedAt:'2026-10-31T08:47:00Z',previousFailureAt:'2026-10-31T08:46:00Z'}};
+ const args={plan:original,summary:recovery,current:amended,pin:materialPin,actor:99};
+ assert.deepEqual(materialize.deriveTb7000MaterializePlan(args),amended);
+ assert.equal(materialize.deriveTb7000MaterializePlan({...args,current:original}),null);
+ assert.equal(materialize.deriveTb7000MaterializePlan({...args,actor:98}),null);
 });

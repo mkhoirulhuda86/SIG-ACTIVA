@@ -1,0 +1,118 @@
+--- a/Run-DesktopAgent.ps1
++++ b/Run-DesktopAgent.ps1
+@@ -200,17 +200,17 @@
+  $proof | ConvertFrom-Json
+ }
+ $retry26=$null
+-if($env:SIG_ACTIVA_TB7000_V26_FORM_RETRY -ceq '1'){
++if($env:SIG_ACTIVA_TB7000_V27_MATERIALIZE -ceq '1'){
+  $retryPlanFile=Join-Path $PSScriptRoot 'form-retry-plan.local.json'
+  if(-not $Tb7000FormStaging -or -not $tb7000NoGiReady -or $null -ne $fullCaptureRecovery -or
+-    (Get-FileHash -LiteralPath $retryPlanFile -Algorithm SHA256).Hash.ToLowerInvariant() -cne '__LOCAL_V26_PLAN_SHA256__'){
++    (Get-FileHash -LiteralPath $retryPlanFile -Algorithm SHA256).Hash.ToLowerInvariant() -cne '__LOCAL_V27_PLAN_SHA256__'){
+   throw 'TB7000_FORM_RETRY_CONFIG'
+  }
+  $retry26=Get-Content -LiteralPath $retryPlanFile -Raw|ConvertFrom-Json
+ }
+ function Send-Request($payload){
+  $payload.protocol=1
+- if($null -ne $retry26){$payload.tb7000FormRetryCapable=$true}
++ if($null -ne $retry26){$payload.tb7000MaterializeCapable=$true}
+  if($null -ne $fullCaptureRecovery){
+   $payload.tbCaptureRecoveryCapable=$true
+   $payload.tbFullCaptureRecoveryCapable=$true
+@@ -383,7 +383,7 @@
+   $job=$null
+   try{
+    if($null -ne $retry26){
+-    $poll=Send-Request @{action='poll';tb7000FormRetryOnly=$true}
++    $poll=Send-Request @{action='poll';tb7000MaterializeOnly=$true}
+     $job=$poll.job
+    }else{
+    $state=Get-SapReadiness
+@@ -431,16 +431,17 @@
+       if(-not $tbCapable){throw 'INVALID_OUTPUT'}
+       $tb=$job.parameters
+       if($null -ne $retry26 -and ($job.id -cne $retry26.jobId -or
+-          $null -eq $tb.PSObject.Properties['phase'] -or $tb.phase -cne 'FORM_RESUME')){
++          $null -eq $tb.PSObject.Properties['phase'] -or $tb.phase -cne 'MATERIALIZE_ONLY')){
+         throw 'TB7000_FORM_RETRY_WRONG_PHASE'
+       }
+-      if($null -eq $retry26 -and $null -ne $tb.PSObject.Properties['form7000Retry']){
++      if($null -eq $retry26 -and $null -ne $tb.PSObject.Properties['form7000Materialize']){
+         throw 'TB7000_FORM_RETRY_NOT_CONFIGURED'
+       }
+       $plan=$tb.PSObject.Properties['compactPlan']
+       $revision=if($null -ne $plan){$plan.Value.PSObject.Properties['workbookRevision']}else{$null}
+       $phase=$tb.PSObject.Properties['phase']
+       $stagePhase=if($phase){[string]$phase.Value}else{''}
++      if($null -ne $retry26){$stagePhase='FORM_RESUME'} # Internal output contract only; no SAP/assembler dispatch.
+       $recovery=$stagePhase -ceq 'SAP_CAPTURE_RECOVERY'
+       if($recovery){
+        if($null -eq $fullCaptureRecovery -or $job.id -cne $fullCaptureRecovery.jobId -or $tb.recoveryCheckpointKind -cne 'FULL_NATIVE' -or
+@@ -480,16 +481,17 @@
+        $stageProof=[string]$resume.inputsSha256
+        if($Tb7000FormStaging){
+         if($null -ne $retry26){
+-         $rf=$tb.PSObject.Properties['form7000Retry']
+-         if($null -eq $rf -or $null -eq $rf.Value -or @($rf.Value.PSObject.Properties).Count -ne 3 -or
++         $rf=$tb.PSObject.Properties['form7000Materialize']
++         if($null -eq $rf -or $null -eq $rf.Value -or @($rf.Value.PSObject.Properties).Count -ne 6 -or
+             $rf.Value.attempt -ne 1 -or ($rf.Value.attempt -isnot [int] -and $rf.Value.attempt -isnot [long]) -or
+             $job.id -cne $retry26.jobId -or $resume.jobId -cne $retry26.jobId -or
+             $rf.Value.sourceSha256 -cne $retry26.sourceSha256 -or $resume.sourceSha256 -cne $retry26.sourceSha256 -or
+-            $rf.Value.inputsSha256 -cne $retry26.inputsSha256 -or $stageProof -cne $retry26.inputsSha256){
++            $rf.Value.inputsSha256 -cne $retry26.inputsSha256 -or $stageProof -cne $retry26.inputsSha256 -or
++            $rf.Value.baseWorkbookSha256 -cne $retry26.baseWorkbookSha256 -or $rf.Value.mappingSha256 -cnotmatch '^[a-f0-9]{64}$' -or $rf.Value.beforeMappingSha256 -cnotmatch '^[a-f0-9]{64}$'){
+           throw 'TB7000_FORM_RETRY_CLAIM_BINDING'
+          }
+          $copyHelper=Join-Path $PSScriptRoot 'Copy-Tb7000FormRetryInputs.py'
+-         if((Get-FileHash -LiteralPath $copyHelper -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'a5decbbdfa2b677b6309d1dc3b27310a644631ca61e4d51c722f2c3e5bf936d0'){
++         if((Get-FileHash -LiteralPath $copyHelper -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'b0850c07104e7952ffa0a50d5403c7e11d54765c67fcabaf8a33b6f0385ffea3'){
+           throw 'TB7000_FORM_RETRY_HELPER_PIN'
+          }
+          $orig=$jobDir
+@@ -497,8 +499,11 @@
+          $null=New-Item -ItemType Directory -Path $retryRoot
+          $jobDir=Join-Path $retryRoot ([string]$job.id)
+          $claimFile=Join-Path $retryRoot 'form-claim.json'
+-         [IO.File]::WriteAllText($claimFile,($resume | ConvertTo-Json -Depth 30 -Compress))
+-         & $tb7000NoGiConfig.pythonPath -B -I $copyHelper $retryPlanFile '__LOCAL_V26_PLAN_SHA256__' $orig $jobDir $claimFile
++         [IO.File]::WriteAllText($claimFile,($plan.Value | ConvertTo-Json -Depth 30 -Compress))
++         $claimMeta=Join-Path $retryRoot 'claim-meta.json'
++         [IO.File]::WriteAllText($claimMeta,($rf.Value | ConvertTo-Json -Depth 10 -Compress))
++         $baseSection=Join-Path (Split-Path -Parent $PSScriptRoot) '__LOCAL_APPROVED_V26_BUNDLE_NAME__'
++         & $tb7000NoGiConfig.pythonPath -B -I $copyHelper $retryPlanFile '__LOCAL_V27_PLAN_SHA256__' $orig $jobDir $claimFile $claimMeta $baseSection
+          if($LASTEXITCODE -ne 0){throw 'TB7000_FORM_RETRY_COPY_FAILED'}
+          $out=Join-Path $jobDir 'workbook.xlsx'
+          $requestPath=Join-Path $jobDir 'request.json'
+@@ -506,7 +511,8 @@
+          Write-Host 'TB7000_FORM_RETRY_ORIGINALS_VERIFIED'
+         }
+         $null=Assert-Tb2000OwnerFile $requestPath
+-        if(Test-Path -LiteralPath $out){throw 'INVALID_OUTPUT'}
++        if($null -eq $retry26 -and (Test-Path -LiteralPath $out)){throw 'INVALID_OUTPUT'}
++        if($null -ne $retry26 -and (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant() -cne $retry26.baseWorkbookSha256){throw 'INVALID_OUTPUT'}
+         $snapshot=Join-Path $jobDir 'form-resume.json'
+         $sb=[Text.Encoding]::UTF8.GetBytes(($resume | ConvertTo-Json -Depth 30 -Compress))
+         $sf=[IO.File]::Open($snapshot,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+@@ -557,7 +563,7 @@
+       }else{
+       if($stagePhase -ceq 'SAP_CAPTURE' -and ((Test-Path -LiteralPath $requestPath) -or (Test-Path -LiteralPath $out))){throw 'INVALID_OUTPUT'}
+       }
+-      if(-not $recovery -and (($stagePhase -cne 'FORM_RESUME' -and $null -eq $revision) -or ($Tb7000FormStaging -and $stagePhase -ceq 'FORM_RESUME'))){
++      if($null -eq $retry26 -and -not $recovery -and (($stagePhase -cne 'FORM_RESUME' -and $null -eq $revision) -or ($Tb7000FormStaging -and $stagePhase -ceq 'FORM_RESUME'))){
+       $tba=(Resolve-Path -LiteralPath ([string]$tbConfig.adapterPath)).Path
+       if($previewForm -and (Get-FileHash -LiteralPath $tba -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$tbConfig.adapterSha256){throw 'INVALID_OUTPUT'}
+       if($stagePhase -cne 'FORM_RESUME'){$tbScope | ConvertTo-Json -Compress | Set-Content -LiteralPath $requestPath -Encoding UTF8}
+@@ -688,6 +694,10 @@
+       $packet=Join-Path $jobDir 'cost-package.json'
+        if(-not (Test-Path -LiteralPath $packet -PathType Leaf) -or (Get-Item -LiteralPath $packet).Length -gt 900000){throw 'INVALID_OUTPUT'}
+        $compactJson=Get-Content -LiteralPath $packet -Raw -Encoding UTF8
++       if($null -ne $retry26){
++        $checkedCompact=$compactJson | ConvertFrom-Json
++        if($checkedCompact.mappingSha256 -cne $rf.Value.mappingSha256){throw 'TB7000_MATERIALIZE_PACKET_MAPPING_SHA'}
++       }
+        $sourceHash=(Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant()
+        $digest=(Get-FileHash -LiteralPath $packet -Algorithm SHA256).Hash.ToLowerInvariant()
+        $result=@{scope=$tbScope;mode=$tbConfig.mode;sha256=$digest;sourceSha256=$sourceHash;compactJson=$compactJson}

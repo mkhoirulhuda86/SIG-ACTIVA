@@ -1,3 +1,4 @@
+import {deriveTb7000MaterializePlan,matchesMaterializeProof,materializeProof,tb7000MaterializePin,type Tb7000MaterializePin} from './tb7000-materialize';
 import { compareTbToActive } from './tb-active-comparison';
 import {matchesNativeTbFiscalScope} from './tb-workbook-period';
 import { createHash, randomUUID } from 'node:crypto';
@@ -45,6 +46,7 @@ export async function tbState(tx:Queryable,id:string,compactCapable=false,revisi
       AND (${captureRecoveryCapable} OR NOT COALESCE(summary ? 'captureRecovery', false))
       AND (summary#>>'{captureRecovery,checkpointKind}' IS NULL OR
            (summary#>>'{captureRecovery,checkpointKind}'='FULL_NATIVE' AND id::text=${fullCaptureRecoveryJob}))
+      AND NOT COALESCE(summary ? 'form7000Materialize',false)
       AND (NOT COALESCE(summary ? 'form7000Retry',false) OR id::text=${form7000RetryJob})
       AND (${form2000RetryCapable} OR NOT COALESCE(summary ? 'formRetry',false))
       AND (${form7000SimulationCapable} OR NOT COALESCE("compactPlan" ? 'simulationMode',false))
@@ -116,8 +118,8 @@ const validDigest=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{64}$/
 export async function tbHistory(tx:Queryable,id:string){
   return tx.$queryRaw<(Pending & {status:string; summary:unknown})[]>`SELECT id,"companyCode","fiscalYear","fiscalPeriod",status,"createdAt",
     CASE WHEN "compactPlan" ? 'simulationMode' THEN
-      COALESCE(summary,'{}'::jsonb)-'formCapture'-'formResume'-'captureRecovery'-'form7000Retry'||jsonb_build_object('simulationMode',"compactPlan"->'simulationMode')
-      ELSE summary-'formCapture'-'formResume'-'captureRecovery'-'form7000Retry' END AS summary FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} ORDER BY "createdAt" DESC LIMIT 60`;
+      COALESCE(summary,'{}'::jsonb)-'formCapture'-'formResume'-'captureRecovery'-'form7000Retry'-'form7000Materialize'||jsonb_build_object('simulationMode',"compactPlan"->'simulationMode')
+      ELSE summary-'formCapture'-'formResume'-'captureRecovery'-'form7000Retry'-'form7000Materialize' END AS summary FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} ORDER BY "createdAt" DESC LIMIT 60`;
 }
 
 export async function enqueueTb(id:string, actor:number, scope:TbJobScope,simulated=false){
@@ -155,21 +157,27 @@ export async function enqueueTb(id:string, actor:number, scope:TbJobScope,simula
   });
 }
 
-export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,scopes: readonly TbJobScope[]=[],formResumeCapable=false,captureRecoveryCapable=false,dmoCollectorSha256='',resume2000Only=false,form2000RetryCapable=false,form7000SimulationCapable=false,noProductionGiCollectorSha256='',fullCaptureRecoveryJob='',form7000RetryJob=''){
+export async function claimTb(tx:Queryable & Pick<typeof prisma,'costPeriod'|'costCoa'|'costCoaMapping'>,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,scopes: readonly TbJobScope[]=[],formResumeCapable=false,captureRecoveryCapable=false,dmoCollectorSha256='',resume2000Only=false,form2000RetryCapable=false,form7000SimulationCapable=false,noProductionGiCollectorSha256='',fullCaptureRecoveryJob='',form7000RetryJob='',materializePin:Tb7000MaterializePin|null=null){
+  const materializeJob=materializePin?.jobId??'';
   // The caller already holds the shared desktop_agent_devices row lock.
   await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET status='FAILED', "completedAt"=now(),"leaseUntil"=NULL,
     summary=COALESCE(summary,'{}'::jsonb)||'{"reason":"LEASE_EXPIRED"}'::jsonb WHERE "deviceId"=${id} AND status='RUNNING' AND "leaseUntil"<=now()
-    AND (${form7000RetryJob}='' OR id::text=${form7000RetryJob})`;
+    AND (${form7000RetryJob}='' OR id::text=${form7000RetryJob})
+    AND (${materializeJob}='' OR id::text=${materializeJob})`;
   const lease=secret(),leaseUntil=new Date(Date.now()+25*60_000);
-  const [row]=await tx.$queryRaw<(Pending & {compactPlan:TbMaster|null;summary:unknown})[]>`UPDATE public.cost_tb_agent_jobs SET status='RUNNING',"leaseHash"=${sha(lease)},"leaseUntil"=${leaseUntil}
+  const [row]=await tx.$queryRaw<(Pending & {requestedById:number;compactPlan:TbMaster|null;summary:unknown})[]>`UPDATE public.cost_tb_agent_jobs SET status='RUNNING',"leaseHash"=${sha(lease)},"leaseUntil"=${leaseUntil}
     WHERE id=(SELECT id FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED' AND ((NOT ${compactTbEnabled()} AND "compactPlan" IS NULL) OR (${compactCapable} AND "compactPlan" IS NOT NULL))
        AND (${revisionCapable} OR NOT COALESCE("compactPlan" ? 'workbookRevision',false))
       AND (${formResumeCapable} OR NOT COALESCE("compactPlan" ? 'needsForm', false))
       AND (${captureRecoveryCapable} OR NOT COALESCE(summary ? 'captureRecovery', false))
       AND (summary#>>'{captureRecovery,checkpointKind}' IS NULL OR
            (summary#>>'{captureRecovery,checkpointKind}'='FULL_NATIVE' AND id::text=${fullCaptureRecoveryJob}))
-      AND ((${form7000RetryJob}='' AND NOT COALESCE(summary ? 'form7000Retry',false)) OR
-           (${form7000RetryJob}<>'' AND id::text=${form7000RetryJob} AND summary ? 'form7000Retry'))
+      AND ((${materializeJob}<>'' AND id::text=${materializeJob} AND summary ? 'form7000Materialize'
+             AND summary ? 'form7000Retry' AND ${form7000RetryJob}=''
+             AND (summary#>>'{form7000Materialize,previousFailureAt}')::timestamptz>statement_timestamp()-interval '2 hours') OR
+           (${materializeJob}='' AND NOT COALESCE(summary ? 'form7000Materialize',false) AND
+            ((${form7000RetryJob}='' AND NOT COALESCE(summary ? 'form7000Retry',false)) OR
+             (${form7000RetryJob}<>'' AND id::text=${form7000RetryJob} AND summary ? 'form7000Retry'))))
       AND (${form2000RetryCapable} OR NOT COALESCE(summary ? 'formRetry',false))
       AND (${form7000SimulationCapable} OR NOT COALESCE("compactPlan" ? 'simulationMode',false))
       AND (summary#>'{formResume,dmoInactivity}' IS NULL OR
@@ -184,8 +192,14 @@ export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisi
         WHERE active."deviceId"=${id} AND active.status='RUNNING'
       )
       ORDER BY "createdAt",id LIMIT 1)
-    RETURNING id,"companyCode","fiscalYear","fiscalPeriod","createdAt","compactPlan",summary`;
+    RETURNING id,"requestedById","companyCode","fiscalYear","fiscalPeriod","createdAt","compactPlan",summary`;
   if(!row)return null;
+  if(materializePin){
+    const current=await (await import('./desktop-master')).loadDesktopMaster(tx,materializePin.config.scope);
+    const plan=current&&deriveTb7000MaterializePlan({plan:row.compactPlan,summary:row.summary,current,pin:materializePin,actor:row.requestedById});
+    if(!plan)throw new AgentError('Master materialisasi tidak sesuai.',409);
+    row.compactPlan=plan as TbMaster;
+  }
   row.compactPlan=mergeFormMaster(row.compactPlan,row.summary);
   if(row.compactPlan?.simulationMode&&(!form7000SimulationCapable||row.compactPlan.simulationMode!==TB7000_SIMULATED_DMO||
      !permitsTb7000Simulation(row)||row.compactPlan.needsForm!==true||row.compactPlan.workbookRevision))
@@ -194,6 +208,14 @@ export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisi
   const scopedPhase=row.compactPlan?.formResume?'FORM_RESUME':recovery?'SAP_CAPTURE_RECOVERY':'SAP_CAPTURE';
   const audit=(row.summary as {formRetry?:Record<string,unknown>}|null)?.formRetry;
   const restored=row.compactPlan?.formResume;
+  const materialize=(row.summary as {form7000Materialize?:unknown}|null)?.form7000Materialize;
+  if(materialize&&(!materializePin||materializeJob!==row.id||materializePin.config.deviceId!==id||
+    tbScopeKey(materializePin.config.scope)!==tbScopeKey(row)||scopedPhase!=='FORM_RESUME'||
+    !usesTbStagingDatabase(process.env)||!restored||!matchesMaterializeProof(materialize,materializePin)||
+    restored.sourceSha256!==materializePin.sourceSha256||restored.inputsSha256!==materializePin.inputsSha256||
+    (await import('./desktop-workbook')).desktopMasterHashes(row.compactPlan!).mappingSha256!==materializePin.mappingSha256))
+    throw new AgentError('Bukti materialisasi TB 7000 tidak sesuai.',409);
+  const form7000Materialize=materialize&&materializePin?{attempt:1,...materializeProof(materializePin)}:null;
   if(audit&&(!form2000RetryCapable||row.companyCode!=='2000'||scopedPhase!=='FORM_RESUME'||
     !usesTbStagingDatabase(process.env)||!restored||audit.reason!=='INVALID_OUTPUT'||
     !validDigest(audit.sourceSha256)||audit.sourceSha256!==restored.sourceSha256||
@@ -203,17 +225,17 @@ export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisi
   const formRetry=audit?{attempt:1,sourceSha256:audit.sourceSha256,inputsSha256:audit.inputsSha256,
     beforeMappingSha256:audit.beforeMappingSha256,mappingSha256:audit.mappingSha256}:null;
   const retry7000=(row.summary as {form7000Retry?:Record<string,unknown>}|null)?.form7000Retry;
-  if(retry7000&&(form7000RetryJob!==row.id||row.companyCode!=='7000'||row.fiscalYear!==2026||row.fiscalPeriod!==10||
+  if(retry7000&&((!form7000Materialize&&form7000RetryJob!==row.id)||row.companyCode!=='7000'||row.fiscalYear!==2026||row.fiscalPeriod!==10||
     scopedPhase!=='FORM_RESUME'||!usesTbStagingDatabase(process.env)||!restored||retry7000.reason!=='SCRIPT_FAILED'||
     !validDigest(retry7000.sourceSha256)||retry7000.sourceSha256!==restored.sourceSha256||
     !validDigest(retry7000.inputsSha256)||retry7000.inputsSha256!==restored.inputsSha256))
     throw new AgentError('Bukti retry TB 7000 tidak sesuai.',409);
-  const form7000Retry=retry7000?{attempt:1,sourceSha256:retry7000.sourceSha256,inputsSha256:retry7000.inputsSha256}:null;
+  const form7000Retry=retry7000&&!form7000Materialize?{attempt:1,sourceSha256:retry7000.sourceSha256,inputsSha256:retry7000.inputsSha256}:null;
   const fullRecovery=recovery?.checkpointKind==='FULL_NATIVE';
   if(recovery&&(!captureRecoveryCapable||!validDigest(recovery.checkpointSha256)||
     (fullRecovery&&(fullCaptureRecoveryJob!==row.id||!validDigest(recovery.nativeCheckpointSha256)||
       recovery.nativeCheckpointSha256===recovery.checkpointSha256))))throw new AgentError('Bukti recovery tidak sesuai.',409);
-  return {id:row.id, kind:TB_EXTRACT_KIND, parameters:{companyCode:row.companyCode,fiscalYear:row.fiscalYear,fiscalPeriod:row.fiscalPeriod,...(row.compactPlan?.needsForm===true?{phase:scopedPhase,...(formRetry?{formRetry}:{}),...(form7000Retry?{form7000Retry}:{}),...(scopedPhase==='SAP_CAPTURE_RECOVERY'?{recoveryPlanSha256:recovery!.checkpointSha256,...(fullRecovery?
+  return {id:row.id, kind:TB_EXTRACT_KIND, parameters:{companyCode:row.companyCode,fiscalYear:row.fiscalYear,fiscalPeriod:row.fiscalPeriod,...(row.compactPlan?.needsForm===true?{phase:form7000Materialize?'MATERIALIZE_ONLY':scopedPhase,...(form7000Materialize?{form7000Materialize}:{}),...(formRetry?{formRetry}:{}),...(form7000Retry?{form7000Retry}:{}),...(scopedPhase==='SAP_CAPTURE_RECOVERY'?{recoveryPlanSha256:recovery!.checkpointSha256,...(fullRecovery?
       {recoveryCheckpointKind:'FULL_NATIVE',recoveryNativeCheckpointSha256:recovery!.nativeCheckpointSha256}:{})}:{})}:{}),...(row.compactPlan?{compactPlan:row.compactPlan,...(archiveTbEnabled()?{archiveRequired:true}:{})}:{})},lease,leaseUntil:leaseUntil.toISOString()};
 }
 
@@ -237,6 +259,7 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
       throw new AgentError('Simulasi DMO tidak tersedia untuk job ini.',409);
     const formConfigMatches=!!formConfig&&formConfig.deviceId===id&&tbScopeKey(formConfig.scope)===tbScopeKey(row);
     if(b.action==='captureForForm'){
+      if((row.summary as {form7000Materialize?:unknown}|null)?.form7000Materialize)throw new AgentError('Job materialisasi tidak boleh menarik SAP.',409);
       const recovery=(row.summary as {captureRecovery?:{checkpointSha256?:string;checkpointKind?:string;nativeCheckpointSha256?:string}}|null)?.captureRecovery;
       const fullRecovery=recovery?.checkpointKind==='FULL_NATIVE';
       if(recovery?(
@@ -293,6 +316,16 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
       }
       return {id:jobId,status:'WAITING_FORM'};
     }
+    const materialize=(row.summary as {form7000Materialize?:unknown}|null)?.form7000Materialize;
+    if(materialize&&(b.action==='prepareWorkbook'||b.action==='complete')){
+      const pin=tb7000MaterializePin();
+      if(!pin||pin.jobId!==jobId||pin.config.deviceId!==id||tbScopeKey(pin.config.scope)!==tbScopeKey(row))
+        throw new AgentError('Izin materialisasi tidak sesuai.',409);
+      const current=await (await import('./desktop-master')).loadDesktopMaster(tx,pin.config.scope);
+      const plan=current&&deriveTb7000MaterializePlan({plan:row.compactPlan,summary:row.summary,current,pin,actor:row.requestedById});
+      if(!plan)throw new AgentError('Master materialisasi tidak sesuai.',409);
+      row.compactPlan=plan as TbMaster;
+    }
     row.compactPlan=mergeFormMaster(row.compactPlan,row.summary);
     const complete=b.action==='complete';
     if(complete&&row.compactPlan?.needsForm===true&&(!row.compactPlan.formResume||!formConfigMatches))
@@ -302,6 +335,15 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
     const revision=row.compactPlan?.workbookRevision;
     const inJobForm=row.compactPlan?.needsForm===true&&row.compactPlan.formResume;
     const adjustedArchive=Boolean(inJobForm&&row.compactPlan!.adjustments.length);
+    if(materialize&&(b.action==='prepareWorkbook'||complete)){
+      const pin=tb7000MaterializePin();
+      if(!pin||pin.jobId!==jobId||pin.config.deviceId!==id||tbScopeKey(pin.config.scope)!==tbScopeKey(row)||
+        !matchesMaterializeProof(materialize,pin)||!inJobForm||inJobForm.inputsSha256!==pin.inputsSha256||
+        inJobForm.sourceSha256!==pin.sourceSha256||b.sourceSha256!==pin.baseWorkbookSha256||
+        b.mode!=='SAP_LIVE'||(adjustedArchive&&(!validDigest(b.workbookSha256)||b.workbookSha256===pin.baseWorkbookSha256))||
+        (await import('./desktop-workbook')).desktopMasterHashes(row.compactPlan!).mappingSha256!==pin.mappingSha256)
+        throw new AgentError('Workbook atau bukti materialisasi tidak sesuai.',409);
+    }
     if(inJobForm&&(b.action==='prepareWorkbook'||complete)&&b.inputsSha256!==inJobForm.inputsSha256)
       throw new AgentError('Bukti input Excel berbeda dari form job ini.',409);
     if(form2000&&inJobForm&&(b.action==='prepareWorkbook'||complete)&&
@@ -399,7 +441,7 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
               SET status='REVIEW',"leaseUntil"=NULL,"completedAt"=now(),"resultHash"=${metadata.digest},
               "compactPacket"=${compactJson},summary=${JSON.stringify({...metadata,...(inJobForm?{formResume:inJobForm}:{}),...(formRetry?{formRetry}:{}),
                 ...((row.summary as {form7000Retry?:unknown}|null)?.form7000Retry?{form7000Retry:(row.summary as {form7000Retry:unknown}).form7000Retry}:{}),
-                ...(simulated?{simulationMode:TB7000_SIMULATED_DMO,captureMode:'SAP_LIVE'}:{}),
+                ...(materialize?{form7000Materialize:materialize,formCapture:(row.summary as {formCapture:unknown}).formCapture}:{}),...(simulated?{simulationMode:TB7000_SIMULATED_DMO,captureMode:'SAP_LIVE'}:{}),
                 ...(labeledComparison?{comparison:labeledComparison}:{}),reviewOnly:!!comparison&&comparison.disposition!=='PASS_IDENTICAL',sourceMode:b.mode,...(revision?{revisionOf:revision.baseId}:{}),...(workbook?{workbook}:{})})}::jsonb
               WHERE id=${jobId}::uuid AND status='RUNNING' AND "leaseUntil">now()`;
             return written===1?'STAGED':'STALE';
@@ -417,6 +459,7 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
     if(complete&&row.status==='REVIEW'&&row.resultHash&&row.resultHash===fileHash)return {id:jobId,status:'REVIEW'};
     if(row.status!=='RUNNING'||!row.leaseUntil||row.leaseUntil.valueOf()<=Date.now())throw new AgentError('TB lease expired',409);
     if(b.action==='defer'){
+      if(materialize)throw new AgentError('Lease materialisasi sekali pakai.',409);
       if(b.state!=='WAITING_LOGIN'&&b.state!=='SAP_BLOCKED')throw new AgentError('Invalid TB defer state',400);
       await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET status='QUEUED',"leaseUntil"=NULL,"leaseHash"=NULL WHERE id=${jobId}::uuid`;
       return {id:jobId,status:'QUEUED'};

@@ -1,0 +1,20 @@
+--- a/Start-Tb7000OctoberNoGiStage.ps1
++++ b/Start-Tb7000OctoberNoGiStage.ps1
+@@ -63,7 +63,7 @@
+ if((SHA $PythonPath) -cne $j.pythonSha256){throw 'Windows Python executable digest mismatch.'}
+ & $PythonPath -I -B -c 'import openpyxl'
+ if($LASTEXITCODE){throw 'Missing approved openpyxl runtime.'}
+-$env:SIG_ACTIVA_TB7000_V26_FORM_RETRY='1'
++$env:SIG_ACTIVA_TB7000_V27_MATERIALIZE='1'
+ $env:SIG_ACTIVA_TB7000_OCT_RESUME='1'
+ $env:SIG_ACTIVA_TB7000_PYTHON=$PythonPath
+ $env:SIG_ACTIVA_TB7000_OCT_WRAPPER=$adib
+@@ -104,7 +104,7 @@
+ if((Split-Path -Parent $TokenFile) -match 'DesktopAgentProduction' -or (Split-Path -Parent $PreviewShareDpapiFile) -match 'DesktopAgentProduction'){
+  throw 'Do not use Production pairing credentials for this staging worker.'
+ }
+-if($FullRecoveryPlanPath -or $FullRecoveryPlanSha256){throw 'V26 supports only the original FORM_RESUME retry; no SAP branch.'}
++if($FullRecoveryPlanPath -or $FullRecoveryPlanSha256){throw 'V27 supports only materialization from the original assembled workbook; no SAP branch.'}
+ $recovery=@{}
+ if($FullRecoveryPlanPath -or $FullRecoveryPlanSha256){
+  if(-not $FullRecoveryPlanPath -or $FullRecoveryPlanSha256 -cnotmatch '^[a-f0-9]{64}$' -or (SHA $FullRecoveryPlanPath) -cne $FullRecoveryPlanSha256){throw 'Full native recovery plan bytes differ.'}

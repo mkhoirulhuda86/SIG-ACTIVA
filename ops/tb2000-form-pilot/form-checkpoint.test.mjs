@@ -77,7 +77,7 @@ test('the actual shared queue claim cannot lease a second TB company while the d
   assert.ok(statements.length>=2);
   const values={'id':ids.device,'sha(lease)':lease,'leaseUntil':new Date(Date.now()+60_000),
     'compactTbEnabled()':true,'compactCapable':true,'revisionCapable':false,'formResumeCapable':true,
-    'captureRecoveryCapable':false,'dmoCollectorSha256':'','revisionOnly':false,'resume2000Only':false,'form2000RetryCapable':false,'form7000SimulationCapable':false,'noProductionGiCollectorSha256':'','fullCaptureRecoveryJob':'','form7000RetryJob':'',
+    'captureRecoveryCapable':false,'dmoCollectorSha256':'','revisionOnly':false,'resume2000Only':false,'form2000RetryCapable':false,'form7000SimulationCapable':false,'noProductionGiCollectorSha256':'','fullCaptureRecoveryJob':'','form7000RetryJob':'','materializeJob':'',
     'scopes.map(tbScopeKey)':['7000:2026-10','2000:2026-10']};
   const params=[];
   const claim=statements[1][1].replace(/\$\{([^}]+)\}/g,(_whole,expr)=>{
@@ -117,6 +117,22 @@ test('the actual shared queue claim cannot lease a second TB company while the d
    params[jobParam]=first;
    assert.deepEqual((await db.query(claim,params)).rows,[]);
    params[jobParam]=second;
+   assert.deepEqual((await db.query(claim,params)).rows.map(x=>x.id),[second]);
+
+   const setBinding=(key,value)=>bindings.forEach((binding,i)=>{if(binding===key)params[i]=value;});
+   await db.query(`update public.cost_tb_agent_jobs set status='QUEUED',"leaseUntil"=NULL,summary=NULL where id=$1`,[second]);
+   setBinding('materializeJob',second);
+   assert.deepEqual((await db.query(claim,params)).rows,[], 'offline materialize does not claim a normal SAP capture');
+   await db.query(`update public.cost_tb_agent_jobs set summary=jsonb_build_object('form7000Retry','{}'::jsonb,
+      'form7000Materialize',jsonb_build_object('previousFailureAt',now()-interval '3 hours')) where id=$1`,[second]);
+   assert.deepEqual((await db.query(claim,params)).rows,[], 'materialize cannot claim after original failure expires');
+   await db.query(`update public.cost_tb_agent_jobs set summary=jsonb_set(summary,'{form7000Materialize,previousFailureAt}',
+      to_jsonb(now())) where id=$1`,[second]);
+   setBinding('materializeJob','');
+   assert.deepEqual((await db.query(claim,params)).rows,[], 'ordinary workers cannot claim the materialization');
+   setBinding('materializeJob',first);
+   assert.deepEqual((await db.query(claim,params)).rows,[], 'only the exact pinned materialization may be claimed');
+   setBinding('materializeJob',second);
    assert.deepEqual((await db.query(claim,params)).rows.map(x=>x.id),[second]);
 
   }finally{await db.close();}

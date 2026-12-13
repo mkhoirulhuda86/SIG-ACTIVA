@@ -1,0 +1,59 @@
+--- a/Copy-Tb7000FormRetryInputs.py
++++ b/Copy-Tb7000FormRetryInputs.py
+@@ -9,7 +9,7 @@
+ def sha(p):
+     with p.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+ def main():
+-    f,dig,src,dst,claim=sys.argv[1:]
++    f,dig,src,dst,claim,claim_meta,base_section=sys.argv[1:]
+     f=Path(f); must(sha(f)==dig)
+     plan=json.loads(f.read_bytes())
+     src=Path(src);dst=Path(dst); claim=Path(claim)
+@@ -20,8 +20,46 @@
+         must(len(pp.parts) in (1,2) and (len(pp.parts)==1 or pp.parts[0]=='tb7000-native') and '..' not in pp.parts)
+         x=get(src,pp);must(sha(x)==digest);got[name]=x
+     form=json.loads(got['form-resume.json'].read_text(encoding='utf-8-sig'))
+-    must(form==json.loads(claim.read_text(encoding='utf-8-sig')) and form['inputsSha256']==plan['inputsSha256'] and form['sourceSha256']==plan['sourceSha256'])
++    must(form==json.loads(claim.read_text(encoding='utf-8-sig'))['formResume'] and form['inputsSha256']==plan['inputsSha256'] and form['sourceSha256']==plan['sourceSha256'])
++    base=Path(base_section)/plan['baseAttemptDirectory']/plan['jobId']
++    must(base.resolve(strict=True)==base and base!=src and base!=dst)
++    authfile=get(base,Path('compact-master.json'))
++    book=get(base,Path('workbook.xlsx'))
++    must(sha(authfile)==plan['originalMasterSha256'] and sha(book)==plan['baseWorkbookSha256'])
++    before=json.loads(authfile.read_text(encoding='utf-8-sig'))['desktopMaster']
++    after=json.loads(claim.read_text(encoding='utf-8-sig'))
++    meta=json.loads(Path(claim_meta).read_text(encoding='utf-8-sig'))
++    must(len(meta)==6 and type(meta['attempt']) is int and meta['attempt']==1 and
++      meta['baseWorkbookSha256']==plan['baseWorkbookSha256'] and
++      meta['inputsSha256']==plan['inputsSha256'] and meta['sourceSha256']==plan['sourceSha256'])
++    def mapping_hash(master):
++        subset={k:master[k] for k in ('scope','revision','coaDirectory','mappings','natures')}
++        return hashlib.sha256(json.dumps(subset,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
++    must(mapping_hash(before)==meta['beforeMappingSha256'] and mapping_hash(after)==meta['mappingSha256'])
++    must({k:v for k,v in before.items() if k!='mappings'}=={k:v for k,v in after.items() if k!='mappings'})
++    coa={r['id']:r['code'] for r in before['coaDirectory']}
++    def index(m):
++        keys=[(r['sourceLogicalCode'],coa[r['coaId']]) for r in m['mappings']]
++        must(len(set(keys))==len(keys));return dict(zip(keys,m['mappings']))
++    i=index(before); z=index(after)
++    must(all(z.get(key)==v for key,v in i.items()))
++    add=set(z)-set(i)
++    must(add=={('CC_ADUM','67120002'),('CC_PROD','61210006')})
++    for key in add:
++        item=z[key]
++        must(set(item)==set(next(iter(i.values()))))
++        if key[0]=='CC_ADUM':
++            candidates=[x for x in before['natures'] if x['natureCode']=='N07' and x['groupCode']=='ADUM' and x['active']]
++            must(len(candidates)==1); n=candidates[0]
++            must(item['mappingAction']=='INCLUDE' and item['targetActive'] is True and
++              (item['groupCode'],item['natureCode'],item['natureId'],item['costGroupId'],item['natureCalculationType'])==
++              ('ADUM','N07',n['natureId'],n['costGroupId'],n['calculationType']))
++        else:
++            must(item['mappingAction']=='EXCLUDE' and item['targetActive'] is False and
++              all(item.get(k) is None for k in ('groupCode','natureCode','natureId','costGroupId','natureCalculationType')))
+     dst.mkdir()
++    shutil.copy2(book,dst/'workbook.xlsx')
++    must(sha(get(dst,Path('workbook.xlsx')))==plan['baseWorkbookSha256'])
+     (dst/'tb7000-native').mkdir()
+     for name, x in got.items():
+         t=dst/('form-original.json' if name=='form-resume.json' else name)

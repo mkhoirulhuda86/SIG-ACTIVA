@@ -131,3 +131,31 @@ native capture, and job ID. It claims only the exact job for offline
 calculation, does not call SAP, and is limited to the original failure
 window. It verifies the final application archive independently of local
 recalculation and cannot approve or publish the result.
+
+An independent Preview-only materialization continuation exists when the
+one-shot form retry already produced a locally verified base workbook, but
+compact processing failed before preparing an archive. Its operator pins the
+prior master mapping digest, approved additive mapping digest and exact base
+workbook bytes. It preserves the earlier retry, signed form (including the
+adjustment baseline), source receipts, period ID and all existing mappings.
+The operation accepts no replacement body, never executes SAP, and only an
+explicitly opted-in, paired offline worker can lease it. The same two-hour
+window applies at the request and queue claim; the archive endpoint binds
+the local authenticated base workbook digest in addition to the signed form.
+The original job compact plan stays untouched in storage. The server derives
+and validates the same live additive overlay at claim, archive preparation,
+and completion; no write grant to the original plan is needed.
+
+The offline materializer, using retained native inputs and the approved staged
+mapping members, produced a revised 20-sheet workbook and a complete packet.
+A same-input control without the form adjustment confirmed that the revision
+changes the company total by exactly the signed amount once. This is not a
+verified remote archive. The offline comparator passed formula structure and
+no-GI trace, and mapped the historical R1 differences to documented manual
+entries and the obsolete Solar source rather than changing accounting rules.
+
+QA also found twenty blank-denominator ratio errors in non-selected months
+and two inherited broken references without consumers. They do not affect
+selected October totals; they are separate release QA. Handle genuine blank
+inputs explicitly and repair broken references only with proven ranges,
+rather than masking them globally or setting missing amounts to zero.
