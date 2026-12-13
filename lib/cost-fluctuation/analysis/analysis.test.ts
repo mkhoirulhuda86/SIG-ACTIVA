@@ -6,7 +6,7 @@ import { compareSnapshots } from './compare';
 import { financial, variance } from './math';
 import { createAnalysisService } from './orchestrator';
 import { comparisonLabel, resolveComparisonMonths } from './periods';
-import { assertSnapshotReconciles, buildFinalizedMonthlySnapshot, FluctuationIntegrityError } from './snapshot';
+import { assertSnapshotReconciles, buildFinalizedMonthlyTotals, buildFinalizedMonthlySnapshot, FluctuationIntegrityError } from './snapshot';
 import type { AnalysisRepository, AnalyticalSnapshot, PersistedLine, PersistedPeriod, PersistedResult, PersistedSourceRow } from './types';
 
 const d = (value: Prisma.Decimal.Value) => new Prisma.Decimal(value);
@@ -254,4 +254,16 @@ test('available YTD keeps basis separation and every constituent run/basis linea
   const periods=[2025,2026].flatMap(year=>[1,2,3].map(month=>period('7000',year,month))); const current=periods.find(p=>p.fiscalYear===2026&&p.fiscalPeriod===3)!; const result=await createAnalysisService(repository(periods))(current.id,'YTD'); assert.equal(result.kind==='OK'&&result.status,'AVAILABLE');
   if(result.kind==='OK'&&result.status==='AVAILABLE'){assert.equal(result.current.periods.length,6);assert.equal(result.comparison.periods.length,6);assert.deepEqual(result.hierarchy[0].children!.map(n=>n.code),['GHOPO','DERIV']);}
   const aggregated=aggregateSnapshots([buildFinalizedMonthlySnapshot(period('7000',2026,1))!,buildFinalizedMonthlySnapshot(period('7000',2026,2))!]); assert.deepEqual(aggregated.bases.map(b=>b.code),['GHOPO','DERIV']); assert.equal(aggregated.lineage.length,4);
+});
+
+test('compact monthly trend uses precisely the same separated and combined basis amounts as the detailed analysis',()=>{
+  const seven=period('7000'), compact={...seven,activeRun:{...seven.activeRun!,actualLines:[]}};
+  const full=buildFinalizedMonthlySnapshot(seven)!;
+  const totals=buildFinalizedMonthlyTotals(compact)!;
+  assert.equal(totals.combined.toFixed(2),full.amount.toFixed(2));
+  assert.equal(totals.GHOPO?.toFixed(2),full.bases[0].amount.toFixed(2));
+  assert.equal(totals.DERIV?.toFixed(2),full.bases[1].amount.toFixed(2));
+  assert.ok(totals.DERIV!.abs().gt(0));
+  assert.equal(totals.SI,null);
+  assert.equal(buildFinalizedMonthlyTotals({...compact,activeRun:{...compact.activeRun,sourceRows:compact.activeRun.sourceRows.filter(row=>row.logicalSourceCode!=='AUDIT_DERIV')}})?.DERIV,null);
 });

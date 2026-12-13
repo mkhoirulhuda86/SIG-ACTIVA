@@ -27,9 +27,9 @@ type History = {
 };
 type Result = { id: number; version: number; status: string; hash: string; rowCount: number; issueCount: number; sources: { code: string; sheetName: string; rowCount: number }[]; issues: { message: string; severity: string }[] };
 type LifecycleAction = { mode: 'DELETE' | 'ARCHIVE'; item: History };
-const steps = ['Metadata', 'Upload File', 'Verify File', 'Detect Sources', 'Normalize Data', 'Validation Result'];
+const steps = ['Informasi', 'Unggah file', 'Verifikasi file', 'Periksa sumber', 'Siapkan data', 'Hasil validasi'];
 
-export default function UploadWorkspace({ companies, enableSapTb }: { companies: Company[]; enableSapTb?: boolean }) {
+export default function UploadWorkspace({ companies, enableSapTb, mode, initialCompany, initialPeriod }: { companies: Company[]; enableSapTb?: boolean; mode?:'upload'|'archive'; initialCompany?:string; initialPeriod?:{fiscalYear:number;fiscalPeriod:number} }) {
   const router = useRouter();
   const now = new Date();
   const [busy, setBusy] = useState(false);
@@ -45,7 +45,7 @@ export default function UploadWorkspace({ companies, enableSapTb }: { companies:
     .then((response) => response.ok ? response.json() : null)
     .then((data) => data && setHistory(data.uploads)), [showArchived]);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { if(mode!=='upload')void refresh(); }, [refresh,mode]);
   useEffect(() => {
     const role = getCurrentUserRole();
     setAdmin(role !== null && isAdmin(role));
@@ -137,23 +137,25 @@ export default function UploadWorkspace({ companies, enableSapTb }: { companies:
     }
   }
 
-  return (
-    <CostModuleFrame title="Sumber Data TB" contentClassName="p-4 sm:p-6 lg:p-8">
+  const content = (
+    <>
       <div className="mx-auto max-w-6xl space-y-6">
+        {!mode&&<>
         <div data-cost-motion>
           <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Sumber Data TB</h1>
           <p className="mt-1 text-muted-foreground">Tarik dari SAP melalui Desktop Agent atau unggah TB yang sudah jadi untuk analisis fluktuasi.</p>
         </div>
 
         {enableSapTb && <TbSyncPanel />}
-        <Card data-cost-motion data-cost-hover className="transition-shadow hover:shadow-md">
+        </>}
+        {mode!=='archive'&&<><Card data-cost-motion data-cost-hover className="transition-shadow hover:shadow-md">
           <CardHeader><CardTitle>Unggah TB Final</CardTitle></CardHeader>
           <CardContent>
             <form onSubmit={submit} className="grid gap-4 md:grid-cols-2">
-              <Field label="Company"><select name="companyCode" required className="input" defaultValue=""><option value="" disabled>Pilih company</option>{companies.map((company) => <option key={company.companyCode} value={company.companyCode}>{company.companyCode} — {company.name}</option>)}</select></Field>
-              <Field label="Fiscal Year"><input className="input" name="fiscalYear" type="number" required min={now.getFullYear() - 5} max={now.getFullYear() + 2} defaultValue={now.getFullYear()} /></Field>
-              <Field label="Fiscal Period"><select className="input" name="fiscalPeriod" required defaultValue={now.getMonth() + 1}>{Array.from({ length: 12 }, (_, index) => <option key={index + 1} value={index + 1}>{String(index + 1).padStart(2, '0')}</option>)}</select></Field>
-              <Field label="Upload Note (opsional)"><input className="input" name="uploadNote" maxLength={1000} placeholder="Catatan sumber atau koreksi" /></Field>
+              <Field label="Perusahaan"><select name="companyCode" required className="input" defaultValue={initialCompany??''}><option value="" disabled>Pilih perusahaan</option>{companies.map((company) => <option key={company.companyCode} value={company.companyCode}>{company.companyCode} — {company.name}</option>)}</select></Field>
+              <Field label="Tahun buku"><input className="input" name="fiscalYear" type="number" required min={now.getFullYear() - 5} max={now.getFullYear() + 2} defaultValue={initialPeriod?.fiscalYear??now.getFullYear()} /></Field>
+              <Field label="Bulan"><select className="input" name="fiscalPeriod" required defaultValue={initialPeriod?.fiscalPeriod??now.getMonth()+1}>{Array.from({ length: 12 }, (_, index) => <option key={index + 1} value={index + 1}>{String(index + 1).padStart(2, '0')}</option>)}</select></Field>
+              <Field label="Catatan (opsional)"><input className="input" name="uploadNote" maxLength={1000} placeholder="Catatan sumber atau koreksi" /></Field>
               <div className="md:col-span-2"><Field label="Workbook TB Final (.xlsx / .xlsm, maks. 50 MB)"><input className="block w-full rounded-md border p-2 text-sm transition-colors hover:border-primary/50" name="workbook" type="file" accept=".xlsx,.xlsm" required /></Field></div>
               {error && <p className="md:col-span-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
               <button disabled={busy} className="inline-flex w-fit items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-transform hover:-translate-y-0.5 disabled:opacity-50 disabled:hover:translate-y-0">{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <UploadCloud className="h-4 w-4" />}{busy ? 'Memproses…' : 'Unggah & Validasi TB Final'}</button>
@@ -162,13 +164,14 @@ export default function UploadWorkspace({ companies, enableSapTb }: { companies:
         </Card>
 
         <Card data-cost-motion data-cost-hover className="transition-shadow hover:shadow-md">
-          <CardHeader><CardTitle>Progress</CardTitle></CardHeader>
+          <CardHeader><CardTitle>Progres unggahan</CardTitle></CardHeader>
           <CardContent><div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6">{steps.map((label, index) => <div key={label} className={`rounded-lg border p-3 text-sm transition-all ${step >= index + 1 ? 'border-primary bg-primary/5 shadow-sm' : 'text-muted-foreground'}`}><span className="mb-1 block text-xs">{index + 1}</span>{step > index + 1 ? <CheckCircle2 className="mb-1 h-4 w-4 text-primary" /> : null}{label}</div>)}</div></CardContent>
         </Card>
 
-        {result && <Card data-cost-motion data-cost-hover className="transition-shadow hover:shadow-md"><CardHeader><CardTitle>Latest Upload Result</CardTitle></CardHeader><CardContent className="space-y-3"><div className="grid gap-3 sm:grid-cols-4"><Metric label="Status" value={result.status} /><Metric label="Version" value={`v${result.version}`} /><Metric label="SHA-256" value={`${result.hash.slice(0, 12)}…`} /><Metric label="Rows / Issues" value={`${result.rowCount} / ${result.issueCount}`} /></div><div className="flex flex-wrap gap-2">{result.sources.map((source) => <span className="rounded-full bg-muted px-3 py-1 text-xs" key={source.code}>{source.code}: {source.rowCount}</span>)}</div>{result.issues.length > 0 && <ul className="list-disc pl-5 text-sm text-destructive">{result.issues.map((issue, index) => <li key={index}>{issue.message}</li>)}</ul>}</CardContent></Card>}
+        {result && <Card data-cost-motion data-cost-hover className="transition-shadow hover:shadow-md"><CardHeader><CardTitle>Hasil unggahan terakhir</CardTitle></CardHeader><CardContent className="space-y-3"><div className="grid gap-3 sm:grid-cols-4"><Metric label="Status" value={result.status} /><Metric label="Version" value={`v${result.version}`} /><Metric label="SHA-256" value={`${result.hash.slice(0, 12)}…`} /><Metric label="Rows / Issues" value={`${result.rowCount} / ${result.issueCount}`} /></div><div className="flex flex-wrap gap-2">{result.sources.map((source) => <span className="rounded-full bg-muted px-3 py-1 text-xs" key={source.code}>{source.code}: {source.rowCount}</span>)}</div>{result.issues.length > 0 && <ul className="list-disc pl-5 text-sm text-destructive">{result.issues.map((issue, index) => <li key={index}>{issue.message}</li>)}</ul>}</CardContent></Card>}
 
-        <Card data-cost-motion data-cost-hover className="transition-shadow hover:shadow-md">
+        </>}
+        {mode!=='upload'&&<Card data-cost-motion data-cost-hover className="transition-shadow hover:shadow-md">
           <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div><CardTitle>Arsip Unggahan TB</CardTitle><p className="mt-1 text-xs text-muted-foreground">Hard delete hanya tersedia sebelum mapping reusable/calculation terbentuk. Upload ber-lineage dipertahankan untuk audit dan hanya dapat diarsipkan setelah superseded.</p></div>
@@ -176,7 +179,7 @@ export default function UploadWorkspace({ companies, enableSapTb }: { companies:
             </div>
           </CardHeader>
           <CardContent><div className="overflow-x-auto rounded-lg border"><table className="w-full text-left text-sm"><thead className="border-b bg-muted/40 text-muted-foreground"><tr><th className="p-2">Period</th><th>File</th><th>Version</th><th>Status</th><th>Size</th><th>Uploaded</th>{admin && <th className="pr-2">Aksi</th>}</tr></thead><tbody>{history.map((item) => <tr key={item.id} className="border-b transition-colors hover:bg-muted/30"><td className="p-2">{item.companyCode} · {item.fiscalYear}/{String(item.fiscalPeriod).padStart(2, '0')}</td><td><Link className="inline-flex items-center gap-1 font-medium text-primary hover:underline" href={`/cost-structure/upload/${item.id}`}><FileSpreadsheet className="h-4 w-4" />{item.originalFileName}</Link><a className="mt-1 flex items-center gap-1 text-xs text-primary hover:underline" href={`/api/cost-structure/uploads/${item.id}/workbook`}><Download className="h-3.5 w-3.5" />Unduh arsip</a></td><td>v{item.version}</td><td><span>{item.status}</span>{item.isActiveVersion && <span className="ml-1 text-xs text-emerald-700">Active</span>}</td><td>{(Number(item.fileSizeBytes) / 1024 / 1024).toFixed(2)} MB</td><td>{new Date(item.uploadedAt).toLocaleString('id-ID')}</td>{admin && <td className="pr-2"><div className="flex min-w-32 flex-wrap gap-2">{item.lifecycle.canDelete && <button disabled={busy} onClick={() => setLifecycleAction({ mode: 'DELETE', item })} className="inline-flex items-center gap-1 font-medium text-destructive hover:underline disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" />Delete</button>}{item.lifecycle.canArchive && <button disabled={busy} onClick={() => setLifecycleAction({ mode: 'ARCHIVE', item })} className="inline-flex items-center gap-1 font-medium text-amber-700 hover:underline disabled:opacity-50"><Archive className="h-3.5 w-3.5" />Archive</button>}{!item.lifecycle.canDelete && !item.lifecycle.canArchive && <span className="text-xs text-muted-foreground" title={item.lifecycle.deleteReason ?? item.lifecycle.archiveReason ?? ''}>Terkunci</span>}</div></td>}</tr>)}</tbody></table>{history.length === 0 && <p className="py-8 text-center text-muted-foreground">Belum ada riwayat upload.</p>}</div></CardContent>
-        </Card>
+        </Card>}
       </div>
 
       {lifecycleAction && (
@@ -192,8 +195,9 @@ export default function UploadWorkspace({ companies, enableSapTb }: { companies:
           </div>
         </div>
       )}
-    </CostModuleFrame>
+    </>
   );
+  return mode?content:<CostModuleFrame title="Sumber Data TB" contentClassName="p-4 sm:p-6 lg:p-8">{content}</CostModuleFrame>;
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) { return <label className="space-y-1.5 text-sm font-medium"><span>{label}</span>{children}</label>; }

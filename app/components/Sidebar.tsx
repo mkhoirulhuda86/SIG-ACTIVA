@@ -1,6 +1,6 @@
 'use client';
 
-import { LayoutDashboard, FileText, TrendingUp, Clock, Users, ShieldCheck, X, ChevronRight, ChevronDown, Layers3, Settings, ChartNoAxesCombined } from 'lucide-react';
+import { LayoutDashboard, FileText, TrendingUp, Clock, Users, X, ChevronRight, ChevronDown, Layers3, ChartNoAxesCombined } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
@@ -13,8 +13,9 @@ import { ScrollArea } from './ui/scroll-area';
 import { Badge } from './ui/badge';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip';
 import {
-  costStructureAdminNavigation,
-  costStructureNavigation,
+  closingMenu,
+  closingNavigation,
+  isCostWorkspacePath,
   navigationContainsPath,
   openNavigationIds,
   visibleNavigationItems,
@@ -39,6 +40,7 @@ interface MenuItem {
   requireAdmin: boolean;
   badge: string | null;
   children?: SubMenuItem[];
+  disclosureOnly?: boolean;
 }
 
 const MENU_GROUPS: readonly MenuGroup[] = ['General', 'Financial Accounting', 'Cost Accounting', 'Admin'];
@@ -66,23 +68,20 @@ const menuItems: MenuItem[] = [
     href: '/cost-structure',
     requireAdmin: false,
     badge: null,
-    children: costStructureNavigation,
   },
   { group: 'Cost Accounting', icon: ChartNoAxesCombined, label: 'HPP – Cost Intelligence', href: HPP_ROUTE, requireAdmin: false, badge: null },
   { group: 'Cost Accounting', icon: TrendingUp, label: 'Monitoring Prepaid', href: '/monitoring-prepaid', requireAdmin: false, badge: null },
   { group: 'Cost Accounting', icon: Clock, label: 'Monitoring Accrual', href: '/monitoring-accrual', requireAdmin: false, badge: null },
   { group: 'Financial Accounting', icon: ChartNoAxesCombined, label: 'Balance Monitoring', href: '/balance-monitoring/dashboard', requireAdmin: false, badge: null },
-  ...costStructureAdminNavigation.map((item) => ({
-    group: 'Admin' as const,
-    icon: Settings,
-    label: item.label,
-    href: item.children?.[0]?.href ?? '/cost-structure',
-    requireAdmin: true,
-    badge: 'Admin',
-    children: item.children,
-  })),
+  {
+    ...closingMenu,
+    icon: Clock,
+    disclosureOnly: true,
+    requireAdmin: false,
+    badge: null,
+    children: closingNavigation,
+  },
   { group: 'Admin', icon: Users, label: 'User Management', href: '/user-management', requireAdmin: true, badge: 'Admin' },
-  { group: 'Admin', icon: ShieldCheck, label: 'Security Status', href: '/security-status', requireAdmin: true, badge: 'Admin' },
 ];
 
 interface SidebarProps {
@@ -205,7 +204,7 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
                 <ul className="space-y-0.5">
               {group.items.map((item) => {
                 const Icon = item.icon;
-                const isActive = item.href === HPP_ROUTE ? isHppPath(pathname) : pathname === item.href;
+                const isActive = item.href === HPP_ROUTE ? isHppPath(pathname) : item.href === '/cost-structure' ? isCostWorkspacePath(pathname) : pathname === item.href;
                 const hasChildren = !!item.children?.length;
                 const menuOpen = openMenus.has(item.href);
                 const isParentActive = isActive || (hasChildren && item.children!.some(c => navigationContainsPath(c as CostNavigationItem, pathname)));
@@ -213,11 +212,19 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
                   {hasChildren ? (
                     <div className={cn('group flex items-center rounded-lg transition-colors relative', isParentActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>
                       {isParentActive && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-6 bg-primary rounded-r-full" />}
+                      {item.disclosureOnly ? (
+                        <button type="button" aria-expanded={menuOpen} onClick={() => toggleMenu(item.href)} className="flex w-full min-w-0 items-center gap-3 px-3 py-2.5 text-left text-sm font-medium" onMouseEnter={e => handleItemHover(e.currentTarget, true)} onMouseLeave={e => handleItemHover(e.currentTarget, false)}>
+                          <Icon size={17} aria-hidden="true" className={cn('shrink-0 transition-transform group-hover:scale-110', isParentActive ? 'text-primary' : '')} />
+                          <span className="min-w-0 flex-1 whitespace-normal break-words leading-tight">{item.label}</span>
+                          {menuOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+                        </button>
+                      ) : <>
                       <Link href={item.href} onClick={() => { handleLinkClick(); setOpenMenus(prev => new Set([...prev, item.href])); }} onMouseEnter={e => handleItemHover(e.currentTarget as HTMLElement, true)} onMouseLeave={e => handleItemHover(e.currentTarget as HTMLElement, false)} className="flex items-center gap-3 px-3 py-2.5 flex-1 min-w-0 text-sm font-medium">
                         <Icon size={17} className={cn('shrink-0 transition-transform group-hover:scale-110', isParentActive ? 'text-primary' : '')} />
                         <span className="min-w-0 flex-1 whitespace-normal break-words leading-tight">{item.label}</span>{item.badge && <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4">{item.badge}</Badge>}
                       </Link>
-                      <button type="button" onClick={() => toggleMenu(item.href)} className="px-2 py-2.5 shrink-0 opacity-60 hover:opacity-100 transition-opacity">{menuOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
+                      <button type="button" aria-label={item.label} aria-expanded={menuOpen} onClick={() => toggleMenu(item.href)} className="px-2 py-2.5 shrink-0 opacity-60 hover:opacity-100 transition-opacity">{menuOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
+                      </>}
                     </div>
                   ) : (
                     <Tooltip><TooltipTrigger asChild><Link href={item.href} aria-current={isActive ? 'page' : undefined} onClick={handleLinkClick} onMouseEnter={e => handleItemHover(e.currentTarget as HTMLElement, true)} onMouseLeave={e => handleItemHover(e.currentTarget as HTMLElement, false)} className={cn('group flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors relative', isActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>

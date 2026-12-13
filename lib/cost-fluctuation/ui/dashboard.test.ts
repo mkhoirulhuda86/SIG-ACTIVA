@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { formatIdr, formatPercent } from '../../../components/cost-fluctuation/analysis/formatting';
-import { allExpandableKeys, collectOptions, commentaryStatus, filterTree, flattenVisible } from '../../../components/cost-fluctuation/analysis/tree-utils';
+import { allExpandableKeys, collectOptions, commentaryStatus, filterTree, flattenVisible, selectAnalysisBasis } from '../../../components/cost-fluctuation/analysis/tree-utils';
 import type { AnalysisNode } from '../../../components/cost-fluctuation/analysis/types';
 
 const metric = { currentAmount:'1000.00', comparisonAmount:'0.00', varianceAmount:'1000.00', variancePercent:null, variancePercentStatus:'NM', contribution:null, contributionStatus:'PARENT_ZERO', contributionBasis:null };
@@ -37,4 +37,23 @@ test('N/M, zero, unavailable, and Indonesian currency are visually distinct with
 
 test('calculated item remains distinct and context nodes are not commentary targets',()=>{
   const rows=flattenVisible(tree,new Set(allExpandableKeys(tree))); assert.equal(rows.find(row=>row.nodeType==='CALCULATED_ITEM')?.id,null); assert.equal(commentaryStatus(tree[0],new Map()),'—'); assert.equal(commentaryStatus(tree[0].children![0],new Map()),'—');
+});
+
+test('selecting a graph basis never includes the other source in detail',()=>{
+  const separate=selectAnalysisBasis(tree,'DERIV');
+  assert.deepEqual(separate.map(row=>row.code),['DERIV']);
+  assert.ok(collectOptions(separate).groups.every(([key])=>key.startsWith('basis:DERIV')));
+  assert.equal(selectAnalysisBasis(tree,'COMBINED'),tree);
+});
+
+test('follow-up targets mandatory material Natures without a saved explanation, not optional GLs or saved DRAFTs',()=>{
+  const marked=structuredClone(tree);
+  const nature=marked[0].children![0].children![0].children![0];
+  nature.materialityStatus='REQUIRES_EXPLANATION';
+  const filter={group:'',nature:'',materialOnly:true,needsCommentary:false,unexplainedNatureOnly:true};
+  const open=filterTree(marked,filter);
+  const visible=flattenVisible(open,new Set(allExpandableKeys(open)));
+  assert.equal(visible.filter(row=>row.nodeType==='NATURE').length,1);
+  assert.equal(visible.some(row=>row.nodeType==='COA'),false);
+  assert.deepEqual(filterTree(marked,filter,[{id:1,analysisKey:nature.key,status:'DRAFT',reason:'Tersimpan'}]),[]);
 });

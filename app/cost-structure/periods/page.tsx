@@ -1,10 +1,4 @@
-import CostStructureShell from '@/app/components/CostStructureShell';
-
+import { redirect } from 'next/navigation';
 export default function CostStructurePeriodsPage() {
-  return (
-    <CostStructureShell
-      title="Riwayat Periode"
-      purpose="Riwayat proses dan status Cost Structure bulanan."
-    />
-  );
+  redirect('/cost-structure/upload');
 }

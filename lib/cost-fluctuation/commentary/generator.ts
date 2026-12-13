@@ -29,7 +29,7 @@ const percent = (value: string | Prisma.Decimal) => {
   return `${whole}${trimmedFraction ? `,${trimmedFraction}` : ''}%`;
 };
 
-export function selectParetoDrivers(parent: ComparedNode): ParetoDriver[] {
+export function selectParetoDrivers(parent: ComparedNode, includeAll = false): ParetoDriver[] {
   const values = (parent.children ?? [])
     .filter((child) => !decimal(child.varianceAmount).isZero())
     .sort((a, b) => decimal(b.varianceAmount).abs().cmp(decimal(a.varianceAmount).abs()) || a.key.localeCompare(b.key));
@@ -57,7 +57,7 @@ export function selectParetoDrivers(parent: ComparedNode): ParetoDriver[] {
     });
     const reachedPareto = selected.length >= minimum && cumulative.div(gross).gte('0.8');
     const reachedCap = selected.length >= 10;
-    if (reachedPareto || reachedCap) break;
+    if (!includeAll && (reachedPareto || reachedCap)) break;
   }
   return selected;
 }
@@ -83,8 +83,8 @@ export function generateCommentary(
   if (current.isZero() && comparison.isZero()) return null;
 
   let movement: string;
-  if (comparison.isZero() && !current.isZero()) movement = `muncul biaya sebesar ${rupiah(current)}`;
-  else if (current.isZero() && !comparison.isZero()) movement = `tidak lagi terdapat biaya dan turun menjadi nol dari ${rupiah(comparison)}`;
+  if (comparison.isZero() && !current.isZero()) movement = current.isNegative() ? `turun dari nol menjadi ${rupiah(current)}` : `muncul biaya sebesar ${rupiah(current)}`;
+  else if (current.isZero() && !comparison.isZero()) movement = `${comparison.isNegative() ? 'naik' : 'turun'} menjadi nol dari ${rupiah(comparison)}`;
   else if (variance.isZero()) movement = `secara neto tidak berubah pada ${rupiah(current)}`;
   else movement = `${variance.isPositive() ? 'meningkat' : 'menurun'} ${rupiah(variance.abs())}`;
 
@@ -100,7 +100,7 @@ export function generateCommentary(
 
   let text = `${node.nodeType === 'CALCULATED_ITEM' ? 'Item perhitungan' : 'Biaya'} ${node.label} ${movement}${pct} dibanding ${comparisonLabel}.`;
   if (primary.length) {
-    text += ` ${distributed ? 'Perubahan tersebar pada beberapa driver utama' : 'Perubahan terutama berasal dari'}: ${primary.map(describe).join('; ')}.`;
+    text += ` ${distributed ? 'Perubahan tersebar pada beberapa driver utama' : 'Penyumbang searah terbesar yang teridentifikasi'}: ${primary.map(describe).join('; ')}.`;
   }
   if (offsets.length) text += ` Perubahan tersebut sebagian di-offset oleh: ${offsets.map(describe).join('; ')}.`;
   if (neutral.length) text += ` Meskipun perubahan neto nol, terdapat pergeseran antar-driver utama: ${neutral.map(describe).join('; ')}.`;
@@ -119,7 +119,7 @@ export function generateCommentary(
       variancePercentStatus: node.variancePercentStatus,
       selectedParetoDrivers: drivers,
       analysisLineageKey,
-      generatorVersion: 'PARETO_COMMENTARY_V1',
+      generatorVersion: 'PARETO_COMMENTARY_V2',
     },
   };
 }

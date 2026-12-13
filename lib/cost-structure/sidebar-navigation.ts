@@ -10,20 +10,6 @@ export const costStructureNavigation: CostNavigationItem[] = [
   { id: 'cost-dashboard', label: 'Dashboard', href: '/cost-structure' },
   { id: 'cost-upload', label: 'Sumber Data TB', href: '/cost-structure/upload' },
   { id: 'cost-monthly', label: 'Cost Structure Bulanan', href: '/cost-structure/monthly' },
-  {
-    id: 'cost-cycle',
-    label: 'Update Cycle SAP',
-    children: [
-      { id: 'cost-cycle-process', label: 'Proses Cycle', href: '/cost-structure/cycle' },
-      { id: 'cost-cycle-history', label: 'Riwayat Cycle', href: '/cost-structure/cycle/history' },
-      {
-        id: 'cost-cycle-master',
-        label: 'Master CC & Reference',
-        href: '/cost-structure/cycle/master',
-        requireAdmin: true,
-      },
-    ],
-  },
   { id: 'cost-fluctuation', label: 'Analisis Fluktuasi', href: '/cost-fluctuation' },
   {
     id: 'cost-analysis-review',
@@ -36,21 +22,27 @@ export const costStructureNavigation: CostNavigationItem[] = [
   },
 ];
 
-export const costStructureAdminNavigation: CostNavigationItem[] = [
+const cycleNavigation: CostNavigationItem[] = [
+  { id: 'cost-cycle-process', label: 'Proses Cycle', href: '/cost-structure/cycle' },
+  { id: 'cost-cycle-history', label: 'Riwayat Cycle', href: '/cost-structure/cycle/history' },
   {
-    id: 'cost-settings',
-    label: 'Pengaturan Cost Structure',
+    id: 'cost-cycle-master',
+    label: 'Master CC & Reference',
+    href: '/cost-structure/cycle/master',
     requireAdmin: true,
-    children: [
-      {
-        id: 'cost-materiality-rules',
-        label: 'Materiality Rules',
-        href: '/cost-fluctuation/materiality-rules',
-        requireAdmin: true,
-      },
-    ],
   },
 ];
+
+export const closingMenu = { group: 'Cost Accounting', label: 'Proses Closing', href: '/cost-structure/cycle' } as const;
+export const closingNavigation: CostNavigationItem[] = [
+  { id: 'closing-update-cycle', label: 'Update Cycle SAP', children: cycleNavigation },
+];
+
+export function isCostWorkspacePath(pathname: string): boolean {
+  if (pathname === '/cost-structure/cycle' || pathname.startsWith('/cost-structure/cycle/')) return false;
+  return pathname === '/cost-structure' || pathname.startsWith('/cost-structure/') ||
+    pathname === '/cost-fluctuation' || pathname.startsWith('/cost-fluctuation/');
+}
 
 const exactOnlyRoutes = new Set([
   '/cost-structure',

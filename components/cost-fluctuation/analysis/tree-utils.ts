@@ -1,3 +1,4 @@
+import type { WorkspaceBasis } from '../../../lib/cost-fluctuation/ui/workspace';
 import type { AnalysisNode, Commentary, Filters } from './types';
 
 export type VisibleRow = AnalysisNode & { depth: number; hasChildren: boolean };
@@ -30,6 +31,7 @@ export function collectOptions(nodes: AnalysisNode[]) {
 
 export function filterTree(nodes: AnalysisNode[], filters: Filters, commentaries: Commentary[] = []) {
   const statuses = new Map(commentaries.map((row) => [row.analysisKey, row.status]));
+  const explained = new Set(commentaries.filter(row => row.reason?.trim()).map(row => row.analysisKey));
   const visit = (node: AnalysisNode, groupKey = '', natureKey = ''): AnalysisNode | null => {
     const nextGroup = node.nodeType === 'COST_GROUP' ? node.key : groupKey;
     const nextNature = node.nodeType === 'NATURE' ? node.key : natureKey;
@@ -38,7 +40,8 @@ export function filterTree(nodes: AnalysisNode[], filters: Filters, commentaries
     const material = !filters.materialOnly || node.materialityStatus === 'REQUIRES_EXPLANATION';
     const workflowIncomplete = ['DRAFT', 'RETURNED', 'SUBMITTED'].includes(statuses.get(node.key) ?? '');
     const needsCommentary = !filters.needsCommentary || ((node.materialityStatus === 'REQUIRES_EXPLANATION' && statuses.get(node.key) !== 'REVIEWED') || workflowIncomplete);
-    if ((inScope && material && needsCommentary) || children?.length) return { ...node, children };
+    const followUp = !filters.unexplainedNatureOnly || (node.nodeType === 'NATURE' && node.materialityStatus === 'REQUIRES_EXPLANATION' && !explained.has(node.key));
+    if ((inScope && material && needsCommentary && followUp) || children?.length) return { ...node, children };
     return null;
   };
   return nodes.map((node) => visit(node)).filter((node): node is AnalysisNode => node !== null);
@@ -53,4 +56,9 @@ export function flattenVisible(nodes: AnalysisNode[], expanded: Set<string>, dep
 
 export function allExpandableKeys(nodes: AnalysisNode[]): string[] {
   return nodes.flatMap((node) => node.children?.length ? [node.key, ...allExpandableKeys(node.children)] : []);
+}
+
+export function selectAnalysisBasis(nodes:AnalysisNode[], basis:WorkspaceBasis) {
+  if(basis==='COMBINED')return nodes;
+  return nodes.flatMap(root=>root.children?.filter(node=>node.nodeType==='ANALYSIS_BASIS'&&node.code===basis)??[]);
 }
