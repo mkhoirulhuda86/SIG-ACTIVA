@@ -51,15 +51,22 @@ test('actual staging route: absent permission, wrong owner, prior result and dup
   const exported={};
   new Function('require','exports',js)(name=>{assert.ok(name in mocks,name);return mocks[name];},exported);
   const origin='https://preview.example.invalid';
-  const invoke=(header=origin,body=null)=>exported.POST({headers:new Headers({origin:header}),nextUrl:{origin},body},{params:Promise.resolve({id})});
+  const invoke=(header=origin,body=null,headers={})=>exported.POST({headers:new Headers({origin:header,...headers}),nextUrl:{origin},body},{params:Promise.resolve({id})});
   enabled=false;assert.equal((await invoke()).status,404);enabled=true;
   assert.equal((await invoke('https://other.example.invalid')).status,403);
-  assert.equal((await invoke(origin,{})).status,400);
+  const stream=(...chunks)=>new ReadableStream({start(c){for(const chunk of chunks)c.enqueue(chunk);c.close();}});
+  assert.equal((await invoke(origin,stream(new Uint8Array([1])))).status,400);
+  assert.equal((await invoke(origin,null,{'content-length':'1'})).status,400);
+  assert.equal((await invoke(origin,stream(new Uint8Array([1])),{'content-length':'0'})).status,400);
+  assert.equal((await invoke(origin,null)).status,200);
+  // Reset this synthetic job only to separately verify the Vercel empty stream shape.
+  await db.query(`UPDATE public.cost_tb_agent_jobs SET status='FAILED',"completedAt"=now(),summary=$1::jsonb WHERE id=$2`,
+    [JSON.stringify(summary),id]);
   actorNow++;assert.equal((await invoke()).status,409);actorNow--;
   await db.query('UPDATE public.cost_tb_agent_jobs SET "resultHash"=$1 WHERE id=$2',[sha,id]);
   assert.equal((await invoke()).status,409);
   await db.query('UPDATE public.cost_tb_agent_jobs SET "resultHash"=NULL WHERE id=$1',[id]);
-  const done=await invoke();assert.deepEqual(done,{status:200,body:{id,status:'QUEUED',phase:'FORM_RESUME'}});
+  const done=await invoke(origin,stream(new Uint8Array(0)),{'content-length':'0'});assert.deepEqual(done,{status:200,body:{id,status:'QUEUED',phase:'FORM_RESUME'}});
   const [{status,summary:s}]=(await db.query('SELECT status,summary FROM public.cost_tb_agent_jobs WHERE id=$1',[id])).rows;
   assert.equal(status,'QUEUED');assert.deepEqual(s.formCapture,summary.formCapture);assert.deepEqual(s.formResume,summary.formResume);
   assert.equal(s.formRetry.actorId,actor);assert.equal(s.formRetry.reason,'INVALID_OUTPUT');assert.ok(s.formRetry.previousFailureAt);

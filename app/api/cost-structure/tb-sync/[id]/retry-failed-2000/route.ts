@@ -6,6 +6,27 @@ import {buildTb2000RetryPlan,tb2000RetryPin} from '@/lib/cost-structure/agent/tb
 import {AgentError,fail,reply} from '@/lib/hpp/agent-server';
 import {prisma} from '@/lib/prisma';
 
+
+async function emptyRequestBody(request: NextRequest): Promise<boolean>{
+ const length=request.headers.get('content-length');
+ if(length!==null&&length!=='0')return false;
+ if(request.body===null)return true;
+ const reader=request.body.getReader();
+ try{
+  // Empty transport implementations may deliver one zero-byte chunk before EOF.
+  // Bound framing work and never accumulate, parse, or accept replacement input.
+  for(let reads=0;reads<8;reads++){
+   const chunk=await reader.read();
+   if(chunk.done)return true;
+   if(!(chunk.value instanceof Uint8Array)||chunk.value.byteLength!==0)return false;
+  }
+  return false;
+ }finally{
+  void reader.cancel().catch(()=>{});
+  reader.releaseLock();
+ }
+}
+
 export async function POST(request:NextRequest,{params}:{params:Promise<{id:string}>}){
  const config=tb2000FormPilot(), pin=tb2000RetryPin(process.env);
  const {id}=await params;
@@ -14,9 +35,9 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{id:stri
  const auth=await requireCostStructurePrepare(request);
  if('error' in auth)return auth.error;
  // The action accepts no source, scope, form, or replacement master data.
- if(request.body!==null)return reply({error:'Pemulihan tidak menerima data pengganti.'},400);
  const actor=auth.user.uid;
  try{
+  if(!await emptyRequestBody(request))return reply({error:'Pemulihan tidak menerima data pengganti.'},400);
   return reply(await prisma.$transaction(async tx=>{
    const [device]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices
      WHERE id=${config.deviceId} AND "revokedAt" IS NULL FOR UPDATE`;
