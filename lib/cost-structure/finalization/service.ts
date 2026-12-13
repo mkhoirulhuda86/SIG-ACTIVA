@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
-import { matchesProductionTbScope } from '@/lib/cost-structure/agent/tb-production-release';
+import { parseTbJobScope } from '@/lib/cost-structure/agent/tb-protocol';
 import { ENGINE1_7000_RULE_SET_VERSION as DESKTOP_ENGINE } from '@/lib/cost-structure/calculations/company-7000-desktop';
 import { getCurrentEngine1RuleSetVersion } from '@/lib/cost-structure/calculations/rule-set';
 import {
@@ -40,7 +40,7 @@ async function loadSnapshot(periodId: number, db: SnapshotDb = prisma): Promise<
     }) : 0,
   ]);
   const currentRuleSetVersion = period.activeCalculationRun?.upload.storageProvider==='TB_SAP_ARCHIVE' &&
-      matchesProductionTbScope({companyCode:period.company.companyCode,fiscalYear:period.fiscalYear,fiscalPeriod:period.fiscalPeriod})
+      parseTbJobScope({companyCode:period.company.companyCode,fiscalYear:period.fiscalYear,fiscalPeriod:period.fiscalPeriod})
     ? DESKTOP_ENGINE : getCurrentEngine1RuleSetVersion(period.company.companyCode);
 const runRequiresRecalculation = Boolean(period.activeCalculationRun && (
   period.activeCalculationRun.ruleSetVersion !== currentRuleSetVersion ||

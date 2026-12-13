@@ -7,7 +7,10 @@ import { parseWorkbook } from '@/lib/cost-structure/parsers';
 import { costStructureStorage } from '@/lib/cost-structure/storage/supabase-storage';
 import { parseTbSourceMode, parseTbJobScope, TB_EXTRACT_KIND, type TbJobScope } from './tb-protocol';
 
-import { matchesProductionTbScope, productionTbArchiveConfig } from './tb-production-release';
+import { matchesProductionTbScope, tbRuntimeArchiveConfig, tbScopeKey } from './tb-production-release';
+
+import {usesTbStagingDatabase} from './tb-staging-database';
+import { selectablePairedTbScopes } from './tb-period-capability';
 
 type Queryable = Pick<typeof prisma,'$queryRaw'|'$executeRaw'>;
 type Pending = TbJobScope & {id:string;createdAt:Date};
@@ -21,15 +24,15 @@ export const compactTbEnabled=()=>archiveTbEnabled();
 export const tbEnabled=()=>compactTbEnabled();
 export const validTbId=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(x);
 
-export async function tbState(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,companies: readonly string[]=['7000']) {
+export async function tbState(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,scopes: readonly TbJobScope[]=[]) {
   const [row]=await tx.$queryRaw<{active:boolean;oldest:Date|null;revisionQueued:boolean}[]>`SELECT
     EXISTS(SELECT 1 FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='RUNNING' AND "leaseUntil">now()) AS active,
     (SELECT min("createdAt") FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED'
       AND ((NOT ${compactTbEnabled()} AND "compactPlan" IS NULL) OR (${compactCapable} AND "compactPlan" IS NOT NULL))
       AND (${revisionCapable} OR NOT COALESCE("compactPlan" ? 'workbookRevision',false))
-      AND "companyCode"=ANY(${[...companies]}::text[])
+      AND concat("companyCode",':',"fiscalYear",'-',lpad("fiscalPeriod"::text,2,'0'))=ANY(${scopes.map(tbScopeKey)}::text[])
       AND (NOT ${revisionOnly} OR "compactPlan" ? 'workbookRevision')) AS oldest,
-    EXISTS(SELECT 1 FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED' AND "companyCode"=ANY(${[...companies]}::text[]) AND "compactPlan" ? 'workbookRevision') AS "revisionQueued"`;
+    EXISTS(SELECT 1 FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED' AND concat("companyCode",':',"fiscalYear",'-',lpad("fiscalPeriod"::text,2,'0'))=ANY(${scopes.map(tbScopeKey)}::text[]) AND "compactPlan" ? 'workbookRevision') AS "revisionQueued"`;
   return row??{active:false,oldest:null,revisionQueued:false};
 }
 
@@ -58,7 +61,8 @@ export async function enqueueTbRevision(scope:TbJobScope,actor:number,source?:{i
   return prisma.$transaction(async tx=>{
     // Uses the same lock order as worker claim and completion.
     const [device]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices WHERE id=${base.deviceId} AND "revokedAt" IS NULL FOR UPDATE`;
-    if(!device)return {status:'WAITING_AGENT' as const};
+    if(!device || !(await selectablePairedTbScopes(tx,base.deviceId)).some(item=>tbScopeKey(item)===tbScopeKey(scope)))
+      return {status:'WAITING_AGENT' as const};
     const {loadDesktopMaster}=await import('./desktop-master');
     const current=await loadDesktopMaster(tx,scope);
     if(!current?.adjustments.length)return {status:'WAITING_SOURCE' as const};
@@ -89,30 +93,34 @@ export async function tbHistory(tx:Queryable,id:string){
 
 export async function enqueueTb(id:string, actor:number, scope:TbJobScope){
   if(!matchesProductionTbScope(scope)||!tbEnabled())throw new AgentError('Tarikan SAP belum tersedia untuk company dan periode tersebut.',400);
-  if(productionTbArchiveConfig(process.env)?.deviceId!==id)throw new AgentError('Desktop Agent belum diizinkan.',403);
-  const paired=await prisma.desktopAgentDevice.findFirst({where:{id,revokedAt:null},select:{id:true}});
-  if(!paired)throw new AgentError('Perangkat belum aktif.',409);
-  const company=await prisma.costCompany.findFirst({where:{companyCode:scope.companyCode,active:true},select:{id:true}});
-  if(!company)throw new AgentError('Company belum tersedia.',409);
-  const key={companyId:company.id,fiscalYear:scope.fiscalYear,fiscalPeriod:scope.fiscalPeriod};
-  // The requested slot is initialized without touching any existing period data.
-  await prisma.costPeriod.upsert({where:{companyId_fiscalYear_fiscalPeriod:key},update:{},create:{...key,
-    periodStart:new Date(Date.UTC(scope.fiscalYear,scope.fiscalPeriod-1,1)),
-    periodEnd:new Date(Date.UTC(scope.fiscalYear,scope.fiscalPeriod,0)),status:'NOT_STARTED'}});
-  const compact=compactTbEnabled();
-  const master=compact?await (await import('./desktop-master')).loadDesktopMaster(prisma,scope):null;
-  if(compact&&(!master||Buffer.byteLength(JSON.stringify(master),'utf8')>1_000_000))
-    throw new AgentError('Master mapping belum siap untuk company/periode ini.',409);
-  const [out]=await prisma.$queryRaw<Pending[]>`INSERT INTO public.cost_tb_agent_jobs (id,"deviceId","requestedById","companyCode","fiscalYear","fiscalPeriod","compactPlan")
-    SELECT ${randomUUID()}::uuid,d.id,${actor},${scope.companyCode},${scope.fiscalYear},${scope.fiscalPeriod},${master?JSON.stringify(master):null}::jsonb
-    FROM public.desktop_agent_devices d JOIN public.cost_companies c ON c."companyCode"=${scope.companyCode} AND c.active
-    WHERE d.id=${id} AND d."revokedAt" IS NULL ON CONFLICT DO NOTHING
-    RETURNING id,"companyCode","fiscalYear","fiscalPeriod","createdAt"`;
-  if(!out)throw new AgentError('Perangkat belum aktif, company tidak tersedia, atau periode sudah ada di antrean.',409);
-  return out;
+  if(tbRuntimeArchiveConfig(process.env)?.deviceId!==id)throw new AgentError('Desktop Agent belum diizinkan.',403);
+  return prisma.$transaction(async tx=>{
+    const [paired]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices WHERE id=${id} AND "revokedAt" IS NULL FOR UPDATE`;
+    if(!paired)throw new AgentError('Perangkat belum aktif.',409);
+    const ready=await selectablePairedTbScopes(tx,id);
+    if(!ready.some(item=>tbScopeKey(item)===tbScopeKey(scope)))throw new AgentError('Desktop Agent belum mendukung periode ini. Perbarui paket dan tunggu status tersambung.',409);
+    const company=await tx.costCompany.findFirst({where:{companyCode:scope.companyCode,active:true},select:{id:true}});
+    if(!company)throw new AgentError('Company belum tersedia.',409);
+    const key={companyId:company.id,fiscalYear:scope.fiscalYear,fiscalPeriod:scope.fiscalPeriod};
+    // The requested slot is initialized without touching any existing period data.
+    if(!usesTbStagingDatabase(process.env))await tx.costPeriod.upsert({where:{companyId_fiscalYear_fiscalPeriod:key},update:{},create:{...key,
+      periodStart:new Date(Date.UTC(scope.fiscalYear,scope.fiscalPeriod-1,1)),
+      periodEnd:new Date(Date.UTC(scope.fiscalYear,scope.fiscalPeriod,0)),status:'NOT_STARTED'}});
+    const compact=compactTbEnabled();
+    const master=compact?await (await import('./desktop-master')).loadDesktopMaster(tx,scope):null;
+    if(compact&&(!master||Buffer.byteLength(JSON.stringify(master),'utf8')>1_000_000))
+      throw new AgentError('Master mapping belum siap untuk company/periode ini.',409);
+    const [out]=await tx.$queryRaw<Pending[]>`INSERT INTO public.cost_tb_agent_jobs (id,"deviceId","requestedById","companyCode","fiscalYear","fiscalPeriod","compactPlan")
+      SELECT ${randomUUID()}::uuid,d.id,${actor},${scope.companyCode},${scope.fiscalYear},${scope.fiscalPeriod},${master?JSON.stringify(master):null}::jsonb
+      FROM public.desktop_agent_devices d JOIN public.cost_companies c ON c."companyCode"=${scope.companyCode} AND c.active
+      WHERE d.id=${id} AND d."revokedAt" IS NULL ON CONFLICT DO NOTHING
+      RETURNING id,"companyCode","fiscalYear","fiscalPeriod","createdAt"`;
+    if(!out)throw new AgentError('Perangkat belum aktif, company tidak tersedia, atau periode sudah ada di antrean.',409);
+    return out;
+  });
 }
 
-export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,companies: readonly string[]=['7000']){
+export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisionCapable=false,revisionOnly=false,scopes: readonly TbJobScope[]=[]){
   // The caller already holds the shared desktop_agent_devices row lock.
   await tx.$executeRaw`UPDATE public.cost_tb_agent_jobs SET status='FAILED', "completedAt"=now(),"leaseUntil"=NULL,
     summary='{"reason":"LEASE_EXPIRED"}'::jsonb WHERE "deviceId"=${id} AND status='RUNNING' AND "leaseUntil"<=now()`;
@@ -120,7 +128,7 @@ export async function claimTb(tx:Queryable,id:string,compactCapable=false,revisi
   const [row]=await tx.$queryRaw<(Pending & {compactPlan:TbMaster|null})[]>`UPDATE public.cost_tb_agent_jobs SET status='RUNNING',"leaseHash"=${sha(lease)},"leaseUntil"=${leaseUntil}
     WHERE id=(SELECT id FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status='QUEUED' AND ((NOT ${compactTbEnabled()} AND "compactPlan" IS NULL) OR (${compactCapable} AND "compactPlan" IS NOT NULL))
        AND (${revisionCapable} OR NOT COALESCE("compactPlan" ? 'workbookRevision',false))
-       AND "companyCode"=ANY(${[...companies]}::text[])
+       AND concat("companyCode",':',"fiscalYear",'-',lpad("fiscalPeriod"::text,2,'0'))=ANY(${scopes.map(tbScopeKey)}::text[])
        AND (NOT ${revisionOnly} OR "compactPlan" ? 'workbookRevision') ORDER BY "createdAt",id LIMIT 1)
     RETURNING id,"companyCode","fiscalYear","fiscalPeriod","createdAt","compactPlan"`;
   if(!row)return null;
@@ -141,6 +149,7 @@ export async function handleTbAgent(id:string,b:Record<string,unknown>){
     if(!row?.leaseHash||!equalHash(row.leaseHash,leaseHash)||!matchesProductionTbScope(row))throw new AgentError('Invalid TB job or lease',409);
     const complete=b.action==='complete';
     if(compactTbEnabled()&&!row.compactPlan)throw new AgentError('Rencana TB yang terverifikasi diperlukan.',409);
+    if(row.compactPlan&&tbScopeKey(row.compactPlan.scope)!==tbScopeKey(row))throw new AgentError('Periode rencana TB tidak cocok.',409);
     const revision=row.compactPlan?.workbookRevision;
     if(revision&&!tbRevisionEnabled())throw new AgentError('Revisi workbook belum aktif.',404);
     if(b.action==='revisionSource'){

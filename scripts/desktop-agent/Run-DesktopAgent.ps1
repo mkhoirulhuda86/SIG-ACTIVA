@@ -22,6 +22,7 @@ $tbEntry=$catalog.handlers.PSObject.Properties['COST_TB_EXTRACT']
 $tbCapable=$false
 $tbCompactCapable=$false
 $tbCompanyCodes=@()
+$tbSupportedPeriods=$null
 if($null -ne $tbEntry){
  $tbConfig=$tbEntry.Value
  try {
@@ -45,12 +46,20 @@ if($null -ne $tbEntry){
        (Get-FileHash -LiteralPath $adapterPath.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$tbConfig.adapterSha256){
       throw 'Approved local TB adapter hash did not match.'
    }
-   & $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 7000 | Out-Null
-   $tbCompanyCodes=@('7000')
    $companyConfig=$tbConfig.PSObject.Properties['companyCodes']
-   if($null -ne $companyConfig -and $companyConfig.Value -ccontains '2000'){
-    try {& $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 2000 | Out-Null; $tbCompanyCodes+='2000'}
-    catch {Write-Warning 'TB 2000 adapter not ready; TB 7000 remains available.'}
+   $enabledCompanies=@('7000')
+   if($null -ne $companyConfig -and $companyConfig.Value -ccontains '2000'){$enabledCompanies+='2000'}
+   if((Get-Command -Name $adapterPath.FullName).Parameters.ContainsKey('ListSupportedPeriods')){
+    $tbSupportedPeriods=@(& $adapterPath.FullName -ListSupportedPeriods | Where-Object {$enabledCompanies -ccontains $_.companyCode})
+    $tbCompanyCodes=@($tbSupportedPeriods | Select-Object -ExpandProperty companyCode -Unique)
+    if($tbSupportedPeriods.Count -eq 0){throw 'No approved TB fiscal periods were found.'}
+   }else{
+    & $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 7000 | Out-Null
+    $tbCompanyCodes=@('7000')
+    if($enabledCompanies -ccontains '2000'){
+     try {& $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 2000 | Out-Null; $tbCompanyCodes+='2000'}
+     catch {Write-Warning 'TB 2000 adapter not ready; TB 7000 remains available.'}
+    }
    }
    $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
    $tbCompactCapable=$true
@@ -86,7 +95,10 @@ function Send-Request($payload){
  $payload.tbCompactCapable=$tbCompactCapable
  $payload.tbArchiveCapable=$tbCompactCapable
  $payload.tbRevisionCapable=$tbCompactCapable
- if($tbCapable){$payload.tbCapable=$true;$payload.tbCompanyCode='7000';$payload.tbCompanyCodes=@($tbCompanyCodes)}
+ if($tbCapable){
+  $payload.tbCapable=$true;$payload.tbCompanyCode=$tbCompanyCodes[0];$payload.tbCompanyCodes=@($tbCompanyCodes)
+  if($null -ne $tbSupportedPeriods){$payload.tbSupportedPeriods=@($tbSupportedPeriods)}
+ }
  $json=ConvertTo-Json -InputObject $payload -Depth 15 -Compress
  Invoke-RestMethod -Method Post -Uri $endpoint -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 15 -MaximumRedirection 0
 }
@@ -219,7 +231,13 @@ try{
        $state=Get-SapReadiness
        if($state -ne 'READY'){throw 'SAP_DEFER'}
       }
-      if($tbCompanyCodes -cnotcontains [string]$tb.companyCode -or [int]$tb.fiscalYear -ne 2026 -or [int]$tb.fiscalPeriod -ne 11){throw 'INVALID_OUTPUT'}
+      if($tb.companyCode -isnot [string] -or $tbCompanyCodes -cnotcontains $tb.companyCode -or
+         ($tb.fiscalYear -isnot [int] -and $tb.fiscalYear -isnot [long]) -or
+         ($tb.fiscalPeriod -isnot [int] -and $tb.fiscalPeriod -isnot [long])){throw 'INVALID_OUTPUT'}
+      if($null -eq $tbSupportedPeriods){
+       if($tb.fiscalYear -ne 2026 -or $tb.fiscalPeriod -ne 11){throw 'INVALID_OUTPUT'}
+      }elseif(@($tbSupportedPeriods | Where-Object {$_.companyCode -ceq $tb.companyCode -and
+       $_.fiscalYear -eq $tb.fiscalYear -and $_.fiscalPeriod -eq $tb.fiscalPeriod}).Count -ne 1){throw 'INVALID_OUTPUT'}
       $tbScope=@{companyCode=[string]$tb.companyCode;fiscalYear=[int]$tb.fiscalYear;fiscalPeriod=[int]$tb.fiscalPeriod}
       $out=Join-Path $jobDir 'workbook.xlsx'
       if($null -ne $revision){

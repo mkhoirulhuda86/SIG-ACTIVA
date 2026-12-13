@@ -1,3 +1,5 @@
+import { usesTbStagingDatabase } from './cost-structure/agent/tb-staging-database';
+
 const SESSION_COOKIE_NAME = 'sigactiva_session';
 const DEFAULT_SESSION_MAX_AGE_SECONDS = 60 * 60 * 8; // 8 hours
 
@@ -9,7 +11,9 @@ type SessionPayload = {
 };
 
 function getSessionSecret(): string {
-  const secret = process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET;
+  const secret = usesTbStagingDatabase(process.env)
+    ? process.env.COST_TB_PREVIEW_AUTH_SECRET
+    : process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET;
   if (secret) return secret;
 
   if (process.env.NODE_ENV === 'development') {

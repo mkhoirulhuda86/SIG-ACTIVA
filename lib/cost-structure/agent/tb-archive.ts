@@ -1,24 +1,24 @@
 import 'server-only';
 import { AgentError } from '@/lib/hpp/agent-server';
-import { matchesProductionTbScope, productionTbArchiveConfig } from './tb-production-release';
-import type { TbJobScope } from './tb-protocol';
+import { tbRuntimeArchiveConfig } from './tb-production-release';
+import { parseTbJobScope, type TbJobScope } from './tb-protocol';
 
 
 const MAX = 25 * 1024 * 1024;
 const hex = /^[a-f0-9]{64}$/;
 
 export function archiveTbEnabled() {
-  return productionTbArchiveConfig(process.env) !== null;
+  return tbRuntimeArchiveConfig(process.env) !== null;
 }
 
 export function tbArchivePath(scope: TbJobScope, id: string, digest: string) {
-  if (!matchesProductionTbScope(scope) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) || !hex.test(digest))
+  if (!parseTbJobScope(scope) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) || !hex.test(digest))
     throw new AgentError('Identitas workbook tidak valid.', 400);
   return `${scope.companyCode}/${scope.fiscalYear}/${scope.fiscalPeriod}/${id}/${digest}.xlsx`;
 }
 
 async function archive(action: 'upload'|'download'|'verify', path: string) {
-  const config = productionTbArchiveConfig(process.env);
+  const config = tbRuntimeArchiveConfig(process.env);
   if (!config) throw new AgentError('Arsip TB production belum dikonfigurasi.',503);
   const res=await fetch(config.origin+'/functions/v1/tb-production-workbooks',{
     method:'POST', headers:{'Content-Type':'application/json','x-tb-archive-access':config.access},
@@ -30,7 +30,7 @@ async function archive(action: 'upload'|'download'|'verify', path: string) {
 }
 
 function signed(raw: unknown, action: 'sign'|'upload/sign', path: string) {
-  const config = productionTbArchiveConfig(process.env);
+  const config = tbRuntimeArchiveConfig(process.env);
   if (!config || typeof raw !== 'string' || !raw) throw new AgentError('Tautan workbook tidak tersedia.', 502);
   const url=new URL(raw);
   if (url.origin!==config.origin||url.username||url.password||url.hash||
