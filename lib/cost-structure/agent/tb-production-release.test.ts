@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { advertisedProductionTbCompanies, matchesProductionTbScope, productionTbArchiveConfig, productionTbScopes, TB_PRODUCTION_SCOPE } from './tb-production-release';
+import { advertisedProductionTbCompanies, advertisedProductionTbScopes, availableProductionTbScopes, matchesProductionTbScope, productionTbArchiveConfig, productionTbScopes, TB_PRODUCTION_SCOPE } from './tb-production-release';
 
 const ref = 'qkduwopjxagzcdvzsddf';
 const stage = 'hrphqahroytajufkfkxg';
@@ -53,4 +53,33 @@ test('period picker and queue authorization share the exact permitted company an
   ]);
   assert.ok(scopes.every(scope=>matchesProductionTbScope(scope, enabled)));
   assert.ok(scopes.every(scope=>!matchesProductionTbScope({...scope,fiscalYear:2027}, enabled)));
+});
+
+const launch={COST_TB_MULTIPERIOD_ENABLED:'true',COST_TB_2000_PRODUCTION_ENABLED:'true'};
+const december={companyCode:'7000',fiscalYear:2026,fiscalPeriod:12};
+const december2000={...december,companyCode:'2000'};
+const january={...december,fiscalYear:2027,fiscalPeriod:1};
+const current=new Date('2026-12-13T03:00:00Z');
+
+test('fresh exact pairs only; legacy worker never claims another period',()=>{
+ assert.deepEqual(advertisedProductionTbScopes({tbCompanyCodes:['7000','2000']},launch,current),productionTbScopes(launch));
+ assert.deepEqual(advertisedProductionTbScopes({tbSupportedPeriods:[december2000,january]},launch,current),[december2000]);
+ assert.deepEqual(advertisedProductionTbScopes({tbSupportedPeriods:[{...december,fiscalPeriod:'12'}]},launch,current),[]);
+ assert.deepEqual(advertisedProductionTbScopes({tbSupportedPeriods:[],tbCompanyCodes:['7000']},launch,current),[]);
+ assert.deepEqual(advertisedProductionTbScopes({tbSupportedPeriods:[december]},launch,current),[december]);
+ assert.deepEqual(advertisedProductionTbScopes({tbSupportedPeriods:[december]},launch,new Date('2026-11-30T16:59:00Z')),[]);
+ assert.deepEqual(advertisedProductionTbScopes({tbSupportedPeriods:[december]},launch,new Date('2026-11-30T17:00:00Z')),[december]);
+});
+
+test('website additional months intersect server rollout, canary and last ready capability',()=>{
+ assert.deepEqual(availableProductionTbScopes([december2000,december,january],current,current,launch),[
+  december2000,december,
+ ]);
+ assert.deepEqual(availableProductionTbScopes([december],new Date(current.valueOf()-180001),current,launch),productionTbScopes(launch));
+ assert.deepEqual(availableProductionTbScopes([december],current,current,{}),productionTbScopes({}));
+ assert.deepEqual(availableProductionTbScopes([december2000,december],current,current,{...launch,COST_TB_ADDITIONAL_PERIODS:'7000:2026-12'}),[
+  december,
+ ]);
+ assert.deepEqual(availableProductionTbScopes([december],current,current,{...launch,COST_TB_ADDITIONAL_PERIODS:'7000:2026-12,7000:2026-99'}),[]);
+ assert.deepEqual(availableProductionTbScopes([],current,current,launch),[]);
 });

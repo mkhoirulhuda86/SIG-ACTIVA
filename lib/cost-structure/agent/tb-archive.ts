@@ -1,7 +1,7 @@
 import 'server-only';
 import { AgentError } from '@/lib/hpp/agent-server';
-import { matchesProductionTbScope, productionTbArchiveConfig } from './tb-production-release';
-import type { TbJobScope } from './tb-protocol';
+import { productionTbArchiveConfig } from './tb-production-release';
+import { parseTbJobScope, type TbJobScope } from './tb-protocol';
 
 
 const MAX = 25 * 1024 * 1024;
@@ -12,7 +12,7 @@ export function archiveTbEnabled() {
 }
 
 export function tbArchivePath(scope: TbJobScope, id: string, digest: string) {
-  if (!matchesProductionTbScope(scope) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) || !hex.test(digest))
+  if (!parseTbJobScope(scope) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) || !hex.test(digest))
     throw new AgentError('Identitas workbook tidak valid.', 400);
   return `${scope.companyCode}/${scope.fiscalYear}/${scope.fiscalPeriod}/${id}/${digest}.xlsx`;
 }

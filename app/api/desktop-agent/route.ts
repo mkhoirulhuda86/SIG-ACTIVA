@@ -10,10 +10,11 @@ import {AUTO_FILL_NOTE} from '@/lib/hpp/agent-history';
 import {actualConfig,actualDesktopHistory,actualDesktopState} from '@/lib/settlement/actual-queue';
 import { claimTb, handleTbAgent, tbHistory, tbRevisionEnabled, tbState } from '@/lib/cost-structure/agent/tb-queue';
 import { TB_EXTRACT_KIND } from '@/lib/cost-structure/agent/tb-protocol';
-import { advertisedProductionTbCompanies, productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
+import { advertisedProductionTbScopes, productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
 import { desktopQueueDecision } from '@/lib/cost-structure/agent/tb-queue-order';
 import {scopeSettlementDevice} from '@/lib/settlement/actual-device-policy';
 import type { Prisma } from '@prisma/client';
+import { savePairedTbCapability } from '@/lib/cost-structure/agent/tb-period-capability';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 export async function POST(req:NextRequest){
@@ -23,8 +24,8 @@ export async function POST(req:NextRequest){
   if(b.protocol!==1)throw new AgentError('Unsupported protocol',400);
   const now=new Date();
   const tb=productionTbArchiveConfig(process.env)?.deviceId===id;
-  const tbCompanies=tb ? advertisedProductionTbCompanies(b) : [];
-  const tbCapable=tb&&b.tbCapable===true&&b.tbCompactCapable===true&&b.tbArchiveCapable===true&&tbCompanies.length>0;
+  const tbScopes=tb ? advertisedProductionTbScopes(b,process.env,now) : [];
+  const tbCapable=tb&&b.tbCapable===true&&b.tbCompactCapable===true&&b.tbArchiveCapable===true&&tbScopes.length>0;
   const tbRevisionCapable=tbCapable&&tbRevisionEnabled()&&b.tbRevisionCapable===true;
   if(b.kind===TB_EXTRACT_KIND){
     if(!tb)throw new AgentError('Sinkronisasi TB belum aktif untuk perangkat ini.',404);
@@ -67,9 +68,10 @@ export async function POST(req:NextRequest){
    const result=await prisma.$transaction(async tx=>{
     const active=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{lastSeenAt:now,runtimeState:b.state as string}});
     if(active.count!==1)throw new AgentError('Unauthorized',401);
+    if(tb)await savePairedTbCapability(tx,id,tbCapable?tbScopes:[],now);
     const hpp=await tx.hppSyncJob.findFirst({where:{deviceId:id,status:'QUEUED'},select:{createdAt:true},orderBy:{createdAt:'asc'}});
     const actual=cfg?await actualDesktopState(tx,cfg):null;
-    const tbQueue=tb?await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbCompanies):null;
+    const tbQueue=tb?await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbScopes):null;
     const hppRunning=tb?(await tx.hppSyncJob.count({where:{deviceId:id,status:'RUNNING',leaseUntil:{gt:now}}}))>0:false;
     return {ok:true,...desktopQueueDecision({hpp:{oldest:hpp?.createdAt,active:hppRunning},settlement:actual,tb:tbQueue,tbCapable})};
    });
@@ -80,14 +82,15 @@ export async function POST(req:NextRequest){
     // Lock the device row: revoke and poll/submit are serialized for this device.
     const active=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{lastSeenAt:now,runtimeState:'READY'}});
     if(active.count!==1)throw new AgentError('Unauthorized',401);
+    if(tb)await savePairedTbCapability(tx,id,tbCapable?tbScopes:[],now);
     await tx.hppSyncJob.updateMany({where:{deviceId:id,status:'RUNNING',leaseUntil:{lte:now}},data:{status:'FAILED',errorCode:'LEASE_EXPIRED',completedAt:now,leaseHash:null,leaseUntil:null}});
     if(await tx.hppSyncJob.count({where:{deviceId:id,status:'RUNNING'}}))return {job:null};
     const job=await tx.hppSyncJob.findFirst({where:{deviceId:id,status:'QUEUED'},orderBy:{createdAt:'asc'}});
     const actual=cfg?await actualDesktopState(tx,cfg):null;
-    const tbQueue=tb?await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbCompanies):null;
+    const tbQueue=tb?await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbScopes):null;
     const pick=desktopQueueDecision({hpp:{oldest:job?.createdAt},settlement:actual,tb:tbQueue,tbCapable});
     if(pick.nextKind===TB_EXTRACT_KIND){
-      const candidate=await claimTb(tx,id,true,tbRevisionCapable,false,tbCompanies);
+      const candidate=await claimTb(tx,id,true,tbRevisionCapable,false,tbScopes);
       if(candidate)await tx.desktopAgentDevice.update({where:{id},data:{runtimeState:'RUNNING'}});
       return {job:candidate};
     }

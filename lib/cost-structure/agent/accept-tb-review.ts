@@ -7,7 +7,7 @@ import { desktopMasterHashes, type DesktopMaster } from './desktop-workbook';
 import { loadDesktopMaster } from './desktop-master';
 import { compareTbToActive } from './tb-active-comparison';
 import { tbArchivePath } from './tb-archive';
-import { matchesProductionTbScope, productionTbArchiveConfig } from './tb-production-release';
+import { matchesProductionTbScope, productionTbArchiveConfig, tbScopeKey } from './tb-production-release';
 
 const digestPattern = /^[a-f0-9]{64}$/;
 type Plan = DesktopMaster & { workbookRevision?: { baseId: string; sourceSha256: string } };
@@ -23,7 +23,7 @@ export async function acceptTbReview(id: string, actorId: number, replace?:{runI
       WHERE id=${id}::uuid AND "deviceId"=${config.deviceId} AND status='REVIEW' FOR UPDATE`;
     const plan=job?.compactPlan, archive=job?.summary?.workbook;
     if(!job||!plan||!archive||!job.compactPacket||!job.resultHash||job.summary?.sourceMode!=='SAP_LIVE'||
-        !matchesProductionTbScope(job)||!matchesProductionTbScope(plan.scope)||!digestPattern.test(archive.sha256)||
+        !matchesProductionTbScope(job)||tbScopeKey(plan.scope)!==tbScopeKey(job)||!digestPattern.test(archive.sha256)||
         !Number.isSafeInteger(archive.size)||archive.size<4||archive.size>25*1024*1024)
       throw new AgentError('TB SAP terverifikasi tidak ditemukan.',404);
     if(job.summary?.comparisonDecision==='KEEP_CURRENT')throw new AgentError('Perbandingan sudah ditutup; versi lama dipertahankan.',409);
@@ -73,7 +73,7 @@ export async function acceptTbReview(id: string, actorId: number, replace?:{runI
     const version=(await tx.costUpload.aggregate({where:{periodId},_max:{version:true}}))._max.version??0;
     const lastRun=(await tx.costCalculationRun.aggregate({where:{periodId},_max:{runNumber:true}}))._max.runNumber??0;
     const upload=await tx.costUpload.create({data:{periodId,version:version+1,
-      originalFileName:`TB-${job.companyCode}-2026-11-SAP.xlsx`,fileHashSha256:archive.sha256,fileSizeBytes:BigInt(archive.size),
+      originalFileName:`TB-${job.companyCode}-${job.fiscalYear}-${String(job.fiscalPeriod).padStart(2,'0')}-SAP.xlsx`,fileHashSha256:archive.sha256,fileSizeBytes:BigInt(archive.size),
       storageProvider:'TB_SAP_ARCHIVE',storageKey:sourceKey,status:'VALIDATED',uploadedById:actorId,validatedAt:new Date()}});
     const run=await tx.costCalculationRun.create({data:{periodId,runNumber:lastRun+1,uploadId:upload.id,
       status:'SUCCESS',ruleSetVersion:data.engine,sourceSnapshotJson:{sourceMode:'SAP_LIVE',jobId:id,digest:verified.digest,

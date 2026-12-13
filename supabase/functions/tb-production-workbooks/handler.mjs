@@ -6,7 +6,7 @@ const bucket = 'cost-tb-workbooks-production';
 const storageApi = origin + '/storage/v1';
 const maxBytes = 25 * 1024 * 1024;
 const hex = /^[a-f0-9]{64}$/;
-const pathFormat = /^(?:2000|7000)\/2026\/11\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/([a-f0-9]{64})\.xlsx$/;
+const pathFormat = /^(?:2000|7000)\/(?:20[0-9]{2}|2100)\/(?:[1-9]|1[0-2])\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/([a-f0-9]{64})\.xlsx$/;
 const response = (data, status = 200) => Response.json(data, {status,headers:{'Cache-Control':'no-store'}});
 const digest = value => createHash('sha256').update(value).digest();
 
