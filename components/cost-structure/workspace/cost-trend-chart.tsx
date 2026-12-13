@@ -5,27 +5,27 @@ import { useEffect, useState } from 'react';
 import { formatIdrBillions, periodLabel } from '@/components/cost-fluctuation/analysis/formatting';
 import { basisLabels, workspaceHref, type WorkspaceBasis, type WorkspacePeriod } from '@/lib/cost-fluctuation/ui/workspace';
 import type { ComparisonType } from '@/lib/cost-fluctuation/analysis/types';
-import type { TrendMetric, TrendNote, TrendPoint } from '@/lib/cost-fluctuation/ui/trend';
+import { trendDriversByDirection, type TrendMetric, type TrendNote, type TrendPoint } from '@/lib/cost-fluctuation/ui/trend';
 
 const labels:Record<TrendMetric,string>={TOTAL:'Total biaya',HPP:'HPP',ADUM:'ADUM',PASAR:'PASAR'};
 const monthLabel=(month:TrendPoint)=>periodLabel(month.fiscalYear,month.fiscalPeriod);
 const bn=(v:number)=>new Intl.NumberFormat('id-ID',{maximumFractionDigits:1}).format(v/1e9);
 
-const signed=(value:string)=>formatIdrBillions(value,true);
+const moneyM=(value:string|null|undefined,signed=false)=>formatIdrBillions(value,signed,'M');
+const signed=(value:string)=>moneyM(value,true);
 function TrendExplanation({note}:{note:TrendNote}) {
   const suggestion=note.suggestion;
+  const directions=suggestion?trendDriversByDirection(suggestion):null;
   const drivers=(items:NonNullable<TrendNote['suggestion']>['primary'])=>items.map(item=>
-    `${item.code?`GL ${item.code} ${item.label}`:`Komponen perhitungan: ${item.label}`} (${signed(item.amount)})`).join('; ');
+    `${item.code?item.label:`Komponen perhitungan: ${item.label}`} (${signed(item.amount)})`).join('; ');
   return <li className="space-y-1 text-xs break-words">
     <p className="font-semibold">{note.label} ({signed(note.change)})</p>
-    {!suggestion?<p>{note.reason}</p>:<>
-      {!suggestion.material&&<p className="text-muted-foreground">Materialitas belum dinilai.</p>}
-      {suggestion.primary.length>0&&<p>Searah: {drivers(suggestion.primary)}</p>}
-      {suggestion.offsets.length>0&&<p>Mengimbangi: {drivers(suggestion.offsets)}</p>}
+    {!suggestion||!directions?<p>{note.reason}</p>:<>
+      {directions.increases.length>0&&<p>Peningkatan: {drivers(directions.increases)}</p>}
+      {directions.decreases.length>0&&<p>Penurunan: {drivers(directions.decreases)}</p>}
       {!suggestion.hasDetails?<p>Rincian GL tidak tersedia untuk perubahan ini.</p>:!suggestion.reconciled
         ?<p>Rincian yang tersedia belum merekonsiliasi selisih penuh. Sisa belum dirinci: {signed(suggestion.remainder)}.</p>
         :Number(suggestion.remainder)!==0&&<p>Komponen lain, neto: {signed(suggestion.remainder)}.</p>}
-      <p className="text-muted-foreground">Sumber selisih berdasarkan angka TB, bukan penyebab bisnis.</p>
     </>}
   </li>;
 }
@@ -68,7 +68,7 @@ export function CostTrendChart({ months, period, comparison, basis, notesAvailab
 
   return <section className="min-w-0 rounded-xl border border-border bg-card p-4 sm:p-5" aria-labelledby="trend-title">
     <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
-      <div><h2 id="trend-title" className="font-semibold">Tren biaya 12 bulan</h2><p className="text-xs text-muted-foreground">{basisLabels[basis]} · Rp miliar · arahkan kursor atau ketuk titik untuk melihat rincian</p></div>
+      <div><h2 id="trend-title" className="font-semibold">Tren biaya 12 bulan</h2><p className="text-xs text-muted-foreground">{basisLabels[basis]} · Rp miliar (M) · arahkan kursor atau ketuk titik untuk melihat rincian</p></div>
       <div role="group" aria-label="Jenis biaya pada tren" className="flex flex-wrap gap-1">
         {(Object.keys(labels) as TrendMetric[]).filter(key=>key!=='HPP'||period.companyCode!=='2000').map(key=><button type="button" key={key} aria-pressed={metric===key} onClick={()=>setMetric(key)}
           className={`rounded-md border px-2.5 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-primary ${metric===key?'border-primary/50 bg-primary/10 text-primary':'border-border hover:bg-muted'}`}>{labels[key]}</button>)}
@@ -82,7 +82,7 @@ export function CostTrendChart({ months, period, comparison, basis, notesAvailab
         return <g key={month.fiscalYear+'-'+month.fiscalPeriod}>
           <text x={x(i)} y="165" textAnchor="middle" className="fill-muted-foreground text-[9px]">{monthLabel(month)}</text>
           {amount!==null&&id!==undefined?<g tabIndex={0} role="button" aria-pressed={id===current?.id} aria-controls="trend-point-detail"
-            aria-label={`${monthLabel(month)}: ${formatIdrBillions(amount)}`} className="group cursor-pointer focus:outline-none"
+            aria-label={`${monthLabel(month)}: ${moneyM(amount)}`} className="group cursor-pointer focus:outline-none"
             onMouseEnter={()=>setActiveId(id)} onFocus={()=>setActiveId(id)} onClick={()=>setActiveId(id)}
             onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();setActiveId(id);}}}>
             <circle cx={x(i)} cy={y(Number(amount))} r="14" fill="transparent"/>
@@ -94,7 +94,7 @@ export function CostTrendChart({ months, period, comparison, basis, notesAvailab
     {usable.length<months.length&&<p className="text-xs text-muted-foreground">{months.length-usable.length} bulan belum memiliki nilai yang bisa ditampilkan, bukan nol.</p>}
     {current&&<div id="trend-point-detail" className="mt-3 space-y-2 rounded-lg border bg-muted/30 p-3 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div aria-live="polite"><p className="font-semibold">{monthLabel(current)} · {labels[metric]}</p><p className="tabular-nums">{formatIdrBillions(current.amounts[metric])}{current.version!==undefined&&<span className="ml-2 text-xs text-muted-foreground">TB v{current.version}</span>}</p></div>
+        <div aria-live="polite"><p className="font-semibold">{monthLabel(current)} · {labels[metric]}</p><p className="tabular-nums">{moneyM(current.amounts[metric])}{current.version!==undefined&&<span className="ml-2 text-xs text-muted-foreground">TB v{current.version}</span>}</p></div>
         <Link prefetch={false} href={workspaceHref('/cost-structure',{...baseContext,comparison})} className="text-xs font-medium text-primary hover:underline">Pilih periode ini</Link>
       </div>
       <div>

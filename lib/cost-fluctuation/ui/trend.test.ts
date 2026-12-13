@@ -3,7 +3,7 @@ import test from 'node:test';
 import { decimal, ZERO } from '../analysis/math';
 import type { AnalysisBasisCode, AnalyticalSnapshot, SnapshotBasis } from '../analysis/types';
 import { lineageKey } from '../commentary/context';
-import { trendAmounts, trendMomKey, trendNotes } from './trend';
+import { trendAmounts, trendDriversByDirection, trendMomKey, trendNotes } from './trend';
 
 function snapshot(month:number, specs: [AnalysisBasisCode, string, number][], companyCode='7000'):AnalyticalSnapshot {
   const pieces:SnapshotBasis[]=specs.map(([basis,group,amount],i)=>{
@@ -54,4 +54,14 @@ test('notes rank signed changes by magnitude, keep basis and group scope, and om
   assert.deepEqual(notes.PASAR.map(x=>x.key),[second]);
   assert.deepEqual(trendNotes(current,previous,'DERIV',saved).TOTAL.map(x=>x.key),[third]);
   assert.deepEqual(trendNotes(current,previous,'GHOPO',[{analysisKey:first,reason:'  '}]).TOTAL,[]);
+});
+
+test('trend headings reflect the signed GL even when the net movement is a decrease', () => {
+  const decrease={code:'60000001',label:'Biaya A',amount:'-4300000000.00'};
+  const increase={code:'60000002',label:'Biaya B',amount:'12000000.00'};
+  const flat={code:'12345678',label:'Nol',amount:'0.00'};
+  const flags={remainder:'0.00',material:false,reconciled:true,hasDetails:true};
+  const expected={increases:[increase],decreases:[decrease]};
+  assert.deepEqual(trendDriversByDirection({...flags,primary:[decrease,flat],offsets:[increase]}),expected);
+  assert.deepEqual(trendDriversByDirection({...flags,primary:[increase],offsets:[decrease]}),expected);
 });

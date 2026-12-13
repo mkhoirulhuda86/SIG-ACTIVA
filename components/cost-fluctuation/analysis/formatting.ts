@@ -41,13 +41,13 @@ export function formatIdr(value: string | null | undefined, fractionDigits: 0 | 
 }
 
 // Shift the decimal point as a string so dashboard rounding never loses rupiah precision.
-export function formatIdrBillions(value: string | null | undefined, signed = false) {
+export function formatIdrBillions(value: string | null | undefined, signed = false, unit: 'miliar' | 'M' = 'miliar') {
   const match = value?.trim().match(/^([+-]?)(\d+)(?:\.(\d+))?$/);
   if (!match) return '—';
   const digits = match[2].padStart(10, '0');
   const billions = `${match[1]}${digits.slice(0, -9)}.${digits.slice(-9)}${match[3] ?? ''}`;
   const result = formatIdr(billions, 2);
-  return `${signed && !result.startsWith('-') && result !== 'Rp\u00a00,00' ? '+' : ''}${result} miliar`;
+  return `${signed && !result.startsWith('-') && result !== 'Rp\u00a00,00' ? '+' : ''}${result} ${unit}`;
 }
 
 export function formatPercent(value: string | null | undefined, status?: string) {

@@ -18,3 +18,9 @@ test('detail tables show full rupiah rounded to a whole unit without changing th
   assert.equal(formatIdr('0'), 'Rp\u00a00');
   assert.equal(formatIdr(null), '—');
 });
+
+test('abbreviated M is available for trend details without changing the default label',()=>{
+  assert.equal(formatIdrBillions('1250000000.00',true,'M'),'+Rp\u00a01,25 M');
+  assert.equal(formatIdrBillions('-1250000000.00',true,'M'),'-Rp\u00a01,25 M');
+  assert.equal(formatIdrBillions('1250000000.00'),'Rp\u00a01,25 miliar');
+});
