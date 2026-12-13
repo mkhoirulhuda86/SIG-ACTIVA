@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 import { useEffect, useId, useRef, useState } from 'react';
 import { gsap } from 'gsap';
 import SidebarSearch from './SidebarSearch';
+import SidebarLinkLoading from './SidebarLinkLoading';
 import { menuDestinations } from '@/lib/navigation/search';
 import { isAdmin, getCurrentUserRole, type UserRole } from '../utils/rolePermissions';
 import { cn } from '@/lib/utils';
@@ -190,6 +191,7 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
         }
         return <li key={key}><Link href={child.href!} onClick={handleLinkClick} aria-current={childActive ? 'page' : undefined} className={cn('group flex min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors relative', childActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>
           {childActive && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-5 bg-primary rounded-r-full" />}<span className="w-1.5 h-1.5 rounded-full bg-current opacity-50 shrink-0" /><span className="min-w-0 flex-1 whitespace-normal break-words leading-tight">{child.label}</span>{childActive && <ChevronRight size={12} aria-hidden="true" className="text-primary opacity-60 shrink-0" />}
+          <SidebarLinkLoading />
         </Link></li>;
       })}
     </ul>
@@ -245,6 +247,7 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
                       <Link href={item.href} onClick={() => { handleLinkClick(); setOpenMenus(prev => new Set([...prev, item.href])); }} onMouseEnter={e => handleItemHover(e.currentTarget as HTMLElement, true)} onMouseLeave={e => handleItemHover(e.currentTarget as HTMLElement, false)} className="flex items-center gap-3 px-3 py-2.5 flex-1 min-w-0 text-sm font-medium">
                         <Icon size={17} aria-hidden="true" className={cn('shrink-0 transition-transform group-hover:scale-110', isParentActive ? 'text-primary' : '')} />
                         <span className="min-w-0 flex-1 whitespace-normal break-words leading-tight">{item.label}</span>{item.badge && <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4">{item.badge}</Badge>}
+                        <SidebarLinkLoading />
                       </Link>
                       <button type="button" aria-label={`Submenu ${item.label}`} aria-expanded={menuOpen} aria-controls={submenuId(item.href)} onClick={() => toggleMenu(item.href)} className="px-2 py-2.5 shrink-0 opacity-60 hover:opacity-100 transition-opacity">{menuOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
                       </>}
@@ -252,6 +255,7 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
                   ) : (
                     <Tooltip><TooltipTrigger asChild><Link href={item.href} aria-current={isActive ? 'page' : undefined} onClick={handleLinkClick} onMouseEnter={e => handleItemHover(e.currentTarget as HTMLElement, true)} onMouseLeave={e => handleItemHover(e.currentTarget as HTMLElement, false)} className={cn('group flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors relative', isActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>
                       {isActive && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-6 bg-primary rounded-r-full" />}<Icon size={17} aria-hidden="true" className={cn('shrink-0 transition-transform group-hover:scale-110', isActive ? 'text-primary' : '')} /><span className="flex-1 truncate">{item.label}</span>{item.badge && <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4">{item.badge}</Badge>}{isActive && <ChevronRight size={14} aria-hidden="true" className="text-primary opacity-60 shrink-0" />}
+                      <SidebarLinkLoading />
                     </Link></TooltipTrigger><TooltipContent side="right" className="text-xs">{item.label}</TooltipContent></Tooltip>
                   )}
                   {hasChildren && renderChildren(item.children!, 0, item.href, menuOpen)}

@@ -156,3 +156,35 @@ isolation, 403 clearing, and valid empty states, with zero POSTs. Closing,
 OI/EXP and HPP passed scoped Chromium fixture checks on mobile and/or
 desktop as documented by each workstream. Live authenticated tests remain
 separate.
+
+## Dashboard follow-up: show work that needs attention
+
+- Accrual review no longer flags records merely because more than half of
+  the opening balance remains. The current Jakarta period lists due records
+  with no dated, nonzero realization at the parent-record level. A realized
+  amount in another schedule row for that record counts as movement.
+  Already-covered and future schedules are not automatically exceptions.
+  Incomplete realization evidence is separate from a confirmed zero.
+- **Periksa** passes the period and review scope into Monitoring Accrual.
+  The landing list and dashboard use the same predicate. Clear the scope
+  to return to the regular monitoring list.
+- Accrual and Prepaid each have one dashboard section with their financial
+  totals, applicable review info, and chart. The old overlapping Pending
+  charts are gone. Prepaid scheduled or entered amortization is not
+  evidence of posting an SAP journal. The dashboard does not manufacture
+  missing posting/reversal counts or links. Existing accounting data is
+  untouched; only the dashboard read projection and monitoring filter change.
+- Monetary dashboard values use Rp miliar. Counts and actual quantities
+  retain their own units. The OI/EXP trend explicitly shows signed net
+  amounts from up to six latest periods with data.
+- Sidebar navigation uses one pending indicator and common route-loading
+  fallback with reduced-motion support. Module-specific data recovery is
+  still handled by its own view; it is not a second navigation transition.
+
+Targeted tests on this runtime: 5 movement cases, TypeScript, changed-file
+lint with no new diagnostics, Chromium at 375/1440 px (the filtered Accrual
+landing, reset, slow navigation, reduced motion, and stale/denied reads),
+and webpack build with 98/98 static pages. Browser and build data were
+synthetic. Real role, report accuracy/export and performance release gates
+remain open. No Production write, deployment promotion, or desktop-panel
+change is included in this web batch.

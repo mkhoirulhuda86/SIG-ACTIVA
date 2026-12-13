@@ -1,6 +1,10 @@
 'use client';
 
 import { toast } from 'sonner';
+import { Suspense } from 'react';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { parseReviewScope, accrualReviewKey, accrualNeedsReview } from '@/lib/ui/dashboard-monitoring-review';
 import SettlementPreview from './SettlementPreview';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
@@ -209,6 +213,19 @@ function calculateAccrualAmount(item: Accrual): number {
 }
 
 export default function MonitoringAccrualPage() {
+  return <Suspense fallback={<p role="status" className="p-4 text-sm text-muted-foreground">Memuat monitoring…</p>}><ScopedMonitoringView /></Suspense>;
+}
+
+function ScopedMonitoringView() {
+  const query = useSearchParams();
+  return <MonitoringView key={query.toString()} />;
+}
+
+function MonitoringView() {
+  const query = useSearchParams();
+  const reviewRequested = query.has('review');
+  const reviewScope = useMemo(() => parseReviewScope(query, accrualReviewKey), [query]);
+
   const [columnFilters, setColumnFilters] = useState<Record<string, ColumnFilters>>({});
   const [filterCollapsedGroups, setFilterCollapsedGroups] = useState<Set<string>>(new Set());
   const toggleFilteredGroup = (key: string) => setFilterCollapsedGroups(prev => {
@@ -237,7 +254,7 @@ export default function MonitoringAccrualPage() {
   );
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
-  const [filterPeriod, setFilterPeriod] = useState('');
+  const [filterPeriod, setFilterPeriod] = useState(reviewScope?.value ?? '');
   const [filterStatus, setFilterStatus] = useState('All');
   const [filterType, setFilterType] = useState('All');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
@@ -719,7 +736,8 @@ export default function MonitoringAccrualPage() {
   const numberSearch = useCallback((amount: number) => [formatCurrency(amount), String(amount), String(Math.round(amount))], [formatCurrency]);
   const filteredData = useMemo(() => {
     const searchLower = debouncedSearchTerm.toLowerCase();
-    return accrualData.filter(item => itemTotalsCache.has(item.id) && (
+    return accrualData.filter(item => itemTotalsCache.has(item.id) &&
+      (!reviewRequested || (reviewScope != null && accrualNeedsReview({ ...item, periodes: item.periodes ?? [] }, reviewScope))) && (
       !searchLower ||
       [item.kdAkr, item.kdAkunBiaya, item.vendor, item.deskripsi, item.klasifikasi, item.noPo]
         .some(value => (value ?? '').toLowerCase().includes(searchLower))
@@ -746,7 +764,7 @@ export default function MonitoringAccrualPage() {
         default: return '';
       }
     }));
-  }, [accrualData, debouncedSearchTerm, itemTotalsCache, mainFilters, numberSearch, formatDate]);
+  }, [accrualData, debouncedSearchTerm, itemTotalsCache, mainFilters, numberSearch, formatDate, reviewRequested, reviewScope]);
 
   // Each detail table keeps its own filters. Select-all uses only matching rows.
   const matchesRealisasi = useCallback((row: RealisasiData) =>
@@ -3531,6 +3549,12 @@ export default function MonitoringAccrualPage() {
                     />
                   </div>
 
+                {reviewRequested && (
+                  <div className="w-full rounded-md border border-border bg-muted/40 px-3 py-2 text-sm" role="status">
+                    {reviewScope ? <span><strong>Belum ada realisasi tercatat</strong> · {reviewScope.label}{reviewScope.company ? ' · CoCd ' + reviewScope.company : ''}</span> : <span>Tautan filter tindak lanjut tidak valid.</span>}
+                    <Link href="/monitoring-accrual" className="ml-3 inline-flex min-h-11 items-center underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Tampilkan semua</Link>
+                  </div>
+                )}
                   {/* As-of month-end filter */}
                   <label className="flex items-center gap-2 text-xs font-medium text-slate-600">
                     Periode saldo

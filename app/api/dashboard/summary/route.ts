@@ -1,6 +1,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { classifyAccrualMovement, accrualReviewKey, jakartaPeriod, prepaidScheduledThrough, reviewQuery, type MonitoringReview } from '@/lib/ui/dashboard-monitoring-review';
 
 const DASHBOARD_SUMMARY_TTL_MS = 30_000;
 
@@ -12,13 +13,15 @@ type DashboardSummaryPayload = {
   };
   prepaid: {
     status: { active: number; cleared: number; pending: number };
-    financial: { total: number; cleared: number; remaining: number };
+    review: MonitoringReview;
+    financial: { total: number; cleared: number; remaining: number; amortizedByScheduleOrInput: number };
     topPrepaidByAmount: Array<{ label: string; value: number }>;
     topByKlasifikasi: Array<{ label: string; value: number }>;
     total: number;
   };
   accrual: {
     status: { active: number; cleared: number; pending: number };
+    review: MonitoringReview;
     financial: { total: number; realized: number; remaining: number };
     topVendors: Array<{ label: string; value: number }>;
     topByKlasifikasi: Array<{ label: string; value: number }>;
@@ -98,7 +101,8 @@ export async function GET(req: NextRequest) {
           klasifikasi: true,
           totalAmount: true,
           remaining: true,
-          periodes: { select: { isAmortized: true } },
+          pembagianType: true,
+          periodes: { select: { bulan: true, amountPrepaid: true, isAmortized: true } },
         },
       });
 
@@ -108,13 +112,14 @@ export async function GET(req: NextRequest) {
           klasifikasi: true,
           totalAmount: true,
           saldoAwal: true,
+          companyCode: true,
           pembagianType: true,
           periodes: {
             select: {
               bulan: true,
               tahun: true,
               amountAccrual: true,
-              realisasis: { select: { amount: true } },
+              realisasis: { select: { amount: true, tanggalRealisasi: true } },
             },
           },
         },
@@ -187,16 +192,20 @@ export async function GET(req: NextRequest) {
         }))
         .slice(0, 5); // Top 5 only
 
-      // Calculate prepaid status (based on remaining amount)
+      const currentDate = new Date();
+      const scope = jakartaPeriod(currentDate);
+      const reviewPeriod = { year: scope.year, month: scope.month, label: scope.label };
+      // Keep existing balance fields and separate scheduled/entered amortization.
+      // An app flag is not evidence of either movement or posting in SAP.
       const prepaidStatus = {
-        active: prepaidData.filter((p) => p.remaining > 0).length,
-        cleared: prepaidData.filter((p) => p.remaining === 0).length,
-        pending: prepaidData.filter((p) => p.periodes.some(period => !period.isAmortized)).length,
+        active: prepaidData.filter(p => p.remaining > 0).length,
+        cleared: prepaidData.filter(p => p.remaining === 0).length,
+        pending: prepaidData.filter(p => p.periodes.some(period => !period.isAmortized)).length,
       };
-
-      const totalPrepaid = prepaidData.reduce((sum: number, item) => sum + (item.totalAmount || 0), 0);
-      const totalRemaining = prepaidData.reduce((sum: number, item) => sum + (item.remaining || 0), 0);
+      const totalPrepaid = prepaidData.reduce((sum, item) => sum + (item.totalAmount || 0), 0);
+      const totalRemaining = prepaidData.reduce((sum, item) => sum + (item.remaining || 0), 0);
       const totalCleared = totalPrepaid - totalRemaining;
+      const scheduledOrEnteredAmortization = prepaidData.reduce((sum, item) => sum + prepaidScheduledThrough(item, scope), 0);
 
       // Top Prepaid by Amount (instead of by vendor)
       const topPrepaidByAmount = prepaidData
@@ -277,10 +286,12 @@ export async function GET(req: NextRequest) {
         };
       });
 
+      const accrualMovement = accrualData.map(a => classifyAccrualMovement(a, scope, currentDate));
+      const incompleteAccrualEvidence = accrualMovement.filter(state => state === 'unknown').length;
       const accrualStatus = {
         active: accrualWithCalculations.filter((a: any) => a.remaining > 0).length,
         cleared: accrualWithCalculations.filter((a: any) => a.remaining === 0).length,
-        pending: accrualWithCalculations.filter((a: any) => a.remaining > (a.saldoAwal ?? a.totalAmount ?? 0) * 0.5).length,
+        pending: accrualMovement.filter(state => state === 'no-movement').length,
       };
 
       const totalAccrual = accrualWithCalculations.reduce((sum: number, item: any) => {
@@ -365,9 +376,13 @@ export async function GET(req: NextRequest) {
         },
         prepaid: {
           status: prepaidStatus,
+          review: { period: reviewPeriod, items: [
+            { key: 'amortization-posting-not-tracked', label: 'Posting jurnal amortisasi', count: null, href: null, description: 'Jadwal tersedia, tetapi realisasi posting SAP belum tercatat di modul ini.' },
+          ] },
           financial: {
             total: totalPrepaid,
             cleared: totalCleared,
+            amortizedByScheduleOrInput: scheduledOrEnteredAmortization,
             remaining: totalRemaining,
           },
           topPrepaidByAmount,
@@ -376,6 +391,13 @@ export async function GET(req: NextRequest) {
         },
         accrual: {
           status: accrualStatus,
+          review: { period: reviewPeriod, items: [
+            { key: accrualReviewKey, label: 'Belum ada realisasi tercatat',
+              count: accrualStatus.pending === 0 && incompleteAccrualEvidence > 0 ? null : accrualStatus.pending,
+              href: accrualStatus.pending > 0 ? '/monitoring-accrual?' + reviewQuery(accrualReviewKey, scope) : null, description: 'Jadwal periode ini tanpa pergerakan yang tercatat hingga hari ini. Realisasi pada jadwal terkait sebelum periode juga diperhitungkan. Bukan penanda keterlambatan.' +
+              (incompleteAccrualEvidence ? ' ' + incompleteAccrualEvidence.toLocaleString('id-ID') + ' item dengan bukti belum lengkap tidak dihitung.' : '') },
+            { key: 'reversal-not-tracked', label: 'Posting jurnal pembalikan', count: null, href: null, description: 'Status posting SAP belum tercatat di modul ini.' },
+          ] },
           financial: {
             total: totalAccrual,
             realized: totalRealized,

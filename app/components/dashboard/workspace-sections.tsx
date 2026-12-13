@@ -1,0 +1,328 @@
+import Link from 'next/link';
+import { ArrowRight, BarChart2, Clock3, CreditCard, Package, type LucideIcon } from 'lucide-react';
+import { formatIdrBillions } from '@/components/cost-fluctuation/analysis/formatting';
+import { Button } from '../ui/button';
+import { Card, CardContent, CardHeader } from '../ui/card';
+
+const countLabel = new Intl.NumberFormat('id-ID');
+const volumeLabel = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 });
+const percentLabel = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 1, signDisplay: 'exceptZero' });
+const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
+type AmountRow = { label: string; value: number };
+type ReviewItem = {
+  key: string;
+  label: string;
+  count: number | null;
+  href: string | null;
+  description?: string;
+};
+type Review = {
+  period: { month: number; year: number; label: string };
+  items: ReviewItem[];
+};
+
+export type DashboardWorkspaceSnapshot = {
+  accrual: {
+    total: number;
+    financial: { total: number; realized: number; remaining: number };
+    topByKlasifikasi: AmountRow[];
+    review?: Review;
+  };
+  prepaid: {
+    total: number;
+    financial: { total: number; remaining: number; amortizedByScheduleOrInput?: number | null };
+    topByKlasifikasi: AmountRow[];
+    review?: Review;
+  };
+  material: {
+    summary: Array<{ label: string; value: number; countSelisih: number; countClear: number }>;
+    total: number;
+  };
+  fluktuasi: {
+    total: number;
+    netAmount: number;
+    momChange: number;
+    momPct: number;
+    topByKlasifikasi: AmountRow[];
+    last6Periodes: Array<{ periode: string; value: number }>;
+  };
+};
+
+function rupiah(value: number, signed = false) {
+  return formatIdrBillions(Number.isFinite(value) ? value.toLocaleString('en-US', {
+    useGrouping: false,
+    maximumFractionDigits: 6,
+  }) : null, signed);
+}
+
+function periodLabel(period: string) {
+  const match = /^(\d{4})\.(0?[1-9]|1[0-2])$/.exec(period);
+  return match ? months[Number(match[2]) - 1] + ' ' + match[1] : period;
+}
+
+function SectionHeading({ id, title, description, href, icon: Icon }: {
+  id: string; title: string; description: string; href: string; icon: LucideIcon;
+}) {
+  return (
+    <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 space-y-0 p-4 sm:p-5">
+      <div className="flex min-w-0 items-start gap-3">
+        <Icon aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-primary" />
+        <div className="min-w-0 space-y-1">
+          <h3 id={id} className="text-base font-semibold sm:text-lg">{title}</h3>
+          <p className="text-sm leading-relaxed text-muted-foreground">{description}</p>
+        </div>
+      </div>
+      <Button asChild variant="outline" className="min-h-11 self-start">
+        <Link href={href} prefetch={false} aria-label={'Buka modul ' + title}>
+          Buka modul <ArrowRight aria-hidden="true" />
+        </Link>
+      </Button>
+    </CardHeader>
+  );
+}
+
+function Metrics({ items }: { items: Array<{ title: string; value: string; description?: string }> }) {
+  return (
+    <dl className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
+      {items.map(({ title, value, description }) => (
+        <div key={title} className="min-w-0 rounded-lg border bg-muted/25 p-3">
+          <dt className="text-sm font-medium text-muted-foreground">{title}</dt>
+          <dd className="mt-1 break-words text-lg font-semibold tabular-nums">{value}</dd>
+          {description && <dd className="mt-1 text-xs leading-relaxed text-muted-foreground">{description}</dd>}
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function ReviewList({ id, review, allowLinks }: { id: string; review?: Review; allowLinks: boolean }) {
+  return (
+    <div className="min-w-0 space-y-3" aria-labelledby={id}>
+      <div>
+        <h4 id={id} className="text-sm font-semibold">Perlu diperiksa</h4>
+        {review && <p className="text-sm text-muted-foreground">Periode {review.period.label}</p>}
+      </div>
+      {!review || review.items.length === 0 ? (
+        <p className="text-sm text-muted-foreground">Ringkasan tindak lanjut belum tersedia.</p>
+      ) : (
+        <ul className="divide-y rounded-lg border">
+          {review.items.map(({ key, label, count, href, description }) => (
+            <li key={key} className="flex flex-wrap items-start justify-between gap-3 p-3">
+              <div className="min-w-0 space-y-1">
+                <p className="text-sm font-medium">{label}</p>
+                <p className="text-sm font-semibold tabular-nums">{count === null ? 'Belum terverifikasi' : countLabel.format(count) + ' item'}</p>
+                {description && <p className="text-sm leading-relaxed text-muted-foreground">{description}</p>}
+              </div>
+              {allowLinks && count !== null && count > 0 && href && (
+                <Button asChild variant="outline" className="min-h-11">
+                  <Link href={href} prefetch={false} aria-label={'Periksa ' + label}>
+                    Periksa <ArrowRight aria-hidden="true" />
+                  </Link>
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function AmountBars({ id, title, description, rows, chronological = false }: {
+  id: string; title: string; description: string; rows: AmountRow[]; chronological?: boolean;
+}) {
+  const maxAbsolute = Math.max(1, ...rows.map(row => Math.abs(row.value)));
+  // Every bar has its numeric text alongside it; its signed direction is also visible.
+  const hasNegative = rows.some(row => row.value < 0);
+  const hasPositive = rows.some(row => row.value > 0);
+  const axis = hasNegative && hasPositive ? 50 : hasNegative ? 100 : 0;
+  return (
+    <figure className="min-w-0 space-y-3" aria-labelledby={id}>
+      <figcaption>
+        <h4 id={id} className="text-sm font-semibold">{title}</h4>
+        <p className="text-sm leading-relaxed text-muted-foreground">{description}</p>
+      </figcaption>
+      {rows.length === 0 ? (
+        <p className="text-sm text-muted-foreground">Belum ada rincian untuk grafik ini.</p>
+      ) : (
+        <ol className="space-y-3">
+          {rows.map((row, index) => {
+            const width = Math.abs(row.value) / maxAbsolute * (axis === 50 ? 50 : 100);
+            const recent = chronological && index === rows.length - 1;
+            return (
+              <li key={row.label} className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
+                  <span className={'min-w-0 break-words ' + (recent ? 'font-semibold' : 'font-medium')}>
+                    {row.label}
+                  </span>
+                  <span className="shrink-0 font-medium tabular-nums">{rupiah(row.value, hasNegative || chronological)}</span>
+                </div>
+                <div className="relative h-2 rounded-full bg-muted" aria-hidden="true">
+                  {axis === 50 && <div className="absolute inset-y-0 w-px bg-muted-foreground/50" style={{ left: '50%' }} />}
+                  <div
+                    className={'absolute inset-y-0 rounded-full ' + (chronological && !recent ? 'bg-primary/60' : 'bg-primary')}
+                    style={{ left: (row.value < 0 ? axis - width : axis) + '%', width: width + '%' }}
+                  />
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </figure>
+  );
+}
+
+function OperationsSection({ kind, metrics, review, rows, allowReviewLinks }: {
+  kind: 'accrual' | 'prepaid';
+  metrics: Array<{ title: string; value: string; description?: string }>;
+  review?: Review;
+  rows: AmountRow[];
+  allowReviewLinks: boolean;
+}) {
+  const isAccrual = kind === 'accrual';
+  const id = 'dashboard-' + kind;
+  return (
+    <section aria-labelledby={id}>
+      <Card>
+        <SectionHeading
+          id={id}
+          title={isAccrual ? 'Monitoring Accrual' : 'Monitoring Prepaid'}
+          description={isAccrual ? 'Saldo, realisasi, dan pekerjaan yang perlu diperiksa.' : 'Saldo, jadwal amortisasi, dan pekerjaan yang perlu diperiksa.'}
+          href={isAccrual ? '/monitoring-accrual' : '/monitoring-prepaid'}
+          icon={isAccrual ? Clock3 : CreditCard}
+        />
+        <CardContent className="space-y-5 px-4 pb-5 sm:px-5">
+          <Metrics items={metrics} />
+          <div className="grid gap-5 lg:grid-cols-2">
+            <ReviewList id={id + '-review'} review={review} allowLinks={allowReviewLinks} />
+            <AmountBars
+              id={id + '-bars'}
+              title={isAccrual ? '5 klasifikasi saldo accrual terbesar' : '5 klasifikasi nilai awal prepaid terbesar'}
+              description="Ringkasan seluruh data modul, bukan hanya item yang perlu diperiksa."
+              rows={rows}
+            />
+          </div>
+        </CardContent>
+      </Card>
+    </section>
+  );
+}
+
+function FluktuasiSection({ data }: { data: DashboardWorkspaceSnapshot['fluktuasi'] }) {
+  const periods = data.last6Periodes;
+  const hasComparison = periods.length >= 2;
+  const previous = hasComparison ? periods[periods.length - 2] : undefined;
+  const latest = periods.at(-1);
+  const comparisonText = previous && latest ? periodLabel(latest.periode) + ' terhadap ' + periodLabel(previous.periode) : 'Belum ada dua periode tersimpan.';
+  return (
+    <section aria-labelledby="dashboard-fluktuasi">
+      <Card>
+        <SectionHeading
+          id="dashboard-fluktuasi"
+          title="Fluktuasi OI/EXP"
+          description="Ringkasan pendapatan dan beban lain-lain dari akun-periode yang tersimpan."
+          href="/dashboard-resume-fluktuasi"
+          icon={BarChart2}
+        />
+        <CardContent className="space-y-5 px-4 pb-5 sm:px-5">
+          <Metrics items={[
+            { title: 'Akun-periode tersimpan', value: countLabel.format(data.total) + ' catatan' },
+            { title: 'Nilai bersih seluruh periode', value: rupiah(data.netAmount) },
+            { title: 'Perubahan dari periode sebelumnya', value: hasComparison ? rupiah(data.momChange, true) : '—', description: comparisonText },
+            {
+              title: 'Persentase perubahan',
+              value: previous && previous.value !== 0 && Number.isFinite(data.momPct) ? percentLabel.format(data.momPct) + '%' : '—',
+              description: previous?.value === 0 ? 'Tidak dihitung karena nilai pembanding nol.' : undefined,
+            },
+          ]} />
+          <div className="grid gap-5 lg:grid-cols-2">
+            <AmountBars
+              id="dashboard-fluktuasi-trend"
+              title="Nilai bersih OI/EXP: hingga 6 periode tersimpan terakhir"
+              description="Jumlah nilai bertanda (+/−) dari akun OI/EXP per periode di modul Fluktuasi OI/EXP. Periode tanpa data tidak ditampilkan."
+              rows={periods.map(row => ({ label: periodLabel(row.periode), value: row.value }))}
+              chronological
+            />
+            <AmountBars
+              id="dashboard-fluktuasi-classes"
+              title="5 klasifikasi OI/EXP dengan nilai absolut terbesar"
+              description="Nilai bersih per klasifikasi, dijumlahkan dari seluruh periode tersimpan."
+              rows={data.topByKlasifikasi}
+            />
+          </div>
+        </CardContent>
+      </Card>
+    </section>
+  );
+}
+
+function MaterialSection({ data }: { data: DashboardWorkspaceSnapshot['material'] }) {
+  return (
+    <section aria-labelledby="dashboard-material">
+      <Card>
+        <SectionHeading id="dashboard-material" title="Laporan Material" description={countLabel.format(data.total) + ' baris material dari impor terbaru.'} href="/laporan-material" icon={Package} />
+        <CardContent className="space-y-4 px-4 pb-5 sm:px-5">
+          <h4 className="text-sm font-semibold">5 lokasi dengan volume selisih terbesar</h4>
+          {data.summary.length === 0 && <p className="text-sm text-muted-foreground">Belum ada rincian lokasi.</p>}
+          <ul className="space-y-3">
+            {data.summary.map(({ label, value, countSelisih, countClear }) => {
+              const total = countSelisih + countClear;
+              return (
+                <li key={label} className="space-y-1.5">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm">
+                    <span className="font-medium">{label}</span>
+                    <span className="tabular-nums text-muted-foreground">Ada selisih: {countLabel.format(countSelisih)} · Tanpa selisih: {countLabel.format(countClear)}</span>
+                  </div>
+                  <div className="h-2 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                    <div className="h-full rounded-full bg-primary" style={{ width: (total ? countSelisih / total * 100 : 0) + '%' }} />
+                  </div>
+                  <p className="text-xs text-muted-foreground">Total volume selisih: {volumeLabel.format(value)} (satuan sumber)</p>
+                </li>
+              );
+            })}
+          </ul>
+        </CardContent>
+      </Card>
+    </section>
+  );
+}
+
+export function DashboardSections({ snapshot, allowReviewLinks }: { snapshot: DashboardWorkspaceSnapshot; allowReviewLinks: boolean }) {
+  const { accrual, prepaid, fluktuasi, material } = snapshot;
+  return (
+    <>
+      <OperationsSection
+        kind="accrual"
+        allowReviewLinks={allowReviewLinks}
+        review={accrual.review}
+        rows={accrual.topByKlasifikasi}
+        metrics={[
+          { title: 'Total accrual', value: rupiah(accrual.financial.total) },
+          { title: 'Total realisasi', value: rupiah(accrual.financial.realized) },
+          { title: 'Saldo accrual', value: rupiah(accrual.financial.remaining) },
+          { title: 'Jumlah accrual', value: countLabel.format(accrual.total) + ' item' },
+        ]}
+      />
+      <OperationsSection
+        kind="prepaid"
+        allowReviewLinks={allowReviewLinks}
+        review={prepaid.review}
+        rows={prepaid.topByKlasifikasi}
+        metrics={[
+          { title: 'Nilai awal prepaid', value: rupiah(prepaid.financial.total) },
+          { title: 'Saldo prepaid tercatat', value: rupiah(prepaid.financial.remaining) },
+          {
+            title: 'Amortisasi sesuai jadwal/input',
+            value: prepaid.financial.amortizedByScheduleOrInput == null ? '—' : rupiah(prepaid.financial.amortizedByScheduleOrInput),
+            description: 'Bukan konfirmasi bahwa jurnal sudah diposting.',
+          },
+          { title: 'Jumlah prepaid', value: countLabel.format(prepaid.total) + ' item' },
+        ]}
+      />
+      <FluktuasiSection data={fluktuasi} />
+      <MaterialSection data={material} />
+    </>
+  );
+}
