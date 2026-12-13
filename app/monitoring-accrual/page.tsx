@@ -8,6 +8,8 @@ import { Search, Download, Plus, MoreVertical, X, Edit2, Trash2, Upload, Chevron
 import { gsap } from 'gsap';
 import { animate } from 'animejs';
 import { Skeleton } from '../components/ui/skeleton';
+import { WorkspaceFeedback } from '../components/ui/workspace-feedback';
+import { initialWorkspaceLoad, nextWorkspaceLoad } from '@/lib/ui/workspace-load-state';
 import dynamic from 'next/dynamic';
 import { exportToCSV } from '../utils/exportUtils';
 import { KODE_AKUN_KLASIFIKASI } from '../utils/accrualKlasifikasi';
@@ -240,7 +242,9 @@ export default function MonitoringAccrualPage() {
   const [filterType, setFilterType] = useState('All');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [accrualData, setAccrualData] = useState<Accrual[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [accrualLoad, setAccrualLoad] = useState(initialWorkspaceLoad);
+  const accrualRequest = useRef<AbortController | null>(null);
+  const loading = accrualLoad.phase === 'pending' && !accrualLoad.hasSnapshot;
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [userRole, setUserRole] = useState<string>('');
@@ -497,24 +501,31 @@ export default function MonitoringAccrualPage() {
     }, 0);
   }, []);
 
-  // Fetch accrual data
-  useEffect(() => {
-    fetchAccrualData();
+  // The first read and inline retry use the same endpoint and leave filters in place.
+  const fetchAccrualData = useCallback(async () => {
+    accrualRequest.current?.abort();
+    const controller = new AbortController();
+    accrualRequest.current = controller;
+    setAccrualLoad(previous => nextWorkspaceLoad(previous, 'start'));
+    try {
+      const response = await fetch('/api/accrual', { signal: controller.signal });
+      if (!response.ok) throw new Error('Failed to fetch accrual data');
+      const data: unknown = await response.json();
+      if (!Array.isArray(data)) throw new Error('Unexpected accrual response');
+      if (controller.signal.aborted) return;
+      setAccrualData(data);
+      setAccrualLoad(previous => nextWorkspaceLoad(previous, 'success'));
+    } catch {
+      if (!controller.signal.aborted) setAccrualLoad(previous => nextWorkspaceLoad(previous, 'failure'));
+    } finally {
+      if (accrualRequest.current === controller) accrualRequest.current = null;
+    }
   }, []);
 
-  const fetchAccrualData = async () => {
-    try {
-      setLoading(true);
-      const response = await fetch('/api/accrual');
-      if (!response.ok) throw new Error('Failed to fetch data');
-      const data = await response.json();
-      setAccrualData(data);
-    } catch (error) {
-      console.error('Error fetching accrual data:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
+  useEffect(() => {
+    void fetchAccrualData();
+    return () => accrualRequest.current?.abort();
+  }, [fetchAccrualData]);
 
   // Realtime: targeted update when another user mutates accrual data
   useRealtimeUpdates(['accrual'], async (_evt, data) => {
@@ -557,13 +568,14 @@ export default function MonitoringAccrualPage() {
 
   // -- Skeleton entrance animation (runs when loading === true) ----------
   useEffect(() => {
-    if (!loading || !skeletonRef.current) return;
+    if (!loading || !skeletonRef.current || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const cards = skeletonRef.current.querySelectorAll('.sk-card');
     if (!cards.length) return;
-    gsap.fromTo(cards,
-      { opacity: 0, y: 22 },
-      { opacity: 1, y: 0, duration: 0.5, ease: 'power3.out', stagger: 0.08 }
+    const animation = gsap.fromTo(cards,
+      { opacity: 0, y: 10 },
+      { opacity: 1, y: 0, duration: 0.25, ease: 'power2.out', stagger: 0.04 }
     );
+    return () => { animation.kill(); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading]);
 
@@ -2525,7 +2537,7 @@ export default function MonitoringAccrualPage() {
         }
       }
     );
-  }, [showConfirm]);;
+  }, [showConfirm, fetchAccrualData]);
 
   const handleDeleteSelected = useCallback(() => {
     if (selectedIds.size === 0) return;
@@ -2553,7 +2565,7 @@ export default function MonitoringAccrualPage() {
         }
       }
     );
-  }, [selectedIds, showConfirm]);;
+  }, [selectedIds, showConfirm, fetchAccrualData]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -3430,7 +3442,9 @@ export default function MonitoringAccrualPage() {
           {process.env.NEXT_PUBLIC_SETTLEMENT_PREVIEW === "1" && <SettlementPreview open={showSettlement} onClose={() => setShowSettlement(false)} />}
           {/* Loading State */}
           {loading ? (
-            <div ref={skeletonRef} className="space-y-5">
+            <div className="space-y-4">
+              <WorkspaceFeedback kind="loading" title="Memuat data accrual" />
+              <div ref={skeletonRef} className="space-y-5 motion-reduce:[&>div_*]:animate-none" aria-hidden="true">
               {/* Filter bar skeleton */}
               <div className="sk-card bg-white rounded-xl border border-gray-200 shadow-sm p-3 flex flex-wrap gap-3">
                 <Skeleton className="h-9 flex-1 min-w-[200px] rounded-lg" />
@@ -3462,26 +3476,29 @@ export default function MonitoringAccrualPage() {
                   </div>
                 ))}
               </div>
-              {/* Centered loading overlay */}
-              <div className="fixed inset-0 pointer-events-none flex items-center justify-center z-10">
-                <div className="bg-white/90 backdrop-blur-sm border border-red-200/60 rounded-2xl shadow-2xl px-8 py-6 flex flex-col items-center gap-3">
-                  <div className="relative w-14 h-14">
-                    <div className="absolute inset-0 rounded-full border-4 border-red-100" />
-                    <div className="absolute inset-0 rounded-full border-4 border-t-red-600 border-r-red-300 border-b-transparent border-l-transparent animate-spin" />
-                    <Activity className="absolute inset-0 m-auto w-6 h-6 text-red-600" />
-                  </div>
-                  <p className="text-slate-700 text-sm font-semibold tracking-wide">Memuat data accrual...</p>
-                  <div className="flex gap-1.5">
-                    {[0,1,2].map(i => (
-                      <div key={i} className="w-2 h-2 rounded-full bg-red-500 animate-bounce"
-                        style={{ animationDelay: `${i * 0.15}s` }} />
-                    ))}
-                  </div>
-                </div>
               </div>
             </div>
+          ) : !accrualLoad.hasSnapshot ? (
+            <WorkspaceFeedback
+              kind="error"
+              title="Data accrual gagal dimuat"
+              description="Coba lagi untuk memuat data. Tidak ada data yang diubah."
+              action={{ label: 'Coba lagi', onClick: () => void fetchAccrualData() }}
+            />
           ) : (
             <>
+              {accrualLoad.phase === 'failed' && (
+                <WorkspaceFeedback
+                  kind="error"
+                  title="Data accrual gagal diperbarui"
+                  description="Data terakhir yang berhasil dimuat masih ditampilkan. Coba lagi untuk memeriksa pembaruan."
+                  action={{ label: 'Coba lagi', onClick: () => void fetchAccrualData() }}
+                  className="mb-5"
+                />
+              )}
+              {accrualLoad.phase === 'pending' && (
+                <WorkspaceFeedback kind="loading" title="Memperbarui data accrual" className="mb-5" />
+              )}
               {/* Filter Bar */}
               <div ref={filterBarRef} className="bg-white rounded-xl border border-gray-200 shadow-sm p-3 sm:p-4 mb-5" style={{ opacity: 0 }}>
                 <div className="flex flex-wrap items-center gap-2">
@@ -4055,10 +4072,13 @@ export default function MonitoringAccrualPage() {
             </div>
 
             {/* Empty State */}
-            {Object.keys(groupedByKodeAkun).length === 0 && (
-              <div className="text-center py-12">
-                <p className="text-gray-500">Tidak ada data yang ditemukan</p>
-              </div>
+            {accrualLoad.phase === 'ready' && Object.keys(groupedByKodeAkun).length === 0 && (
+              <WorkspaceFeedback
+                kind="empty"
+                title={accrualData.length ? 'Tidak ada data yang sesuai filter' : 'Belum ada data accrual'}
+                description={accrualData.length ? 'Sesuaikan pencarian atau filter untuk melihat data lainnya.' : 'Data accrual akan muncul setelah tersedia.'}
+                className="m-4"
+              />
             )}
           </div>
             </>

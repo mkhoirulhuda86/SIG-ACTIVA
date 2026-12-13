@@ -453,3 +453,11 @@ tr[data-sig-filter-hidden="true"] { display: none !important; }
 .sig-global-filter-status { position: sticky; left: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 10px; font-size: 11px; color: #475569; background: #fff7ed; border-bottom: 1px solid #fed7aa; }
 .sig-global-filter-status[hidden] { display: none; }
 .sig-global-filter-reset { color: #991b1b; font-weight: 600; text-decoration: underline; }
+
+/* Page-specific shells keep the desktop sidebar visible and slide it away on mobile. */
+@media (max-width: 1023px) {
+  .-translate-x-full [data-sig-sidebar],
+  [data-sig-sidebar][data-state="closed"] {
+    visibility: hidden;
+  }
+}

@@ -1,9 +1,8 @@
 'use client';
 
-import { Bell, User, LogOut, Menu, AlertCircle, TrendingUp, Package, RefreshCw } from 'lucide-react';
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { Bell, LogOut, Menu, AlertCircle, TrendingUp, Package, RefreshCw } from 'lucide-react';
+import { useState, useEffect, useRef, useCallback, useId } from 'react';
 import { animate, stagger } from 'animejs';
-import { gsap } from 'gsap';
 import { cn } from '@/lib/utils';
 import { Button } from './ui/button';
 import TypedText from './TypedText';
@@ -39,6 +38,10 @@ const priorityVariant: Record<string, string> = {
 };
 
 export default function Header({ title, subtitle, onMenuClick }: HeaderProps) {
+  const notificationPanelId = useId();
+  const userPanelId = useId();
+  const userButtonRef = useRef<HTMLButtonElement>(null);
+  const prefersReducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const [showLogout,       setShowLogout]       = useState(false);
   const [showNotifications,setShowNotifications]= useState(false);
   const [notifications,    setNotifications]    = useState<Notification[]>([]);
@@ -57,7 +60,7 @@ export default function Header({ title, subtitle, onMenuClick }: HeaderProps) {
 
   /* â”€â”€ Entrance animation (anime.js) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
   useEffect(() => {
-    if (!headerRef.current) return;
+    if (!headerRef.current || prefersReducedMotion()) return;
     animate(headerRef.current, {
       translateY: [-40, 0],
       opacity: [0, 1],
@@ -68,7 +71,7 @@ export default function Header({ title, subtitle, onMenuClick }: HeaderProps) {
 
   /* â”€â”€ Bell shake animation on new notifications â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
   const shakeBell = () => {
-    if (!bellRef.current) return;
+    if (!bellRef.current || prefersReducedMotion()) return;
     animate(bellRef.current, {
       rotate: [{ to: -15 }, { to: 15 }, { to: -10 }, { to: 10 }, { to: 0 }],
       duration: 600,
@@ -78,7 +81,7 @@ export default function Header({ title, subtitle, onMenuClick }: HeaderProps) {
 
   /* â”€â”€ Dropdown open/close animations â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
   const animatePanel = (el: HTMLElement | null, show: boolean) => {
-    if (!el) return;
+    if (!el || prefersReducedMotion()) return;
     if (show) {
       animate(el, {
         opacity: [0, 1],
@@ -100,6 +103,7 @@ export default function Header({ title, subtitle, onMenuClick }: HeaderProps) {
 
   /* â”€â”€ Notification items stagger in â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
   const animateNotifItems = () => {
+    if (prefersReducedMotion()) return;
     setTimeout(() => {
       const items = notifPanelRef.current?.querySelectorAll('.notif-item');
       if (!items?.length) return;
@@ -240,8 +244,25 @@ export default function Header({ title, subtitle, onMenuClick }: HeaderProps) {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) setShowLogout(false);
       if (notificationRef.current && !notificationRef.current.contains(e.target as Node)) setShowNotifications(false);
     };
-    if (showLogout || showNotifications) document.addEventListener('mousedown', onOutside);
-    return () => document.removeEventListener('mousedown', onOutside);
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (showNotifications) {
+        setShowNotifications(false);
+        if (notificationRef.current?.contains(document.activeElement)) bellRef.current?.focus();
+      }
+      if (showLogout) {
+        setShowLogout(false);
+        if (dropdownRef.current?.contains(document.activeElement)) userButtonRef.current?.focus();
+      }
+    };
+    if (showLogout || showNotifications) {
+      document.addEventListener('mousedown', onOutside);
+      document.addEventListener('keydown', onEscape);
+    }
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('keydown', onEscape);
+    };
   }, [showLogout, showNotifications]);
 
   const handleToggleNotif = () => {
@@ -279,10 +300,18 @@ export default function Header({ title, subtitle, onMenuClick }: HeaderProps) {
         <Button
           variant="ghost"
           size="icon"
-          onClick={onMenuClick}
-          className="lg:hidden h-9 w-9"
+          aria-label="Buka menu utama"
+          data-sig-menu-trigger
+          onClick={() => {
+            onMenuClick?.();
+            requestAnimationFrame(() => {
+              const close = document.querySelector<HTMLElement>('[data-sig-sidebar] button[aria-label="Tutup menu utama"]');
+              if (close && getComputedStyle(close).visibility === 'visible') close.focus();
+            });
+          }}
+          className="lg:hidden size-11 shrink-0"
         >
-          <Menu size={20} />
+          <Menu size={20} aria-hidden="true" />
         </Button>
 
         <div>
@@ -303,9 +332,12 @@ export default function Header({ title, subtitle, onMenuClick }: HeaderProps) {
             variant="ghost"
             size="icon"
             onClick={handleToggleNotif}
-            className="relative h-9 w-9"
+            aria-label={notificationCount ? `Notifikasi, ${notificationCount} belum dibaca` : 'Notifikasi'}
+            aria-expanded={showNotifications}
+            aria-controls={showNotifications ? notificationPanelId : undefined}
+            className="relative size-11 shrink-0"
           >
-            <Bell size={18} />
+            <Bell size={18} aria-hidden="true" />
             {notificationCount > 0 && (
               <Badge
                 variant="destructive"
@@ -320,7 +352,8 @@ export default function Header({ title, subtitle, onMenuClick }: HeaderProps) {
           {showNotifications && (
             <div
               ref={notifPanelRef}
-              className="absolute right-0 mt-2 w-80 md:w-96 bg-popover rounded-xl shadow-xl border border-border z-50 overflow-hidden flex flex-col max-h-[80vh]"
+              id={notificationPanelId}
+              className="fixed inset-x-4 mt-2 sm:absolute sm:inset-x-auto sm:right-0 sm:w-80 md:w-96 bg-popover rounded-xl shadow-xl border border-border z-50 overflow-hidden flex flex-col max-h-[80vh]"
             >
               {/* Header */}
               <div className="px-4 py-3 border-b border-border flex items-center justify-between bg-muted/40">
@@ -337,7 +370,7 @@ export default function Header({ title, subtitle, onMenuClick }: HeaderProps) {
                       </button>
                     </>
                   )}
-                  <button onClick={fetchNotifications} className="text-muted-foreground hover:text-foreground">
+                  <button type="button" aria-label="Segarkan notifikasi" onClick={fetchNotifications} className="grid size-11 place-items-center rounded-md text-muted-foreground hover:text-foreground">
                     <RefreshCw size={13} className={loadingNotifs ? 'animate-spin' : ''} />
                   </button>
                 </div>
@@ -397,6 +430,11 @@ export default function Header({ title, subtitle, onMenuClick }: HeaderProps) {
         {/* User */}
         <div className="relative" ref={dropdownRef}>
           <button
+            type="button"
+            ref={userButtonRef}
+            aria-label={`Menu akun ${userName}`}
+            aria-expanded={showLogout}
+            aria-controls={showLogout ? userPanelId : undefined}
             onClick={handleToggleUser}
             className="flex items-center gap-2 hover:bg-accent rounded-lg px-2 py-1.5 transition-colors"
           >
@@ -417,6 +455,7 @@ export default function Header({ title, subtitle, onMenuClick }: HeaderProps) {
           {showLogout && (
             <div
               ref={userPanelRef}
+              id={userPanelId}
               className="absolute right-0 mt-2 w-52 bg-popover rounded-xl shadow-xl border border-border py-1.5 z-50"
             >
               <div className="px-3 py-2">
