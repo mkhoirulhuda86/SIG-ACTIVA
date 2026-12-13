@@ -149,7 +149,7 @@ export function buildRevisedWorkbook(original:Buffer,master:DesktopMaster,base:P
   const native=master.scope.companyCode==='7000'&&parsed.SheetNames.includes('GHoPO')
     ?planNative7000Revision(XLSX.read(original,{type:'buffer',cellFormula:true}),master,plan.changes,plan.hppGroupRow)
     :master.scope.companyCode==='2000'&&parsed.SheetNames.includes('CS SIG')
-      ?planNative2000Revision(XLSX.read(original,{type:'buffer',cellFormula:true}),master,plan.changes):[];
+      ?planNative2000Revision(XLSX.read(original,{type:'buffer',cellFormula:true,sheetStubs:true}),master,plan.changes):[];
   const changed=new Map<string,string>();
   for(const sheet of new Set(native.map(x=>x.sheet))){
     const path=nativeSheetPart(workbook,rels,sheet);

@@ -41,6 +41,7 @@ export async function POST(req:NextRequest){
     :!form2000Required||form2000Setup&&tbScopeKey(scope)===tbScopeKey(form2000!.scope)));
   const tbCapable=tb&&b.tbCapable===true&&b.tbCompactCapable===true&&b.tbArchiveCapable===true&&tbScopes.length>0;
   const tbRevisionCapable=tbCapable&&tbRevisionEnabled()&&b.tbRevisionCapable===true;
+  const form2000RetryCapable=form2000Setup&&b.tb2000FormRetryCapable===true;
   const formResumeCapable=tbCapable&&(formSetup||form2000Setup);
   const captureRecoveryCapable=tbCapable&&formSetup&&b.tbCaptureRecoveryCapable===true;
   if(b.kind===TB_EXTRACT_KIND){
@@ -87,7 +88,7 @@ export async function POST(req:NextRequest){
     if(tb)await savePairedTbCapability(tx,id,tbCapable?tbScopes:[],now);
     if(stagingTbOnly){
      const queue=await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbScopes,formResumeCapable,captureRecoveryCapable,
-       typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',form2000Setup);
+       typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',form2000Setup,form2000RetryCapable);
      return {ok:true,...desktopQueueDecision({hpp:{},settlement:null,tb:queue,tbCapable}),
       hasTb2000OfflineResume:form2000Setup&&!queue.active&&queue.resume2000Queued};
     }
@@ -109,7 +110,7 @@ export async function POST(req:NextRequest){
       const resume2000Only=b.tb2000ResumeOnly===true;
       if(resume2000Only&&!form2000Setup)throw new AgentError('Perangkat belum mendukung revisi TB 2000.',403);
       const stagingJob=tbCapable?await claimTb(tx,id,true,tbRevisionCapable,false,tbScopes,formResumeCapable,captureRecoveryCapable,
-        typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',resume2000Only):null;
+        typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',resume2000Only,form2000RetryCapable):null;
       if(stagingJob)await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{runtimeState:'RUNNING'}});
       return {job:stagingJob};
     }

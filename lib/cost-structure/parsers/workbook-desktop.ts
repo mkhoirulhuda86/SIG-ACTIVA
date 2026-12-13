@@ -2,7 +2,7 @@ import * as XLSX from 'xlsx';
 import { readFinal7000CoalReferences, readFinal7000DerivativeAllocations, readFinal7000PasarReversals } from './company-7000-final-references';
 import { inspectCompany7000CcPeriod } from './company-7000-cc-scope';
 import { parseAmount } from './amount';
-import { detectSource, normalizeLabel, sourceDefinitions } from './source-registry';
+import { detectSource, normalizeLabel, sourceDefinitions, type WorkbookProfile } from './source-registry';
 import type { LogicalSourceCode, ParsedWorkbook, ParsedSourceRow } from './types';
 
 // Prefer authoritative raw SAP columns before helper/formula columns when both are present.
@@ -203,6 +203,7 @@ function preserveRawRows(sheet: MatchedSheet, code: LogicalSourceCode): ParsedSo
 
 export async function parseWorkbook(bytes: Uint8Array, companyCode: string, options: {
   final7000FormulaReferences?: boolean;
+  profile?: WorkbookProfile;
   fiscalScope7000?: { fiscalYear:number; fiscalPeriod:number; requireNativeCcCover?:boolean };
 } = {}): Promise<ParsedWorkbook> {
   const workbook = loadWorkbook(bytes);
@@ -213,13 +214,13 @@ export async function parseWorkbook(bytes: Uint8Array, companyCode: string, opti
 
   for (const sheetName of workbook.SheetNames) {
     if (normalizeLabel(sheetName) === 'META') continue;
-    const definition = detectSource(sheetName, companyCode);
+    const definition = detectSource(sheetName, companyCode,options.profile);
     if (!definition) continue;
     const sheet = { name: sheetName, rows: sheetMatrix(workbook, sheetName), startRow: sheetStartRow(workbook, sheetName) };
     matched.set(definition.code, [...(matched.get(definition.code) || []), sheet]);
   }
 
-  for (const definition of sourceDefinitions(companyCode)) {
+  for (const definition of sourceDefinitions(companyCode,options.profile)) {
     const sheets = matched.get(definition.code) || [];
     if (!sheets.length && definition.required) {
       issues.push({ issueCode: 'REQUIRED_SOURCE_MISSING', severity: 'ERROR', message: `Sumber wajib ${definition.code} tidak ditemukan.` });
@@ -410,7 +411,7 @@ export async function parseWorkbook(bytes: Uint8Array, companyCode: string, opti
   // second pass on purpose: known Engine-1 parsing above remains byte-for-byte behaviorally
   // unchanged, while export/audit can still reproduce workbook reference sheets.
   for (const sheetName of workbook.SheetNames) {
-    if (normalizeLabel(sheetName) === 'META' || detectSource(sheetName, companyCode)) continue;
+    if (normalizeLabel(sheetName) === 'META' || detectSource(sheetName, companyCode,options.profile)) continue;
     const sheet = { name: sheetName, rows: sheetMatrix(workbook, sheetName), startRow: sheetStartRow(workbook, sheetName) };
     if (!hasMeaningfulRows(sheet.rows)) continue;
     const referenceRows = preserveRawRows(sheet, 'AUDIT_REFERENCE');

@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import * as XLSX from 'xlsx';
 import {Prisma} from '@prisma/client';
 import type {DesktopMaster} from './desktop-workbook';
+import {patchNativeSheet} from './native-7000-revision';
 import {planNative2000Revision} from './native-2000-revision';
 import {buildRevisedWorkbook,REVISION_SHEET} from './revised-workbook';
 import type {computeDesktopCostPackage} from './compact-engine';
@@ -71,4 +72,35 @@ test('private Adib November reference preserves native/source sheet values and f
  assert.equal(revised.Sheets['CS SIG'].C44.f,actual.Sheets['CS SIG'].C44.f);
  assert.ok(Math.abs(Number(revised.Sheets['CS SIG'].C44.v)-Number(actual.Sheets['CS SIG'].C44.v)-delta/1000)<0.00001);
  assert.ok(Math.abs(Number(revised.Sheets.Control.B12.v)-Number(actual.Sheets.Control.B12.v)+delta)<0.01);
+});
+
+test('x-prefixed OOXML rewrites existing formula cells without cache and preserves styles / raw worksheets',()=>{
+ type Zip={FullPaths:string[];FileIndex:Array<{content:Uint8Array}>};
+ const zipApi=(XLSX as unknown as {CFB:{read(x:Buffer,o:object):Zip;write(z:Zip,o:object):Buffer;utils:{cfb_add(z:Zip,p:string,data:Buffer):void;cfb_del(z:Zip,p:string):boolean}}}).CFB;
+ const original=XLSX.write(synthetic(),{type:'buffer',bookType:'xlsx'}) as Buffer;
+ const zip=zipApi.read(original,{type:'buffer'});
+ for(const [slot,rawCell] of [[1,'X99'],[7,'B12']] as const){
+  const path='xl/worksheets/sheet'+slot+'.xml', full=zip.FullPaths.find((p:string)=>p.endsWith('/'+path));
+  assert.ok(full); const i=zip.FullPaths.indexOf(full);
+  let xml=Buffer.from(zip.FileIndex[i].content).toString('utf8');
+  xml=xml.replace(new RegExp('(<c r="'+rawCell+'"[^>]*>[\\s\\S]*?<\\/f>)<v>[^<]*<\\/v>'),'$1')
+    .replace(/xmlns="/,'xmlns:x="')
+    .replace(/<(\/?)([A-Za-z][\w-]*)(?=[\s/>])/g,'<$1x:$2');
+  assert.match(xml,/<x:worksheet/);
+  if(slot===7){
+   const styled=xml.replace(/(<x:c r="B12")([^>]*>)/,'$1 s="113"$2');
+   const patched=patchNativeSheet(styled,[{sheet:'Control',cell:'B12',formula:"'CS SIG'!C51*1000",value:'-1234.50'}],x=>x);
+   assert.match(patched,/<x:c r="B12" s="113"[^>]*><x:f>'CS SIG'!C51\*1000<\/x:f><x:v>-1234\.50<\/x:v><\/x:c>/);
+  }
+  if(slot===7)assert.match(xml,/<x:c r="B12"[^>]*><x:f>[^<]+<\/x:f><\/x:c>/);
+  zipApi.utils.cfb_del(zip,full);
+  zipApi.utils.cfb_add(zip,path,Buffer.from(xml));
+ }
+ const buffer=zipApi.write(zip,{type:'buffer',fileType:'zip'});
+ const read=XLSX.read(buffer,{type:'buffer',cellFormula:true,sheetStubs:true});
+ assert.equal(read.Sheets.Control.B12.f,"'CS SIG'!C51*1000");
+ const actual=planNative2000Revision(read,master,[change]);
+ assert.equal(actual.find(x=>x.cell==='B12')?.value,'-1234.5');
+ read.Sheets.Control.B12.f='1';
+ assert.throws(()=>planNative2000Revision(read,master,[change]),/Control!B12/);
 });

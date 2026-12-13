@@ -30,5 +30,14 @@ const definitions: Definition[] = [
   { code:'AUDIT_SI2000_DRV', companies:['7000'], required:false, aliases:['SI2000 DRV','SI2000_DRV'] },
 ];
 export const normalizeLabel = (v: string) => v.trim().toUpperCase().replace(/[\s_.-]+/g, ' ');
-export function sourceDefinitions(companyCode: string) { return definitions.filter((d) => d.companies.includes(companyCode)); }
-export function detectSource(sheetName: string, companyCode: string) { const n=normalizeLabel(sheetName); return sourceDefinitions(companyCode).find((d)=>d.aliases.some((a)=>normalizeLabel(a)===n)); }
+export type WorkbookProfile = 'NATIVE_ADIB_2000';
+export function sourceDefinitions(companyCode: string,profile?:WorkbookProfile) {
+ const applicable=definitions.filter(d=>d.companies.includes(companyCode));
+ if(profile!=='NATIVE_ADIB_2000'||companyCode!=='2000')return applicable;
+ return applicable.map(d=>d.code==='CC_PROD'?{...d,required:false}:
+   d.code==='CC_PASAR'?{...d,aliases:['cc_psr']}:
+   d.code==='CC_ADUM'?{...d,aliases:['cc_adm']}:
+   d.code==='AUDIT_SI'?{...d,aliases:['CS SIG'],required:true}:
+   d.code==='AUDIT_CC_DRV'?{...d,aliases:['cc_drv'],required:true}:d);
+}
+export function detectSource(sheetName: string, companyCode: string,profile?:WorkbookProfile) { const n=normalizeLabel(sheetName); return sourceDefinitions(companyCode,profile).find((d)=>d.aliases.some((a)=>normalizeLabel(a)===n)); }

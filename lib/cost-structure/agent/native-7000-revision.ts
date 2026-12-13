@@ -177,25 +177,35 @@ export function planNative7000Revision(
 }
 
 export function patchNativeSheet(xml:string,cells:NativeCell[],escape:(v:string)=>string){
+ const root=/<([A-Za-z][A-Za-z0-9_-]*:)?worksheet\b([^>]*)>/.exec(xml);
+ const prefix=root?.[1]??'';
+ const nsAttribute=prefix?'xmlns:'+prefix.slice(0,-1):'xmlns';
+ if(!root||!new RegExp('(?:^|\\s)'+rx(nsAttribute)+'="http://schemas.openxmlformats.org/spreadsheetml/2006/main"').test(root[2]))
+   throw new Error('Namespace worksheet Excel tidak dikenali.');
+ const cellTag=prefix+'c',rowTag=prefix+'row',formulaTag=prefix+'f',valueTag=prefix+'v';
  for(const {cell,formula,value} of cells){
-   const re=new RegExp('<c\\b(?=[^>]*\\br="'+rx(cell)+'")([^>]*?)(?:\\s*/>|>([\\s\\S]*?)</c>)','g');
+   const re=new RegExp('<'+cellTag+'\\b(?=[^>]*\\br="'+rx(cell)+'")([^>]*?)(?:\\s*/>|>([\\s\\S]*?)</'+cellTag+'>)','g');
    let n=0;
    xml=xml.replace(re,(_full,attrs:string,inside:string|undefined)=>{
      n++;
-     if(inside && /<(?:is|extLst)\b/.test(inside)) throw new Error('Sel bukan angka atau bentuk sel tidak didukung: '+cell);
-     return '<c'+attrs.replace(/\s+t="[^"]*"/g,'')+'><f>'+escape(formula)+'</f><v>'+value+'</v></c>';
+     if(inside && new RegExp('<'+prefix+'(?:is|extLst)\\b').test(inside))
+       throw new Error('Sel bukan angka atau bentuk sel tidak didukung: '+cell);
+     return '<'+cellTag+attrs.replace(/\s+t="[^"]*"/g,'')+'><'+formulaTag+'>'+escape(formula)+
+       '</'+formulaTag+'><'+valueTag+'>'+value+'</'+valueTag+'></'+cellTag+'>';
    });
    if(!n && (cell==='L6'||cell==='B43')){
      const position=XLSX.utils.decode_cell(cell);
-     const row=new RegExp('<row\\b(?=[^>]*\\br="'+(position.r+1)+'")[^>]*>[\\s\\S]*?</row>','g');
+     const row=new RegExp('<'+rowTag+'\\b(?=[^>]*\\br="'+(position.r+1)+'")[^>]*>[\\s\\S]*?</'+rowTag+'>','g');
      xml=xml.replace(row,x=>{
        n++;
-       const nextCell=Array.from(x.matchAll(/<c\b[^>]*\br="([A-Z]+\d+)"/g)).find(m=>XLSX.utils.decode_cell(m[1]).c>position.c);
-       const at=nextCell?.index??x.lastIndexOf('</row>');
-       return x.slice(0,at)+'<c r="'+cell+'"><f>'+escape(formula)+'</f><v>'+value+'</v></c>'+x.slice(at);
+       const cellStart=new RegExp('<'+cellTag+'\\b[^>]*\\br="([A-Z]+\\d+)"','g');
+       const nextCell=Array.from(x.matchAll(cellStart)).find(m=>XLSX.utils.decode_cell(m[1]).c>position.c);
+       const at=nextCell?.index??x.lastIndexOf('</'+rowTag+'>');
+       return x.slice(0,at)+'<'+cellTag+' r="'+cell+'"><'+formulaTag+'>'+escape(formula)+
+        '</'+formulaTag+'><'+valueTag+'>'+value+'</'+valueTag+'></'+cellTag+'>'+x.slice(at);
      });
    }
-   if(n!==1)throw new Error('Sel template GHoPO tidak unik: '+cell);
+   if(n!==1)throw new Error('Sel template Excel tidak unik: '+cell);
  }
  return xml;
 }

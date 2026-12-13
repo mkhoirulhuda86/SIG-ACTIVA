@@ -1,5 +1,5 @@
 /** Internal local entry point; resolved inputs come from the allowlisted SAP adapter, never from an arbitrary remote command. */
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { lstat, readFile, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
@@ -9,7 +9,7 @@ import { computeDesktopCostPackage, verifyDesktopCostPackage, type ResolvedEngin
 
 import { parseWorkbook } from '../../lib/cost-structure/parsers/workbook-desktop';
 import { matchesNativeTbFiscalScope } from '../../lib/cost-structure/agent/tb-workbook-period';
-import { calculateLocalTbWorkbook } from '../../lib/cost-structure/agent/desktop-workbook';
+import { calculateLocalTbWorkbook, desktopMasterHashes } from '../../lib/cost-structure/agent/desktop-workbook';
 import {buildRevisedWorkbook} from '../../lib/cost-structure/agent/revised-workbook';
 import {partitionEmbedded7000Adjustments} from '../../lib/cost-structure/agent/workbook-embedded-adjustments';
 import {normalizeWorkbookAuditValue} from '../../lib/cost-structure/agent/workbook-audit-value';
@@ -55,14 +55,39 @@ async function main() {
        formResume.scope?.companyCode!=='2000'||formResume.scope?.fiscalYear!==scope.fiscalYear||
        formResume.scope?.fiscalPeriod!==scope.fiscalPeriod))
       throw new Error('Bukti sumber/form TB 2000 tidak sesuai dengan job dan periode.');
+    if(Object.hasOwn(manifest,'formRetry')){
+      const retry=manifest.formRetry;
+      const priorPath=join(out,'compact-master.json');
+      const priorFile=await lstat(priorPath);
+      if(!resume2000||source!==join(out,'compact-master-repair-1.json')||raw!==join(out,'workbook.xlsx')||
+         !priorFile.isFile()||priorFile.isSymbolicLink()||priorFile.size>160*1024*1024||
+         !retry||retry.attempt!==1||Object.keys(retry).length!==5||
+         retry.sourceSha256!==formResume.sourceSha256||retry.inputsSha256!==formResume.inputsSha256||
+         !/^[a-f0-9]{64}$/.test(retry.beforeMappingSha256)||! /^[a-f0-9]{64}$/.test(retry.mappingSha256))
+        throw new Error('Bukti manifest retry TB 2000 tidak valid.');
+      const prior=JSON.parse((await readFile(priorPath,'utf8')).replace(/^\uFEFF/,'')).desktopMaster;
+      const normalize=(x:unknown):unknown=>Array.isArray(x)?x.map(normalize):x&&typeof x==='object'?
+        Object.fromEntries(Object.keys(x).sort().map(k=>[k,normalize((x as Record<string,unknown>)[k])])):x;
+      const inputDigest=({inputsSha256:_,...input}:Record<string,unknown>)=>
+        createHash('sha256').update(JSON.stringify(normalize(input))).digest('hex');
+      if(!prior?.formResume||prior.needsForm!==true||prior.workbookRevision||workbookRevision||
+         prior.formResume.inputsSha256!==retry.inputsSha256||inputDigest(prior.formResume)!==retry.inputsSha256||
+         inputDigest(formResume)!==retry.inputsSha256||typeof formResume.jobId!=='string'||
+         !/^[a-f0-9-]{36}$/.test(formResume.jobId)||out!==resolve(out,'..',formResume.jobId)||
+         desktopMasterHashes(prior).mappingSha256!==retry.beforeMappingSha256||
+         desktopMasterHashes(manifest.desktopMaster).mappingSha256!==retry.mappingSha256||
+         JSON.stringify(normalize(prior.adjustments))!==JSON.stringify(normalize(formResume.adjustments))||
+         JSON.stringify(normalize(manifest.desktopMaster.adjustments))!==JSON.stringify(normalize(formResume.adjustments)))
+        throw new Error('Manifest awal atau perbaikan TB 2000 berbeda dari job/form asli.');
+    }
     const reviseInJob=resume2000&&Array.isArray(manifest.desktopMaster.adjustments)&&manifest.desktopMaster.adjustments.length>0;
     if(reviseInJob&&!XLSX.read(bytes,{type:'buffer',bookSheets:true}).SheetNames.includes('CS SIG'))
       throw new Error('Lembar asli Adib CS SIG tidak tersedia; revisi tidak diterbitkan.');
     if(workbookRevision&&createHash('sha256').update(bytes).digest('hex')!==workbookRevision.sourceSha256)
       throw new Error('Excel sumber tidak cocok dengan arsip revisi.');
-    const packet=await calculateLocalTbWorkbook(bytes,manifest.desktopMaster);
+    const packet=await calculateLocalTbWorkbook(bytes,manifest.desktopMaster,resume2000);
     if(workbookRevision||reviseInJob){
-      const before=await calculateLocalTbWorkbook(bytes,{...manifest.desktopMaster,adjustments:[]});
+      const before=await calculateLocalTbWorkbook(bytes,{...manifest.desktopMaster,adjustments:[]},resume2000);
       const partitions=manifest.desktopMaster.scope.companyCode==='7000'?
         partitionEmbedded7000Adjustments(XLSX.read(bytes,{type:'buffer',cellFormula:true}),manifest.desktopMaster,
           before.body.groupTotals.find(row=>row.group==='HPP')?.amount):

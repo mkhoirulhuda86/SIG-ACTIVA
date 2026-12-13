@@ -6,6 +6,7 @@ import { buildCompany7000Input, type AdapterMapping } from '../calculations/comp
 import type { Company7000NatureTarget, ResolvedAdjustment, ResolvedSourceLine } from '../calculations/types';
 import { assertContributingSupportCoasResolved, deriveCompany2000Support, parseCompany2000Derivative, parseCompany2000Rincian, sumSupportByCoa } from '../calculations/company-2000-si-adapter-desktop';
 import { applyCompany2000HistoricalSourcePolicy, evaluateCompany2000HistoricalSupport } from '../reconciliation/company-2000-source-control-policy';
+import { nativeAdib2000CostControl } from '../reconciliation/company-2000-native-adib';
 import { reconcileCcGroup } from '../reconciliation/reconcile-cc-group';
 import { classifySourceRow } from '../reconciliation/source-control-registry';
 import { parseWorkbook } from '../parsers/workbook-desktop';
@@ -36,14 +37,16 @@ export function desktopMasterHashes(master: DesktopMaster) {
   };
 }
 
-export async function resolveLocalTbWorkbook(bytes:Uint8Array, master:DesktopMaster) {
+export async function resolveLocalTbWorkbook(bytes:Uint8Array, master:DesktopMaster, nativeAdib2000=false) {
   const scope=parseTbJobScope(master.scope);
   if (!scope || !Number.isSafeInteger(master.revision) || master.revision<1 ||
       !master.mappings.length || !master.coaDirectory.length) throw new Error('Mapping pack is missing or invalid.');
   if (bytes.length>50*1024*1024 || bytes[0]!==80 || bytes[1]!==75 ||
       !matchesNativeTbFiscalScope(bytes,scope)) throw new Error('SAP workbook fiscal header does not match the job.');
+  if(nativeAdib2000&&scope.companyCode!=='2000')throw new Error('Native Adib profile requires company 2000.');
   const parsed=await parseWorkbook(bytes,scope.companyCode,{
     final7000FormulaReferences:true,
+    ...(nativeAdib2000?{profile:'NATIVE_ADIB_2000'} as const:{}),
     fiscalScope7000:{fiscalPeriod:scope.fiscalPeriod,fiscalYear:scope.fiscalYear},
   });
   const blocking=parsed.issues.filter(x=>x.severity==='ERROR');
@@ -58,9 +61,10 @@ export async function resolveLocalTbWorkbook(bytes:Uint8Array, master:DesktopMas
     coaId:r.coaCodeRaw ? coaByCode.get(r.coaCodeRaw)??null : null,coaCode:r.coaCodeRaw,description:r.descriptionRaw,
     amount:r.amount===null?null:new Prisma.Decimal(r.amount),rawData:r.rawDataJson}));
   const supportRows=rows.map(r=>({id:r.id,logicalSourceCode:r.logicalSourceCode,sourceRowNumber:r.sourceRowNumber,rawData:r.rawData}));
-  const historical=scope.companyCode==='2000' ? evaluateCompany2000HistoricalSupport(supportRows) : null;
+  const excludedNative=nativeAdib2000?nativeAdib2000CostControl(parsed.rows):new Set();
+  const historical=scope.companyCode==='2000'&&!nativeAdib2000 ? evaluateCompany2000HistoricalSupport(supportRows) : null;
   const sources=scope.companyCode==='7000' ? ['CC_PROD','CC_ADUM','CC_PASAR','CC_WHRPG'] : ['CC_ADUM','CC_PASAR'];
-  for(const code of sources) {
+  if(!nativeAdib2000)for(const code of sources) {
     const cc=reconcileCcGroup(parsed.rows.filter(r=>r.logicalSourceCode===code));
     const checked=applyCompany2000HistoricalSourcePolicy(scope.companyCode,code,cc,historical);
     if(checked.result.status!=='RECONCILED') throw new Error('Source reconciliation not ready: '+code+' '+checked.result.status);
@@ -73,7 +77,7 @@ export async function resolveLocalTbWorkbook(bytes:Uint8Array, master:DesktopMas
     if(native)input.formulaDependencies.nativeCoalBasis=native;
     resolved={companyCode:'7000',input:{...input,adjustments}};
   } else {
-    const candidates=rows.filter((r,i)=>sources.includes(r.logicalSourceCode)&&classifySourceRow(parsed.rows[i]).kind==='DETAIL');
+    const candidates=rows.filter((r,i)=>sources.includes(r.logicalSourceCode)&&!excludedNative.has(parsed.rows[i])&&classifySourceRow(parsed.rows[i]).kind==='DETAIL');
     const rincian=parseCompany2000Rincian(supportRows),derivative=parseCompany2000Derivative(supportRows);
     const rawByGroup={ADUM:sumSupportByCoa(candidates.filter(r=>r.logicalSourceCode==='CC_ADUM').map(mapRaw)),
       PASAR:sumSupportByCoa(candidates.filter(r=>r.logicalSourceCode==='CC_PASAR').map(mapRaw))};
@@ -128,8 +132,8 @@ export async function resolveLocalTbWorkbook(bytes:Uint8Array, master:DesktopMas
   return {identity,resolved,audits};
 }
 
-export async function calculateLocalTbWorkbook(bytes:Uint8Array,master:DesktopMaster){
-  const {identity,resolved,audits}=await resolveLocalTbWorkbook(bytes,master);
+export async function calculateLocalTbWorkbook(bytes:Uint8Array,master:DesktopMaster,nativeAdib2000=false){
+  const {identity,resolved,audits}=await resolveLocalTbWorkbook(bytes,master,nativeAdib2000);
   const built=computeDesktopCostPackage(identity,resolved,audits,master.coaDirectory);
   verifyDesktopCostPackage(built.packageJson,built.packageSha256,identity);
   return built;

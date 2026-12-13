@@ -30,8 +30,10 @@ export function planNative2000Revision(workbook:XLSX.WorkBook,master:DesktopMast
  if(master.scope.companyCode!=='2000'||!summary||!controls||
    !['Rincian Biaya','TB','cc_adm','cc_psr','cc_drv'].every(s=>workbook.Sheets[s]))
    throw new Error('Format TB 2000 Adib belum dikenali untuk revisi native.');
- const read=(sheet:string,cell:string,expected:string)=>{
+ const read=(sheet:string,cell:string,expected:string):Prisma.Decimal=>{
    const x=workbook.Sheets[sheet]?.[cell];
+   if(x?.f===expected&&sheet==='Control'&&cell==='B12'&&x.v==null)
+     return read('CS SIG','C51','C49-C50').mul(1000);
    if(x?.f!==expected||typeof x.v!=='number'||!Number.isFinite(x.v))
      throw new Error('Rumus atau nilai dasar TB 2000 tidak sesuai: '+sheet+'!'+cell);
    return d(x.v);

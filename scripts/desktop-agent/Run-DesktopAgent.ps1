@@ -133,6 +133,16 @@ if($PreviewBypassFile){
  $bypass=Reveal (Get-Content -LiteralPath $PreviewBypassFile | ConvertTo-SecureString)
  $headers['x-vercel-protection-bypass']=$bypass
 }
+$previewSession=$null
+if($Tb2000AdjustmentStaging -and $PreviewBypassFile){
+ # A per-deployment shareable link must be exchanged with the same Preview.
+ # It is not an automation bypass header and it is never sent to Production.
+ $previewSession=[Microsoft.PowerShell.Commands.WebRequestSession]::new()
+ $loginUri=$uri.GetLeftPart([UriPartial]::Authority)+'/login?_vercel_share='+[uri]::EscapeDataString($bypass)
+ try{$null=Invoke-WebRequest -Uri $loginUri -WebSession $previewSession -MaximumRedirection 0 -TimeoutSec 15 -ErrorAction Stop}
+ catch{if([int]$_.Exception.Response.StatusCode -notin @(301,302,303,307,308)){throw 'Could not initialize approved Preview session.'}}
+ $headers.Remove('x-vercel-protection-bypass')
+}
 function Send-Request($payload){
  $payload.protocol=1
  $payload.tbCompactCapable=$tbCompactCapable
@@ -141,6 +151,7 @@ function Send-Request($payload){
  if($Tb2000AdjustmentStaging -and $tbCompactCapable){
   $payload.tbFormResumeCapable=$true
   $payload.tb2000AdjustOnlyResumeCapable=$true
+  $payload.tb2000FormRetryCapable=$true
   $payload.tbFormResumeSupportedPeriods=@($tb2000FormScope)
  }
  if($tbCapable){
@@ -148,7 +159,10 @@ function Send-Request($payload){
   if($null -ne $tbSupportedPeriods){$payload.tbSupportedPeriods=@($tbSupportedPeriods)}
  }
  $json=ConvertTo-Json -InputObject $payload -Depth 15 -Compress
- Invoke-RestMethod -Method Post -Uri $endpoint -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 15 -MaximumRedirection 0
+ $opt=@{Method='Post';Uri=$endpoint;Headers=$headers;ContentType='application/json; charset=utf-8';Body=[Text.Encoding]::UTF8.GetBytes($json);TimeoutSec=15;MaximumRedirection=0}
+ if($null -ne $previewSession){$opt.WebSession=$previewSession}
+ try{Invoke-RestMethod @opt}
+ catch{if($Tb2000AdjustmentStaging){$status=0;if($_.Exception.Response){$status=[int]$_.Exception.Response.StatusCode};Write-Warning ('Preview worker HTTP '+$status)};throw}
 }
 function Send-Result($payload){
  for($i=0;$i -lt 3;$i++){
@@ -320,6 +334,11 @@ try{
       $tbScope=@{companyCode=[string]$tb.companyCode;fiscalYear=[int]$tb.fiscalYear;fiscalPeriod=[int]$tb.fiscalPeriod}
       $out=Join-Path $jobDir 'workbook.xlsx'
       $stageProof=$null
+      $retryEntry=$tb.PSObject.Properties['formRetry']
+      $formRetry=if($retryEntry){$retryEntry.Value}else{$null}
+      if($retryEntry -and (-not $Tb2000AdjustmentStaging -or $stagePhase -cne 'FORM_RESUME' -or $null -eq $formRetry)){
+       throw 'INVALID_OUTPUT'
+      }
       if($stagePhase -ceq 'FORM_RESUME'){
        $resume=$plan.Value.formResume
        $stageProof=[string]$resume.inputsSha256
@@ -375,8 +394,29 @@ try{
       if($null -ne $plan){
        if(-not $tbCompactCapable -or -not (Test-Path -LiteralPath $out -PathType Leaf)){throw 'INVALID_OUTPUT'}
        $masterPath=Join-Path $jobDir 'compact-master.json'
-       if($Tb2000AdjustmentStaging -and (Test-Path -LiteralPath $masterPath)){throw 'INVALID_OUTPUT'}
-       @{desktopMaster=$plan.Value} | ConvertTo-Json -Depth 30 -Compress | Set-Content -LiteralPath $masterPath -Encoding UTF8
+       if($formRetry){
+        if($formRetry.attempt -isnot [int] -and $formRetry.attempt -isnot [long]){throw 'INVALID_OUTPUT'}
+        if($formRetry.attempt -ne 1 -or @($formRetry.PSObject.Properties).Count -ne 5 -or
+           $formRetry.sourceSha256 -cne [string]$resume.sourceSha256 -or $formRetry.inputsSha256 -cne $stageProof -or
+           $formRetry.beforeMappingSha256 -cnotmatch '^[a-f0-9]{64}$' -or $formRetry.mappingSha256 -cnotmatch '^[a-f0-9]{64}$'){
+         throw 'INVALID_OUTPUT'
+        }
+        $prior=Assert-Tb2000OwnerFile $masterPath
+        if($prior.PSIsContainer -or $prior.Length -lt 2 -or $prior.Length -gt 160MB){throw 'INVALID_OUTPUT'}
+        foreach($name in @('compact-master-repair-1.json','result.json','cost-package.json','cost-package.sha256','cost-evidence.json.gz','cost-revision.xlsx')){
+         if(Test-Path -LiteralPath (Join-Path $jobDir $name)){throw 'INVALID_OUTPUT'}
+        }
+        $masterPath=Join-Path $jobDir 'compact-master-repair-1.json'
+        $manifest=@{desktopMaster=$plan.Value;formRetry=$formRetry} | ConvertTo-Json -Depth 30 -Compress
+        $stream=[IO.File]::Open($masterPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        try{
+         $buffer=[Text.Encoding]::UTF8.GetBytes($manifest)
+         $stream.Write($buffer,0,$buffer.Length)
+        }finally{$stream.Dispose()}
+       }else{
+        if($Tb2000AdjustmentStaging -and (Test-Path -LiteralPath $masterPath)){throw 'INVALID_OUTPUT'}
+        @{desktopMaster=$plan.Value} | ConvertTo-Json -Depth 30 -Compress | Set-Content -LiteralPath $masterPath -Encoding UTF8
+       }
        if($Tb2000AdjustmentStaging -and (Get-FileHash -LiteralPath $engineEntry -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$tbConfig.engineSha256){throw 'INVALID_OUTPUT'}
        if($Tb2000AdjustmentStaging){Assert-Tb2000EngineExecutable $engineEntry ([string]$tbConfig.engineExecutableSha256)}
        $engineArgs=@(('"' + $engineEntry + '"'),('"' + $masterPath + '"'),('"' + $jobDir + '"'),('"' + $out + '"'))
