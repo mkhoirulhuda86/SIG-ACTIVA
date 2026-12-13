@@ -5,6 +5,8 @@ import { desktopMasterHashes } from '@/lib/cost-structure/agent/desktop-workbook
 import { buildTb7000ResumeSnapshot } from '@/lib/cost-structure/agent/tb7000-form-resume';
 import { appendTb7000FormAdjustment,tb7000FormAdjustmentTargets } from '@/lib/cost-structure/agent/tb7000-form-adjustment';
 import { validateTb7000DmoInactivity } from '@/lib/cost-structure/agent/tb7000-dmo-inactivity';
+import {TB7000_SIMULATED_DMO,permitsTb7000Simulation} from '@/lib/cost-structure/agent/tb7000-simulation';
+import {validateNoProductionGi} from '@/lib/cost-structure/agent/tb7000-no-production-gi';
 import { sameDmoMaterial } from '@/lib/cost-structure/dmo/draft';
 import { tb7000FormPilot } from '@/lib/cost-structure/agent/tb7000-form-pilot';
 import {validTbId} from '@/lib/cost-structure/agent/tb-queue';
@@ -19,8 +21,8 @@ export async function GET(request:NextRequest,{params}:{params:Promise<{id:strin
   const {id}=await params;
   if(!validTbId(id))return reply({error:'Job tidak valid.'},400);
   try{
-    const [row]=await prisma.$queryRaw<{sourceSha256:string;dmoInactivity:unknown}[]>`SELECT
-      j.summary#>>'{formCapture,sourceSha256}' as "sourceSha256", j.summary#>'{formCapture,dmoInactivity}' as "dmoInactivity"
+    const [row]=await prisma.$queryRaw<{sourceSha256:string;simulationMode:string|null;dmoInactivity:unknown;dmoNoProductionGi:unknown}[]>`SELECT
+      j.summary#>>'{formCapture,sourceSha256}' as "sourceSha256", j.summary#>'{formCapture,dmoInactivity}' as "dmoInactivity", j.summary#>'{formCapture,dmoNoProductionGi}' as "dmoNoProductionGi", j."compactPlan"->>'simulationMode' as "simulationMode"
       FROM public.cost_tb_agent_jobs j JOIN public.desktop_agent_devices d ON j."deviceId"=d.id
       WHERE j.id=${id}::uuid AND j."deviceId"=${config.deviceId} AND d."revokedAt" IS NULL
        AND j."requestedById"=${auth.user.uid} AND j."companyCode"='7000'
@@ -31,8 +33,10 @@ export async function GET(request:NextRequest,{params}:{params:Promise<{id:strin
     const inactivity=row.dmoInactivity==null?undefined:validateTb7000DmoInactivity(row.dmoInactivity,
       {jobId:id,scope:config.scope,sourceSha256:row.sourceSha256},config.materials,config.dmoCollectorSha256);
     const inactiveMaterials=inactivity?.materials.map(entry=>entry.material)??[];
-    const inactiveSet=new Set(inactiveMaterials.map(sameDmoMaterial));
-    return reply({sourceSha256:row.sourceSha256,inactiveMaterials,approvedAdjustments:master.adjustments.length,materials:config.materials.filter(m=>!inactiveSet.has(sameDmoMaterial(m))),simulateAdjustment:config.simulateAdjustment,adjustmentTargets:config.simulateAdjustment?[]:tb7000FormAdjustmentTargets(master)});
+    const noProductionGi=row.dmoNoProductionGi==null?undefined:validateNoProductionGi(row.dmoNoProductionGi,
+      {jobId:id,scope:config.scope,sourceSha256:row.sourceSha256},config.noProductionGi);
+    const inactiveSet=new Set([...inactiveMaterials,...(noProductionGi?[noProductionGi.material]:[])].map(sameDmoMaterial));
+    return reply({sourceSha256:row.sourceSha256,inactiveMaterials,noProductionGiMaterial:noProductionGi?.material,simulatedDmo:row.simulationMode===TB7000_SIMULATED_DMO,approvedAdjustments:master.adjustments.length,materials:config.materials.filter(m=>!inactiveSet.has(sameDmoMaterial(m))),simulateAdjustment:config.simulateAdjustment,adjustmentTargets:config.simulateAdjustment?[]:tb7000FormAdjustmentTargets(master)});
   }catch(e){return fail(e);}
 }
 
@@ -51,13 +55,15 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{id:stri
       const [device]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices
         WHERE id=${config.deviceId} AND "revokedAt" IS NULL FOR UPDATE`;
       if(!device)throw new AgentError('Perangkat staging belum siap.',409);
-      const [job]=await tx.$queryRaw<{sourceSha256:string;capturedAt:string;dmoInactivity:unknown}[]>`SELECT
+      const [job]=await tx.$queryRaw<{sourceSha256:string;capturedAt:string;simulationMode:string|null;dmoInactivity:unknown;dmoNoProductionGi:unknown}[]>`SELECT
         summary#>>'{formCapture,sourceSha256}' as "sourceSha256",summary#>>'{formCapture,capturedAt}' as "capturedAt",
-        summary#>'{formCapture,dmoInactivity}' as "dmoInactivity"
+        summary#>'{formCapture,dmoInactivity}' as "dmoInactivity", summary#>'{formCapture,dmoNoProductionGi}' as "dmoNoProductionGi", "compactPlan"->>'simulationMode' as "simulationMode"
         FROM public.cost_tb_agent_jobs WHERE id=${id}::uuid AND "deviceId"=${device.id}
         AND "requestedById"=${actor} AND "companyCode"='7000' AND "fiscalYear"=${config.scope.fiscalYear} AND "fiscalPeriod"=${config.scope.fiscalPeriod}
         AND status='WAITING_FORM' FOR UPDATE`;
       if(!job)throw new AgentError('Job belum menunggu form atau sudah diteruskan.',409);
+      if(job.simulationMode&&(job.simulationMode!==TB7000_SIMULATED_DMO||!permitsTb7000Simulation(config.scope)))
+        throw new AgentError('Simulasi DMO tidak aktif.',403);
       const master=await loadDesktopMaster(tx,config.scope);
       if(!master)throw new AgentError('Master periode belum tersedia.',409);
       let inputMaster=master;
@@ -79,16 +85,18 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{id:stri
           targetActive:true,natureCalculationType:target.calculationType,
         }]};
       }
-      if(Object.hasOwn(form,'dmoInactivity')||Object.hasOwn(form,'inactiveMaterials'))
+      if(Object.hasOwn(form,'dmoInactivity')||Object.hasOwn(form,'inactiveMaterials')||Object.hasOwn(form,'dmoNoProductionGi')||Object.hasOwn(form,'noProductionGiMaterial'))
         throw new AgentError('Status material hanya dapat berasal dari tangkapan SAP.',422);
       let snapshot;
       try {
         if(!config.simulateAdjustment)inputMaster=appendTb7000FormAdjustment(master,form.jobAdjustment);
         const inactivity=job.dmoInactivity==null?undefined:validateTb7000DmoInactivity(job.dmoInactivity,
           {jobId:id,scope:config.scope,sourceSha256:job.sourceSha256},config.materials,config.dmoCollectorSha256);
+        const noProductionGi=job.dmoNoProductionGi==null?undefined:validateNoProductionGi(job.dmoNoProductionGi,
+          {jobId:id,scope:config.scope,sourceSha256:job.sourceSha256},config.noProductionGi);
         snapshot=buildTb7000ResumeSnapshot({jobId:id,scope:config.scope,sourceSha256:job.sourceSha256,capturedAt:Number(job.capturedAt)},
           inputMaster,{dmo:form.dmo,giRule:form.giRule,giReference:form.giReference,submittedAt:Date.now()},
-          desktopMasterHashes(master).adjustmentSha256,config.materials,inactivity);
+          desktopMasterHashes(master).adjustmentSha256,config.materials,inactivity,job.simulationMode===TB7000_SIMULATED_DMO,noProductionGi);
       } catch(e) {throw new AgentError(e instanceof Error?e.message:'Input form tidak valid.',422);}
       const [written]=await tx.$queryRaw<{ok:boolean}[]>`SELECT public.tb7000_resume_form(${id}::uuid,
         ${device.id}::varchar,${actor}::integer,${job.sourceSha256}::text,${JSON.stringify(snapshot)}::jsonb) AS ok`;

@@ -1,3 +1,4 @@
+import {VERIFIED_NO_GI_COAL} from '../agent/tb7000-no-gi-rendered';
 import { isCoalAdjustmentTarget } from '../adjustments/input';
 import { matchesNettedCoalReference } from '../adjustments/coal-reference';
 import { Prisma } from '@prisma/client';
@@ -28,6 +29,7 @@ export type Company7000Input = {
     cogsMortar: FormulaDependency;
     cogsBuilding: FormulaDependency;
     nativeCoalBasis?: FormulaDependency;
+    [VERIFIED_NO_GI_COAL]?:true;
     coalComponents: FormulaDependency[];
     coalInboundComponents: FormulaDependency[];
     oaComponents: FormulaDependency[];
@@ -62,8 +64,9 @@ function assertFormulaDependencies(input: Company7000Input) {
     assertDependency(input.formulaDependencies.nativeCoalBasis,'COAL','Native coal HPP deduction');
     if(!input.formulaDependencies.nativeCoalBasis.amount.isNegative())throw new Error('Invalid native coal HPP deduction.');
   }
-  if (input.formulaDependencies.coalComponents.length !== 2) throw new Error('COAL_7000_EXISTING requires exactly two verified COAL components.');
-  if (input.formulaDependencies.coalInboundComponents.length !== 2) throw new Error('COAL_INBOUND_7000_EXISTING requires exactly two verified COAL components.');
+  const coalCount=input.formulaDependencies[VERIFIED_NO_GI_COAL]===true?1:2;
+  if (input.formulaDependencies.coalComponents.length !== coalCount) throw new Error('COAL_7000_EXISTING requires exactly two verified COAL components.');
+  if (input.formulaDependencies.coalInboundComponents.length !== coalCount) throw new Error('COAL_INBOUND_7000_EXISTING requires exactly two verified COAL components.');
   if (input.formulaDependencies.oaComponents.length === 0) throw new Error('OA_7000_EXISTING requires verified OA components.');
   input.formulaDependencies.coalComponents.forEach((item, index) => assertDependency(item, 'COAL', `Batubara component ${index + 1}`));
   input.formulaDependencies.coalInboundComponents.forEach((item, index) => assertDependency(item, 'COAL', `Batubara Inbound component ${index + 1}`));

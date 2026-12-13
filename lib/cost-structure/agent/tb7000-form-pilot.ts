@@ -1,4 +1,5 @@
 import { matchesProductionTbScope,parseAdvertisedTbScopes,tbRuntimeArchiveConfig,tbScopeKey } from './tb-production-release';
+import {matchesNoProductionGiScope} from './tb7000-no-production-gi';
 import { tbStagingDatabase,tbStagingCanaryPeriod } from './tb-staging-database';
 
 export const tb7000PilotScope={companyCode:'7000',fiscalYear:2026,fiscalPeriod:10} as const;
@@ -13,7 +14,10 @@ export function tb7000FormPilot(env:Record<string,string|undefined>=process.env)
   if(!runtime || materials.length!==2 || new Set(materials.map(x=>x.replaceAll('-',''))).size!==2 || !materials.every(x=>/^\d{3}-\d{3}-\d{4}$/.test(x)))return null;
   const collector=env.COST_TB_FORM_DMO_COLLECTOR_SHA256;
   const dmoCollectorSha256=general&&collector&&/^[a-f0-9]{64}$/.test(collector)?collector:undefined;
-  return {...runtime,materials,scope,dmoCollectorSha256,simulateAdjustment:!!legacy&&!general};
+  const candidate=env.COST_TB7000_NO_PRODUCTION_GI_MATERIAL;
+  const noProductionGi=env.COST_TB7000_NO_PRODUCTION_GI_PREVIEW_ENABLED==='true'&&matchesNoProductionGiScope(scope)&&
+    dmoCollectorSha256&&candidate&&materials.includes(candidate)?{collectorSha256:dmoCollectorSha256,material:candidate}:undefined;
+  return {...runtime,materials,scope,dmoCollectorSha256,noProductionGi,simulateAdjustment:!!legacy&&!general};
 }
 
 export function canResumeTb7000Form(body:Record<string,unknown>,scope:typeof tb7000PilotScope|{companyCode:'7000';fiscalYear:number;fiscalPeriod:number}){

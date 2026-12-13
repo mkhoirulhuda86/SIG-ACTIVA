@@ -182,6 +182,8 @@ function preserveRawRows(sheet: MatchedSheet, code: LogicalSourceCode): ParsedSo
 
 export async function parseWorkbook(bytes: Uint8Array, companyCode: string): Promise<ParsedWorkbook> {
   const workbook = loadWorkbook(bytes);
+  if(workbook.SheetNames.some(name=>normalizeLabel(name)==='SIMULASI DMO'))
+    throw new Error('Workbook simulasi DMO bukan sumber TB resmi.');
   const rows: ParsedSourceRow[] = [];
   const issues: ParsedWorkbook['issues'] = [];
   const sources: ParsedWorkbook['sources'] = [];

@@ -16,6 +16,8 @@ import {scopeSettlementDevice} from '@/lib/settlement/actual-device-policy';
 import type { Prisma } from '@prisma/client';
 import { savePairedTbCapability } from '@/lib/cost-structure/agent/tb-period-capability';
 import {usesTbStagingDatabase} from '@/lib/cost-structure/agent/tb-staging-database';
+import {supportsNoProductionGi} from '@/lib/cost-structure/agent/tb7000-no-production-gi';
+import {canReportTb7000Simulation,permitsTb7000Simulation} from '@/lib/cost-structure/agent/tb7000-simulation';
 import {canResumeTb7000Form,tb7000FormPilot} from '@/lib/cost-structure/agent/tb7000-form-pilot';
 import {tbScopeKey} from '@/lib/cost-structure/agent/tb-production-release';
 import {canResumeTb2000Form,tb2000FormPilot} from '@/lib/cost-structure/agent/tb2000-form-pilot';
@@ -33,6 +35,9 @@ export async function POST(req:NextRequest){
     throw new AgentError('Khusus uji TB staging untuk perangkat terdaftar.',404);
   const formPilot=stagingTbOnly?tb7000FormPilot():null;
   const formSetup=!!formPilot&&formPilot.deviceId===id&&canResumeTb7000Form(b,formPilot.scope);
+  const noProductionGiCollector=!!formPilot&&formSetup&&supportsNoProductionGi(b,formPilot.scope,formPilot.noProductionGi)?
+    formPilot.noProductionGi?.collectorSha256??'':'';
+  const form7000SimulationCapable=!!formPilot&&formSetup&&permitsTb7000Simulation(formPilot.scope)&&canReportTb7000Simulation(b,formPilot.scope);
   const form2000=stagingTbOnly?tb2000FormPilot():null;
   const form2000Required=stagingTbOnly&&process.env.COST_TB2000_FORM_PILOT_ENABLED==='true';
   const form2000Setup=!!form2000&&form2000.deviceId===id&&canResumeTb2000Form(b,form2000.scope);
@@ -88,7 +93,7 @@ export async function POST(req:NextRequest){
     if(tb)await savePairedTbCapability(tx,id,tbCapable?tbScopes:[],now);
     if(stagingTbOnly){
      const queue=await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbScopes,formResumeCapable,captureRecoveryCapable,
-       typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',form2000Setup,form2000RetryCapable);
+       typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',form2000Setup,form2000RetryCapable,form7000SimulationCapable,noProductionGiCollector);
      return {ok:true,...desktopQueueDecision({hpp:{},settlement:null,tb:queue,tbCapable}),
       hasTb2000OfflineResume:form2000Setup&&!queue.active&&queue.resume2000Queued};
     }
@@ -110,7 +115,7 @@ export async function POST(req:NextRequest){
       const resume2000Only=b.tb2000ResumeOnly===true;
       if(resume2000Only&&!form2000Setup)throw new AgentError('Perangkat belum mendukung revisi TB 2000.',403);
       const stagingJob=tbCapable?await claimTb(tx,id,true,tbRevisionCapable,false,tbScopes,formResumeCapable,captureRecoveryCapable,
-        typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',resume2000Only,form2000RetryCapable):null;
+        typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',resume2000Only,form2000RetryCapable,form7000SimulationCapable,noProductionGiCollector):null;
       if(stagingJob)await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{runtimeState:'RUNNING'}});
       return {job:stagingJob};
     }

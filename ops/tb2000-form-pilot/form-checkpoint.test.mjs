@@ -77,7 +77,7 @@ test('the actual shared queue claim cannot lease a second TB company while the d
   assert.ok(statements.length>=2);
   const values={'id':ids.device,'sha(lease)':lease,'leaseUntil':new Date(Date.now()+60_000),
     'compactTbEnabled()':true,'compactCapable':true,'revisionCapable':false,'formResumeCapable':true,
-    'captureRecoveryCapable':false,'dmoCollectorSha256':'','revisionOnly':false,'resume2000Only':false,'form2000RetryCapable':false,
+    'captureRecoveryCapable':false,'dmoCollectorSha256':'','revisionOnly':false,'resume2000Only':false,'form2000RetryCapable':false,'form7000SimulationCapable':false,'noProductionGiCollectorSha256':'',
     'scopes.map(tbScopeKey)':['7000:2026-10','2000:2026-10']};
   const params=[];
   const claim=statements[1][1].replace(/\$\{([^}]+)\}/g,(_whole,expr)=>{
@@ -97,6 +97,13 @@ test('the actual shared queue claim cannot lease a second TB company while the d
    const retryParam=[...statements[1][1].matchAll(/\$\{([^}]+)\}/g)].findIndex(match=>match[1]==='form2000RetryCapable');
    assert.ok(typeof retryParam==='number'&&retryParam>=0);
    params[retryParam]=true;
+   await db.query(`update public.cost_tb_agent_jobs set summary=NULL,
+     "compactPlan"="compactPlan"||'{"simulationMode":"SAP_LIVE_WITH_SIMULATED_DMO"}'::jsonb where id=$1`,[second]);
+   assert.deepEqual((await db.query(claim,params)).rows,[]);
+   const simulationParam=[...statements[1][1].matchAll(/\$\{([^}]+)\}/g)]
+     .findIndex(match=>match[1]==='form7000SimulationCapable');
+   assert.ok(simulationParam>=0);
+   params[simulationParam]=true;
    const assigned=(await db.query(claim,params)).rows;
    assert.deepEqual(assigned.map(x=>x.id),[second]);
    assert.equal((await get(db)).rows.find(x=>x.id===first).status,'WAITING_FORM');

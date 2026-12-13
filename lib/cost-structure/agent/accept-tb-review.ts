@@ -12,7 +12,7 @@ import { matchesProductionTbScope, tbRuntimeArchiveConfig, tbScopeKey } from './
 import {usesTbStagingDatabase} from './tb-staging-database';
 
 const digestPattern = /^[a-f0-9]{64}$/;
-type Plan = DesktopMaster & { workbookRevision?: { baseId: string; sourceSha256: string } };
+type Plan = DesktopMaster & { simulationMode?:string; workbookRevision?: { baseId: string; sourceSha256: string } };
 type Archive = { sha256: string; size: number; sourceWithSeparateAdjustments?: boolean };
 
 export async function acceptTbReview(id: string, actorId: number, replace?:{runId:number;uploadId:number}) {
@@ -25,7 +25,7 @@ export async function acceptTbReview(id: string, actorId: number, replace?:{runI
       "compactPlan","compactPacket","resultHash",summary FROM public.cost_tb_agent_jobs
       WHERE id=${id}::uuid AND "deviceId"=${config.deviceId} AND status='REVIEW' FOR UPDATE`;
     const plan=job?.compactPlan, archive=job?.summary?.workbook;
-    if(!job||!plan||!archive||!job.compactPacket||!job.resultHash||job.summary?.sourceMode!=='SAP_LIVE'||
+    if(!job||!plan||plan.simulationMode||!archive||!job.compactPacket||!job.resultHash||job.summary?.sourceMode!=='SAP_LIVE'||
         !matchesProductionTbScope(job)||tbScopeKey(plan.scope)!==tbScopeKey(job)||!digestPattern.test(archive.sha256)||
         !Number.isSafeInteger(archive.size)||archive.size<4||archive.size>25*1024*1024)
       throw new AgentError('TB SAP terverifikasi tidak ditemukan.',404);
@@ -119,7 +119,7 @@ export async function keepActiveTbReview(id:string,actorId:number,expected:{runI
       WHERE id=${id}::uuid AND "deviceId"=${cfg.deviceId} AND status='REVIEW' FOR UPDATE`;
     const viewed=job?.summary?.comparison;
     const plan=job?.compactPlan;
-    if(!job||!plan||!matchesProductionTbScope(plan.scope)||job.summary?.sourceMode!=='SAP_LIVE'||viewed?.disposition!=='REPLACE_CONFIRMATION'||
+    if(!job||!plan||plan.simulationMode||!matchesProductionTbScope(plan.scope)||job.summary?.sourceMode!=='SAP_LIVE'||viewed?.disposition!=='REPLACE_CONFIRMATION'||
       viewed.runId!==expected.runId||viewed.uploadId!==expected.uploadId)throw new AgentError('Perbandingan tidak cocok.',409);
     if(job.summary?.comparisonDecision==='KEEP_CURRENT')return {status:'KEEP_CURRENT'};
     await tx.$queryRaw`SELECT id FROM public.cost_periods WHERE id=${plan.revision} FOR UPDATE`;

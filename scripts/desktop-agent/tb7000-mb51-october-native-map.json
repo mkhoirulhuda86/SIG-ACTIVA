@@ -1,0 +1,9 @@
+{
+  "transaction": "MB51",
+  "layout": "MB51_EN_MATDOC_ITEM_LAST_V1",
+  "materialItemTechnicalName": "ZEILE",
+  "poItemTechnicalName": "EBELP",
+  "classicCountMethod": "SAP_CLASSIC_LIST_STATUS",
+  "exportMethod": "SAP_NATIVE_DETAIL_TSV",
+  "classicScriptSha256": "6be37b8b50dfeac44abab2b6b91b2c3cb5097e4b2a6a8dd17bcf300fd65607d1"
+}

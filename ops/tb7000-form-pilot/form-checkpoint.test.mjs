@@ -137,3 +137,33 @@ test('persisted inactivity cannot be removed, added by form, or changed',async()
     assert.equal(await resume(db,{...values,dmoInactivity:evidence}),true);
   } finally {await db.close();}
 });
+
+test('no-production-GI proof is locked to authenticated capture and may not be added, removed or replaced by form',async()=>{
+ const db=await seed();
+ try{
+  const native={protocol:1,jobId:ids.job,sourceSha256:source,verifiedAssumption:'synthetic test shape only'};
+  assert.equal(await hold(db),true);
+  assert.equal(await resume(db,{...values,dmoNoProductionGi:native}),false);
+  await db.query(`update public.cost_tb_agent_jobs set summary=jsonb_set(summary,'{formCapture,dmoNoProductionGi}',$1::jsonb)
+    where id=$2`,[JSON.stringify(native),ids.job]);
+  assert.equal(await resume(db),false);
+  assert.equal(await resume(db,{...values,dmoNoProductionGi:{...native,jobId:'different'}}),false);
+  assert.equal(await resume(db,{...values,dmoNoProductionGi:native}),true);
+ }finally{await db.close();}
+});
+
+test('upgrading the existing October staging contract does not enable another period',async()=>{
+  const upgrade=await readFile(new URL('./no-production-gi-oct-staging-upgrade.sql',import.meta.url),'utf8');
+  for(const fiscalPeriod of [10,11]){
+    const db=await seed(fiscalPeriod);
+    try {
+      assert.equal(await hold(db),true);
+      await db.exec(upgrade);
+      const proof={protocol:1,mb51Sha256:'e'.repeat(64)};
+      await db.query('UPDATE public.cost_tb_agent_jobs SET summary=jsonb_set(summary,\'{"formCapture","dmoNoProductionGi"}\',$1::jsonb)',[JSON.stringify(proof)]);
+      const form={...values,scope:{...values.scope,fiscalPeriod}};
+      assert.equal(await resume(db,form),false);
+      assert.equal(await resume(db,{...form,dmoNoProductionGi:proof}),fiscalPeriod===10);
+    } finally { await db.close(); }
+  }
+});

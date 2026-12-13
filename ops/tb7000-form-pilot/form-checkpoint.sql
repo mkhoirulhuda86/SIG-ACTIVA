@@ -51,6 +51,7 @@ CREATE FUNCTION public.tb7000_resume_form(
       AND inputs->>'jobId'=job::text AND inputs->>'protocol'='1'
       AND inputs->'scope'="compactPlan"->'scope'
       AND (inputs->'dmoInactivity') IS NOT DISTINCT FROM (summary#>'{formCapture,dmoInactivity}')
+      AND (inputs->'dmoNoProductionGi') IS NOT DISTINCT FROM (summary#>'{formCapture,dmoNoProductionGi}')
       AND pg_catalog.jsonb_typeof(inputs->'adjustments')='array'
       AND pg_catalog.pg_column_size(inputs)<=65536
       AND inputs->>'inputsSha256' ~ '^[a-f0-9]{64}$'

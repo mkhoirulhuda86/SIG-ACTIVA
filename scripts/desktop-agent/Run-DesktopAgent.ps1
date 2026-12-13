@@ -8,6 +8,7 @@ param(
  [string]$SettlementConfigPath,
  [string]$SettlementWorkRoot,
  [switch]$Tb2000AdjustmentStaging,
+ [switch]$Tb7000FormStaging,
  [string]$Tb2000StagingCatalogSha256,
  [switch]$SaveToken,
  [switch]$Once
@@ -18,7 +19,10 @@ Set-StrictMode -Version Latest
 $uri=[Uri]$BaseUrl
 if($uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -ne '/') { throw 'Use the exact approved HTTPS application origin, without path or query.' }
 $endpoint=$uri.GetLeftPart([UriPartial]::Authority)+'/api/desktop-agent'
-if($Tb2000AdjustmentStaging){
+if($Tb2000AdjustmentStaging -and $Tb7000FormStaging){throw 'Select one staging company.'}
+$previewForm=$Tb2000AdjustmentStaging -or $Tb7000FormStaging
+$formCompany=if($Tb7000FormStaging){'7000'}else{'2000'}
+if($previewForm){
  if($uri.AbsoluteUri -ceq 'https://sigactiva.vercel.app/' -or $uri.DnsSafeHost -cnotmatch '^sig-activa-[a-z0-9-]+\.vercel\.app$' -or
     -not $uri.IsDefaultPort -or $SettlementConfigPath -or $SaveToken -or -not $TokenFile -or -not $SapProfilePath -or
     $Tb2000StagingCatalogSha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'TB 2000 staging needs isolated exact Preview, pinned catalog and paired token.'}
@@ -36,6 +40,9 @@ $tbCompactCapable=$false
 $tbCompanyCodes=@()
 $tbSupportedPeriods=$null
 $tb2000FormScope=$null
+$tb7000NoGiReady=$false
+$tb7000NoGiConfig=$null
+$tb7000NoGiDriverSha=$null
 function Assert-Tb2000EngineExecutable([string]$entry,[string]$expected) {
  if($expected -cnotmatch '^[a-f0-9]{64}$'){throw 'Missing approved TB 2000 portable executable pin.'}
  $dir=Get-Item -LiteralPath (Split-Path -Parent $entry)
@@ -49,12 +56,15 @@ function Assert-Tb2000EngineExecutable([string]$entry,[string]$expected) {
 if($null -ne $tbEntry){
  $tbConfig=$tbEntry.Value
  try {
- if($Tb2000AdjustmentStaging){
+ if($previewForm){
   if($tbConfig.stagingOrigin -cne $uri.AbsoluteUri -or $tbConfig.stagingProject -cne 'hrphqahroytajufkfkxg' -or
-     $tbConfig.companyCodes.Count -ne 1 -or $tbConfig.companyCodes[0] -cne '2000' -or
-     $tbConfig.formScope.companyCode -cne '2000' -or [string]$tbConfig.formScope.fiscalYear -cnotmatch '^(20[0-9]{2}|2100)$' -or
+     $tbConfig.companyCodes.Count -ne 1 -or $tbConfig.companyCodes[0] -cne $formCompany -or
+     $tbConfig.formScope.companyCode -cne $formCompany -or [string]$tbConfig.formScope.fiscalYear -cnotmatch '^(20[0-9]{2}|2100)$' -or
      [string]$tbConfig.formScope.fiscalPeriod -cnotmatch '^([2-9]|1[0-2])$'){throw 'Invalid exact TB 2000 staging scope.'}
-  $tb2000FormScope=@{companyCode='2000';fiscalYear=[int]$tbConfig.formScope.fiscalYear;fiscalPeriod=[int]$tbConfig.formScope.fiscalPeriod}
+  if($Tb7000FormStaging -and ($tbConfig.formScope.fiscalYear -ne 2026 -or $tbConfig.formScope.fiscalPeriod -ne 10)){
+   throw 'TB 7000 form pilot supports exact October 2026 only.'
+  }
+  $tb2000FormScope=@{companyCode=$formCompany;fiscalYear=[int]$tbConfig.formScope.fiscalYear;fiscalPeriod=[int]$tbConfig.formScope.fiscalPeriod}
  } elseif($tbConfig.productionOrigin -cne $uri.AbsoluteUri -or $uri.AbsoluteUri -cne 'https://sigactiva.vercel.app/' -or $PreviewBypassFile -or -not $TokenFile -or -not $SapProfilePath){
   throw 'Cost TB requires its exact production origin, a paired device token and a SAP profile.'
  }
@@ -69,7 +79,7 @@ if($null -ne $tbEntry){
    if(-not [IO.Path]::IsPathFullyQualified($engineEntry) -or [IO.Path]::GetFileName($engineEntry) -cne 'build-cost-structure-package.mjs' -or -not (Test-Path -LiteralPath $engineEntry -PathType Leaf)){
     throw 'Compact TB requires the approved local Engine 1 entry point.'
    }
-   if($Tb2000AdjustmentStaging){
+   if($previewForm){
     $engineFile=Get-Item -LiteralPath $engineEntry
     if(($engineFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or [string]$tbConfig.engineSha256 -cnotmatch '^[a-f0-9]{64}$' -or
        (Get-FileHash -LiteralPath $engineEntry -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$tbConfig.engineSha256){
@@ -85,17 +95,46 @@ if($null -ne $tbEntry){
    }
    $companyConfig=$tbConfig.PSObject.Properties['companyCodes']
    $enabledCompanies=@('7000')
-   if($Tb2000AdjustmentStaging){$enabledCompanies=@('2000')}
+   if($previewForm){$enabledCompanies=@($formCompany)}
    elseif($null -ne $companyConfig -and $companyConfig.Value -ccontains '2000'){$enabledCompanies+='2000'}
-   if((Get-Command -Name $adapterPath.FullName).Parameters.ContainsKey('ListSupportedPeriods')){
+   $adapterParameters=(Get-Command -Name $adapterPath.FullName).Parameters
+   if($Tb7000FormStaging){
+    if($PSVersionTable.PSEdition -ne 'Core'){throw 'TB 7000 form Preview requires PowerShell 7.'}
+    $proofPath=Join-Path $PSScriptRoot 'Verify-Tb7000FormEvidence.mjs'
+    if([string]$tbConfig.formEvidenceSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+       (Get-FileHash -LiteralPath $proofPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$tbConfig.formEvidenceSha256){throw 'Missing pinned TB 7000 form verifier.'}
+   }
+   $noGiEntry=$tbConfig.PSObject.Properties['mb51NativeProof']
+   if($Tb7000FormStaging -and $noGiEntry){
+    try{
+    $ng=$noGiEntry.Value
+    $bridge=Join-Path $PSScriptRoot 'Invoke-Tb7000Mb51Collector.ps1'
+    if($ng.bridgeSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+       (Get-FileHash -LiteralPath $bridge -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ng.bridgeSha256){
+     throw 'Unverified MB51 native bridge.'
+    }
+    $capability=& $bridge -ConfigPath $ng.configPath -ConfigSha256 $ng.configSha256 -CheckConfiguration
+    if($capability.driverSha256 -cnotmatch '^[a-f0-9]{64}$' -or $capability.layout -cne 'MB51_EN_MATDOC_ITEM_LAST_V1'){
+     throw 'No approved native MB51 integration.'
+    }
+    $tb7000NoGiConfig=Get-Content -LiteralPath $ng.configPath -Raw|ConvertFrom-Json
+    $tb7000NoGiDriverSha=[string]$capability.driverSha256
+    $tb7000NoGiReady=$true
+    }catch{
+     $tb7000NoGiReady=$false;$tb7000NoGiConfig=$null;$tb7000NoGiDriverSha=$null
+     Write-Warning 'Optional MB51 production-GI evidence is not enabled; regular TB flow remains unchanged.'
+    }
+   }
+   if($Tb7000FormStaging -and (-not $adapterParameters.ContainsKey('StagePhase') -or -not $adapterParameters.ContainsKey('OriginalJobId'))){throw 'Missing TB 7000 October form adapter.'}
+   if($adapterParameters.ContainsKey('ListSupportedPeriods')){
     $tbSupportedPeriods=@(& $adapterPath.FullName -ListSupportedPeriods | Where-Object {$enabledCompanies -ccontains $_.companyCode})
-    if($Tb2000AdjustmentStaging){$tbSupportedPeriods=@($tbSupportedPeriods | Where-Object {
+    if($previewForm){$tbSupportedPeriods=@($tbSupportedPeriods | Where-Object {
       $_.fiscalYear -eq $tb2000FormScope.fiscalYear -and $_.fiscalPeriod -eq $tb2000FormScope.fiscalPeriod
     })}
     $tbCompanyCodes=@($tbSupportedPeriods | Select-Object -ExpandProperty companyCode -Unique)
     if($tbSupportedPeriods.Count -eq 0){throw 'No approved TB fiscal periods were found.'}
    }else{
-    if($Tb2000AdjustmentStaging){throw 'Exact Ready period support is required.'}
+    if($previewForm){throw 'Exact Ready period support is required.'}
     & $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 7000 | Out-Null
     $tbCompanyCodes=@('7000')
     if($enabledCompanies -ccontains '2000'){
@@ -112,7 +151,7 @@ if($null -ne $tbEntry){
   Write-Warning 'TB adapter not ready; existing HPP and Settlement remain available.'
  }
 }
-if($Tb2000AdjustmentStaging -and (-not $tbCapable -or -not $tbCompactCapable)){throw 'TB 2000 staged adapter and engine not ready.'}
+if($previewForm -and (-not $tbCapable -or -not $tbCompactCapable)){throw 'TB 2000 staged adapter and engine not ready.'}
 if($SaveToken -and -not $TokenFile){throw 'Specify TokenFile when saving a token.'}
 if($SaveToken){
  $secure=Read-Host 'Agent token' -AsSecureString
@@ -134,7 +173,7 @@ if($PreviewBypassFile){
  $headers['x-vercel-protection-bypass']=$bypass
 }
 $previewSession=$null
-if($Tb2000AdjustmentStaging -and $PreviewBypassFile){
+if($previewForm -and $PreviewBypassFile){
  # A per-deployment shareable link must be exchanged with the same Preview.
  # It is not an automation bypass header and it is never sent to Production.
  $previewSession=[Microsoft.PowerShell.Commands.WebRequestSession]::new()
@@ -143,16 +182,33 @@ if($Tb2000AdjustmentStaging -and $PreviewBypassFile){
  catch{if([int]$_.Exception.Response.StatusCode -notin @(301,302,303,307,308)){throw 'Could not initialize approved Preview session.'}}
  $headers.Remove('x-vercel-protection-bypass')
 }
+function Invoke-Tb7000FormEvidence([string]$root,[string]$request,[string]$id,[string]$snapshot,[string]$recomputed){
+ $helper=Join-Path $PSScriptRoot 'Verify-Tb7000FormEvidence.mjs'
+ $null=Assert-Tb2000OwnerFile $helper
+ if([string]$tbConfig.formEvidenceSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+    (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$tbConfig.formEvidenceSha256){
+  throw 'Unverified TB 7000 form evidence helper.'
+ }
+ $argsList=@($helper,$root,$request,$id)
+ if($snapshot){$argsList+=@($snapshot)}
+ if($recomputed){if(-not $snapshot){throw 'INVALID_OUTPUT'};$argsList+=@($recomputed)}
+ $proof=& $node @argsList
+ if($LASTEXITCODE -ne 0){throw 'INVALID_OUTPUT'}
+ $proof | ConvertFrom-Json
+}
 function Send-Request($payload){
  $payload.protocol=1
  $payload.tbCompactCapable=$tbCompactCapable
  $payload.tbArchiveCapable=$tbCompactCapable
- $payload.tbRevisionCapable=($tbCompactCapable -and -not $Tb2000AdjustmentStaging)
- if($Tb2000AdjustmentStaging -and $tbCompactCapable){
+ $payload.tbRevisionCapable=($tbCompactCapable -and -not $previewForm)
+ if($previewForm -and $tbCompactCapable){
   $payload.tbFormResumeCapable=$true
-  $payload.tb2000AdjustOnlyResumeCapable=$true
-  $payload.tb2000FormRetryCapable=$true
+  if($Tb2000AdjustmentStaging){$payload.tb2000AdjustOnlyResumeCapable=$true;$payload.tb2000FormRetryCapable=$true}
   $payload.tbFormResumeSupportedPeriods=@($tb2000FormScope)
+ }
+ if($tbCapable -and $Tb7000FormStaging -and $tb7000NoGiReady){
+  $payload.tb7000NoProductionGiCapable=$true
+  $payload.dmoCollectorSha256=$tb7000NoGiDriverSha
  }
  if($tbCapable){
   $payload.tbCapable=$true;$payload.tbCompanyCode=$tbCompanyCodes[0];$payload.tbCompanyCodes=@($tbCompanyCodes)
@@ -162,7 +218,7 @@ function Send-Request($payload){
  $opt=@{Method='Post';Uri=$endpoint;Headers=$headers;ContentType='application/json; charset=utf-8';Body=[Text.Encoding]::UTF8.GetBytes($json);TimeoutSec=15;MaximumRedirection=0}
  if($null -ne $previewSession){$opt.WebSession=$previewSession}
  try{Invoke-RestMethod @opt}
- catch{if($Tb2000AdjustmentStaging){$status=0;if($_.Exception.Response){$status=[int]$_.Exception.Response.StatusCode};Write-Warning ('Preview worker HTTP '+$status)};throw}
+ catch{if($previewForm){$status=0;if($_.Exception.Response){$status=[int]$_.Exception.Response.StatusCode};Write-Warning ('Preview worker HTTP '+$status)};throw}
 }
 function Send-Result($payload){
  for($i=0;$i -lt 3;$i++){
@@ -171,7 +227,7 @@ function Send-Result($payload){
  }
 }
 
-$workRoot=if($Tb2000AdjustmentStaging){Join-Path $env:LOCALAPPDATA 'SIGActiva\Tb2000AdjustmentPreview'}else{Join-Path $env:LOCALAPPDATA 'SIGActiva\DesktopAgent'}
+$workRoot=if($previewForm){Join-Path $env:LOCALAPPDATA ('SIGActiva\Tb'+$formCompany+'AdjustmentPreview')}else{Join-Path $env:LOCALAPPDATA 'SIGActiva\DesktopAgent'}
 function Assert-Tb2000OwnerFile([string]$path){
  # Reject reparse points on the artifact and every parent below the user's profile root.
  $file=Get-Item -LiteralPath $path
@@ -190,7 +246,7 @@ function Assert-Tb2000OwnerFile([string]$path){
  return $original
 }
 $null=New-Item -Path $workRoot -ItemType Directory -Force
-if($Tb2000AdjustmentStaging){$null=Assert-Tb2000OwnerFile $workRoot}
+if($previewForm){$null=Assert-Tb2000OwnerFile $workRoot}
 $statusPath=Join-Path $workRoot 'status.json'
 $mutex=[Threading.Mutex]::new($false,'Local\SIGActiva-DesktopAgent-Worker')
 $owns=$false
@@ -296,12 +352,12 @@ try{
     $null=Heartbeat $state
    }
    if($null -ne $job){
-    if($Tb2000AdjustmentStaging -and ($job.kind -cne 'COST_TB_EXTRACT' -or
+    if($previewForm -and ($job.kind -cne 'COST_TB_EXTRACT' -or
        [string]$job.id -cnotmatch '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$')){throw 'INVALID_OUTPUT'}
     if([string]$job.id -notmatch '^[a-f0-9-]{36}$'){throw 'Invalid job ID'}
     $jobDir=Join-Path $workRoot ([string]$job.id)
     $null=New-Item -Path $jobDir -ItemType Directory -Force
-    if($Tb2000AdjustmentStaging){$null=Assert-Tb2000OwnerFile $jobDir}
+    if($previewForm){$null=Assert-Tb2000OwnerFile $jobDir}
     $requestPath=Join-Path $jobDir 'request.json'
     $resultPath=Join-Path $jobDir 'result.json'
     $result=$null
@@ -315,8 +371,8 @@ try{
       $revision=if($null -ne $plan){$plan.Value.PSObject.Properties['workbookRevision']}else{$null}
       $phase=$tb.PSObject.Properties['phase']
       $stagePhase=if($phase){[string]$phase.Value}else{''}
-      if($Tb2000AdjustmentStaging){
-       if($tb.companyCode -cne '2000' -or $null -eq $plan -or $revision -or $plan.Value.needsForm -ne $true -or
+      if($previewForm){
+       if($tb.companyCode -cne $formCompany -or $null -eq $plan -or $revision -or $plan.Value.needsForm -ne $true -or
           $tb.archiveRequired -isnot [bool] -or -not $tb.archiveRequired -or
           $stagePhase -cnotin @('SAP_CAPTURE','FORM_RESUME')){throw 'INVALID_OUTPUT'}
       }elseif($stagePhase){throw 'INVALID_OUTPUT'}
@@ -334,6 +390,8 @@ try{
       $tbScope=@{companyCode=[string]$tb.companyCode;fiscalYear=[int]$tb.fiscalYear;fiscalPeriod=[int]$tb.fiscalPeriod}
       $out=Join-Path $jobDir 'workbook.xlsx'
       $stageProof=$null
+      $verifiedNoGi=$null
+      $recomputedNoGi=$null
       $retryEntry=$tb.PSObject.Properties['formRetry']
       $formRetry=if($retryEntry){$retryEntry.Value}else{$null}
       if($retryEntry -and (-not $Tb2000AdjustmentStaging -or $stagePhase -cne 'FORM_RESUME' -or $null -eq $formRetry)){
@@ -342,6 +400,35 @@ try{
       if($stagePhase -ceq 'FORM_RESUME'){
        $resume=$plan.Value.formResume
        $stageProof=[string]$resume.inputsSha256
+       if($Tb7000FormStaging){
+        $null=Assert-Tb2000OwnerFile $requestPath
+        if(Test-Path -LiteralPath $out){throw 'INVALID_OUTPUT'}
+        $snapshot=Join-Path $jobDir 'form-resume.json'
+        $sb=[Text.Encoding]::UTF8.GetBytes(($resume | ConvertTo-Json -Depth 30 -Compress))
+        $sf=[IO.File]::Open($snapshot,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        try{$sf.Write($sb,0,$sb.Length)}finally{$sf.Dispose()}
+        $noGiResume=$resume.PSObject.Properties['dmoNoProductionGi']
+        if($noGiResume){
+         if(-not $tb7000NoGiReady -or $noGiResume.Value.collectorSha256 -cne $tb7000NoGiDriverSha){throw 'INVALID_OUTPUT'}
+         $ng=$tb7000NoGiConfig
+         foreach($pinned in @(@{path=$ng.pythonPath;sha=$ng.pythonSha256},@{path=$ng.validatorPath;sha=$ng.validatorSha256},@{path=$ng.formRendererPath;sha=$ng.formRendererSha256})){
+          if($pinned.sha -cnotmatch '^[a-f0-9]{64}$' -or
+             (Get-FileHash -LiteralPath $pinned.path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $pinned.sha){throw 'INVALID_OUTPUT'}
+         }
+         & $ng.pythonPath -I $ng.validatorPath 'recompute' $jobDir ([string]$job.id) '2026' '10' $ng.driverPath $ng.driverSha256 $ng.m1ValidatorPath $ng.m1ValidatorSha256
+         if($LASTEXITCODE -ne 0){throw 'INVALID_OUTPUT'}
+         $recomputedNoGi=Join-Path $jobDir 'dmo-no-production-gi-recomputed.json'
+        }
+        $verified=Invoke-Tb7000FormEvidence $jobDir $requestPath ([string]$job.id) $snapshot $recomputedNoGi
+        if($recomputedNoGi){
+         if($verified.dmoNoProductionGiVerifiedSha256 -cne $stageProof){throw 'INVALID_OUTPUT'}
+         $verifiedNoGi=$verified
+         $receiptFile=Join-Path $jobDir 'dmo-no-production-gi-verifier-receipt.json'
+         $target=[IO.File]::Open($receiptFile,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+         try{$rv=[Text.Encoding]::UTF8.GetBytes(($verified|ConvertTo-Json -Compress));$target.Write($rv,0,$rv.Length)}finally{$target.Dispose()}
+        }
+        if($verified.sourceSha256 -cne $resume.sourceSha256 -or $verified.inputsSha256 -cne $stageProof){throw 'INVALID_OUTPUT'}
+       }else{
        $preserved=Assert-Tb2000OwnerFile $out
        $originalRequest=Assert-Tb2000OwnerFile $requestPath
        $captured=Get-Content -LiteralPath $originalRequest.FullName -Raw | ConvertFrom-Json
@@ -352,6 +439,7 @@ try{
           $stageProof -cnotmatch '^[a-f0-9]{64}$' -or $resume.sourceSha256 -cnotmatch '^[a-f0-9]{64}$' -or
           (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$resume.sourceSha256){
         throw 'INVALID_OUTPUT'
+       }
        }
       }elseif($null -ne $revision){
        $from=$revision.Value
@@ -364,29 +452,62 @@ try{
        if((Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$from.sourceSha256){throw 'INVALID_OUTPUT'}
       }else{
       if($stagePhase -ceq 'SAP_CAPTURE' -and ((Test-Path -LiteralPath $requestPath) -or (Test-Path -LiteralPath $out))){throw 'INVALID_OUTPUT'}
+      }
+      if(($stagePhase -cne 'FORM_RESUME' -and $null -eq $revision) -or ($Tb7000FormStaging -and $stagePhase -ceq 'FORM_RESUME')){
       $tba=(Resolve-Path -LiteralPath ([string]$tbConfig.adapterPath)).Path
-      if($Tb2000AdjustmentStaging -and (Get-FileHash -LiteralPath $tba -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$tbConfig.adapterSha256){throw 'INVALID_OUTPUT'}
-      $tbScope | ConvertTo-Json -Compress | Set-Content -LiteralPath $requestPath -Encoding UTF8
+      if($previewForm -and (Get-FileHash -LiteralPath $tba -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$tbConfig.adapterSha256){throw 'INVALID_OUTPUT'}
+      if($stagePhase -cne 'FORM_RESUME'){$tbScope | ConvertTo-Json -Compress | Set-Content -LiteralPath $requestPath -Encoding UTF8}
+
       $tbArgs=@('-NoProfile','-NonInteractive','-File',('"'+$tba+'"'),'-RequestPath',('"'+$requestPath+'"'),'-WorkbookPath',('"'+$out+'"'),'-SapProfilePath',('"'+(Resolve-Path -LiteralPath $SapProfilePath).Path+'"'))
+      if($Tb7000FormStaging){
+       $tbArgs+=@('-StagePhase',$stagePhase,'-OriginalJobId',([string]$job.id))
+      }
       $exe=if($PSVersionTable.PSEdition -eq 'Core'){'pwsh.exe'}else{'powershell.exe'}
-      $tbProcess=Start-Process -FilePath (Join-Path $PSHOME $exe) -ArgumentList $tbArgs -PassThru -WindowStyle Hidden
+      $savedCaptureFlag=$env:SIG_ACTIVA_TB7000_PREVIEW_MB51_CAPTURE
+      try{
+       $env:SIG_ACTIVA_TB7000_PREVIEW_MB51_CAPTURE=if($Tb7000FormStaging -and $tb7000NoGiReady -and $stagePhase -ceq 'SAP_CAPTURE'){'PRESERVE_KOB1_FOR_MB51_PROOF'}else{$null}
+       $tbProcess=Start-Process -FilePath (Join-Path $PSHOME $exe) -ArgumentList $tbArgs -PassThru -WindowStyle Hidden
+      }finally{$env:SIG_ACTIVA_TB7000_PREVIEW_MB51_CAPTURE=$savedCaptureFlag}
       try{
        $deadline=[Diagnostics.Stopwatch]::StartNew()
        while(-not $tbProcess.WaitForExit(12000)){
         if($deadline.Elapsed.TotalMinutes -ge 23){throw 'SCRIPT_TIMEOUT'}
         try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}
        }
-       if($tbProcess.ExitCode -ne 0){throw 'SCRIPT_FAILED'}
+       $expectedExit=if($Tb7000FormStaging -and $stagePhase -ceq 'SAP_CAPTURE'){20}else{0}
+       if($tbProcess.ExitCode -ne $expectedExit){throw 'SCRIPT_FAILED'}
       } finally {
        if(-not $tbProcess.HasExited){try{$tbProcess.Kill()}catch{}}
        $tbProcess.Dispose()
       }
       }
       if($stagePhase -ceq 'SAP_CAPTURE'){
+       if($Tb7000FormStaging){
+        if(Test-Path -LiteralPath $out){throw 'INVALID_OUTPUT'}
+        $capturedHash=(Invoke-Tb7000FormEvidence $jobDir $requestPath ([string]$job.id)).sourceSha256
+       }else{
        $capturedFile=Assert-Tb2000OwnerFile $out
        if($capturedFile.PSIsContainer -or $capturedFile.Length -lt 100 -or $capturedFile.Length -gt 25MB){throw 'INVALID_OUTPUT'}
        $capturedHash=(Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant()
-       $ack=Send-Result @{action='captureForForm';kind=$job.kind;jobId=$job.id;lease=$job.lease;sourceSha256=$capturedHash;mode='SAP_LIVE'}
+       }
+       $payload=@{action='captureForForm';kind=$job.kind;jobId=$job.id;lease=$job.lease;sourceSha256=$capturedHash;mode='SAP_LIVE'}
+       if($Tb7000FormStaging -and $tb7000NoGiReady){
+        $cap=Get-Content -LiteralPath (Join-Path $jobDir 'tb7000-native\verified-sap-capture.json') -Raw|ConvertFrom-Json
+        $kob=$cap.reports.KOB1_COAL_GI
+        $pending=$kob.PSObject.Properties['mediumProductionGiEvidenceRequired']
+        if($pending){
+         if($pending.Value -isnot [bool] -or -not $pending.Value){throw 'INVALID_OUTPUT'}
+         $bridge=Join-Path $PSScriptRoot 'Invoke-Tb7000Mb51Collector.ps1'
+         $ng=$tbConfig.mb51NativeProof
+         if((Get-FileHash -LiteralPath $bridge -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ng.bridgeSha256){throw 'INVALID_OUTPUT'}
+         if((Get-SapReadiness) -cne 'READY'){throw 'SAP_DEFER'}
+         $capturedProof=& $bridge -ConfigPath $ng.configPath -ConfigSha256 $ng.configSha256 -Stage SAP_CAPTURE -OriginalJobId ([string]$job.id) -JobRoot $jobDir -SapProfilePath $SapProfilePath
+         $noGi=$capturedProof | ConvertFrom-Json
+         if($noGi.sourceSha256 -cne $capturedHash -or $noGi.collectorSha256 -cne $tb7000NoGiDriverSha){throw 'INVALID_OUTPUT'}
+         $payload.dmoNoProductionGi=$noGi
+        }
+       }
+       $ack=Send-Result $payload
        if($ack.id -cne $job.id -or $ack.status -cne 'WAITING_FORM'){throw 'INVALID_OUTPUT'}
        Write-Host "Job $($job.id): WAITING_FORM"
        continue
@@ -414,11 +535,13 @@ try{
          $stream.Write($buffer,0,$buffer.Length)
         }finally{$stream.Dispose()}
        }else{
-        if($Tb2000AdjustmentStaging -and (Test-Path -LiteralPath $masterPath)){throw 'INVALID_OUTPUT'}
-        @{desktopMaster=$plan.Value} | ConvertTo-Json -Depth 30 -Compress | Set-Content -LiteralPath $masterPath -Encoding UTF8
+        if($previewForm -and (Test-Path -LiteralPath $masterPath)){throw 'INVALID_OUTPUT'}
+        $masterPacket=@{desktopMaster=$plan.Value}
+        if($verifiedNoGi){$masterPacket.dmoNoProductionGiVerifierReceipt=$verifiedNoGi}
+        $masterPacket | ConvertTo-Json -Depth 30 -Compress | Set-Content -LiteralPath $masterPath -Encoding UTF8
        }
-       if($Tb2000AdjustmentStaging -and (Get-FileHash -LiteralPath $engineEntry -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$tbConfig.engineSha256){throw 'INVALID_OUTPUT'}
-       if($Tb2000AdjustmentStaging){Assert-Tb2000EngineExecutable $engineEntry ([string]$tbConfig.engineExecutableSha256)}
+       if($previewForm -and (Get-FileHash -LiteralPath $engineEntry -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$tbConfig.engineSha256){throw 'INVALID_OUTPUT'}
+       if($previewForm){Assert-Tb2000EngineExecutable $engineEntry ([string]$tbConfig.engineExecutableSha256)}
        $engineArgs=@(('"' + $engineEntry + '"'),('"' + $masterPath + '"'),('"' + $jobDir + '"'),('"' + $out + '"'))
        $engineProcess=Start-Process -FilePath $node -ArgumentList $engineArgs -WindowStyle Hidden -PassThru
        try{
@@ -432,7 +555,12 @@ try{
         if(-not $engineProcess.HasExited){try{$engineProcess.Kill()}catch{}}
         $engineProcess.Dispose()
        }
-       $packet=Join-Path $jobDir 'cost-package.json'
+       if($Tb7000FormStaging){
+       $null=Assert-Tb2000OwnerFile $out
+       $afterForm=Invoke-Tb7000FormEvidence $jobDir $requestPath ([string]$job.id) $snapshot $recomputedNoGi
+       if($afterForm.inputsSha256 -cne $stageProof -or $afterForm.sourceSha256 -cne $resume.sourceSha256){throw 'INVALID_OUTPUT'}
+      }
+      $packet=Join-Path $jobDir 'cost-package.json'
        if(-not (Test-Path -LiteralPath $packet -PathType Leaf) -or (Get-Item -LiteralPath $packet).Length -gt 900000){throw 'INVALID_OUTPUT'}
        $compactJson=Get-Content -LiteralPath $packet -Raw -Encoding UTF8
        $sourceHash=(Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -444,10 +572,15 @@ try{
         $digestToStore=$sourceHash
         $uploadRequest=@{action='prepareWorkbook';kind=$job.kind;jobId=$job.id;lease=$job.lease;sourceSha256=$sourceHash}
         if($stagePhase -ceq 'FORM_RESUME'){
-         if($sourceHash -cne [string]$resume.sourceSha256){throw 'INVALID_OUTPUT'}
+         if(-not $Tb7000FormStaging -and $sourceHash -cne [string]$resume.sourceSha256){throw 'INVALID_OUTPUT'}
          $uploadRequest.mode='SAP_LIVE'
          $uploadRequest.inputsSha256=$stageProof
          $result.inputsSha256=$stageProof
+         if($verifiedNoGi){
+          if($afterForm.dmoNoProductionGiVerifiedSha256 -cne $stageProof){throw 'INVALID_OUTPUT'}
+          $uploadRequest.dmoNoProductionGiVerifiedSha256=$stageProof
+          $result.dmoNoProductionGiVerifiedSha256=$stageProof
+         }
          if(@($plan.Value.adjustments).Count -gt 0){
           $toStore=Join-Path $jobDir 'cost-revision.xlsx'
           $null=Assert-Tb2000OwnerFile $toStore
@@ -470,8 +603,8 @@ try{
          $ready=$slot.PSObject.Properties['alreadyUploaded']
          if($null -eq $ready -or $ready.Value -ne $true){
           $upload=[Uri]$slot.uploadUrl
-          $bucket=if($Tb2000AdjustmentStaging){'cost-tb-workbooks-staging'}else{'cost-tb-workbooks-production'}
-          $hostName=if($Tb2000AdjustmentStaging){'hrphqahroytajufkfkxg.supabase.co'}else{'qkduwopjxagzcdvzsddf.supabase.co'}
+          $bucket=if($previewForm){'cost-tb-workbooks-staging'}else{'cost-tb-workbooks-production'}
+          $hostName=if($previewForm){'hrphqahroytajufkfkxg.supabase.co'}else{'qkduwopjxagzcdvzsddf.supabase.co'}
           $expected="/storage/v1/object/upload/sign/$bucket/$($tbScope.companyCode)/$($tbScope.fiscalYear)/$($tbScope.fiscalPeriod)/$($job.id)/$digestToStore.xlsx"
           if($upload.Scheme -cne 'https' -or $upload.Authority -cne $hostName -or $upload.UserInfo -or $upload.Fragment -or $upload.AbsolutePath -cne $expected -or -not $upload.Query.StartsWith('?token=')){throw 'Invalid workbook target.'}
           try {

@@ -13,7 +13,9 @@ export async function GET(req:NextRequest,ctx:{params:Promise<{id:string}>}){
   if(!validTbId(id))return reply({error:'Permintaan tidak ditemukan'},404);
   try{
     const row=await prisma.costTbAgentJob.findFirst({where:{id,requestedById:auth.user.uid,status:'REVIEW'},
-      select:{compactPacket:true,resultHash:true}});
+      select:{compactPacket:true,resultHash:true,summary:true}});
+    if((row?.summary as {simulationMode?:string}|null)?.simulationMode)
+      return reply({error:'Simulasi hanya tersedia sebagai Excel bertanda, bukan hasil olahan resmi.'},404);
     if(!row?.compactPacket||createHash('sha256').update(row.compactPacket).digest('hex')!==row.resultHash)
       return reply({error:'Hasil compact belum tersedia'},404);
     return new Response(row.compactPacket,{headers:{'Content-Type':'application/json','Content-Disposition':'attachment; filename="TB-compact.json"',

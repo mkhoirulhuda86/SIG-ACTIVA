@@ -85,15 +85,20 @@ async function main() {
       throw new Error('Lembar asli Adib CS SIG tidak tersedia; revisi tidak diterbitkan.');
     if(workbookRevision&&createHash('sha256').update(bytes).digest('hex')!==workbookRevision.sourceSha256)
       throw new Error('Excel sumber tidak cocok dengan arsip revisi.');
-    const packet=await calculateLocalTbWorkbook(bytes,manifest.desktopMaster,resume2000);
-    if(workbookRevision||reviseInJob){
-      const before=await calculateLocalTbWorkbook(bytes,{...manifest.desktopMaster,adjustments:[]},resume2000);
+    const hasNoGiForm=scope?.companyCode==='7000'&&needsForm===true&&formResume&&Object.hasOwn(formResume,'dmoNoProductionGi');
+    const noGiReceipt=manifest.dmoNoProductionGiVerifierReceipt;
+    if(Boolean(hasNoGiForm)!==Boolean(noGiReceipt))
+      throw new Error('Bukti revalidasi no-GI hanya boleh digunakan untuk form TB 7000 asli.');
+    const noGi=hasNoGiForm?{form:formResume,receipt:noGiReceipt}:undefined;
+    const packet=await calculateLocalTbWorkbook(bytes,manifest.desktopMaster,resume2000,noGi);
+    if(workbookRevision||reviseInJob||(noGi&&manifest.desktopMaster.adjustments.length)){
+      const before=await calculateLocalTbWorkbook(bytes,{...manifest.desktopMaster,adjustments:[]},resume2000,noGi);
       const partitions=manifest.desktopMaster.scope.companyCode==='7000'?
         partitionEmbedded7000Adjustments(XLSX.read(bytes,{type:'buffer',cellFormula:true}),manifest.desktopMaster,
           before.body.groupTotals.find(row=>row.group==='HPP')?.amount):
         {embedded:[],pending:manifest.desktopMaster.adjustments};
       const base=partitions.embedded.length?
-        await calculateLocalTbWorkbook(bytes,{...manifest.desktopMaster,adjustments:partitions.embedded}):before;
+        await calculateLocalTbWorkbook(bytes,{...manifest.desktopMaster,adjustments:partitions.embedded},false,noGi):before;
       // Always produce a separate revision artifact; if all corrections are
       // already present, the added summary is an audit with no pending deltas.
       const revised=buildRevisedWorkbook(bytes,{...manifest.desktopMaster,adjustments:partitions.pending},base.body,packet.body,

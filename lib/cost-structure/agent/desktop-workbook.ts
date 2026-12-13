@@ -1,3 +1,4 @@
+import {readTb7000VerifiedNoGiCoal} from './tb7000-no-gi-rendered';
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import * as XLSX from 'xlsx';
@@ -37,13 +38,15 @@ export function desktopMasterHashes(master: DesktopMaster) {
   };
 }
 
-export async function resolveLocalTbWorkbook(bytes:Uint8Array, master:DesktopMaster, nativeAdib2000=false) {
+export async function resolveLocalTbWorkbook(bytes:Uint8Array, master:DesktopMaster, nativeAdib2000=false,noGi?:{form:unknown;receipt:unknown}) {
   const scope=parseTbJobScope(master.scope);
   if (!scope || !Number.isSafeInteger(master.revision) || master.revision<1 ||
       !master.mappings.length || !master.coaDirectory.length) throw new Error('Mapping pack is missing or invalid.');
   if (bytes.length>50*1024*1024 || bytes[0]!==80 || bytes[1]!==75 ||
       !matchesNativeTbFiscalScope(bytes,scope)) throw new Error('SAP workbook fiscal header does not match the job.');
   if(nativeAdib2000&&scope.companyCode!=='2000')throw new Error('Native Adib profile requires company 2000.');
+  if(noGi&&scope.companyCode!=='7000')throw new Error('No-GI preview proof requires company 7000.');
+  const verifiedNoGiCoal=noGi?readTb7000VerifiedNoGiCoal(XLSX.read(bytes,{type:'buffer',cellFormula:true}),scope,noGi.form,noGi.receipt):undefined;
   const parsed=await parseWorkbook(bytes,scope.companyCode,{
     final7000FormulaReferences:true,
     ...(nativeAdib2000?{profile:'NATIVE_ADIB_2000'} as const:{}),
@@ -72,7 +75,7 @@ export async function resolveLocalTbWorkbook(bytes:Uint8Array, master:DesktopMas
   const adjustments=master.adjustments.map(a=>({...a,amount:new Prisma.Decimal(a.amount)}));
   let resolved:ResolvedEngineInput;
   if(scope.companyCode==='7000') {
-    const input=buildCompany7000Input({companyCode:'7000',fiscalPeriod:scope.fiscalPeriod,rows,mappings:master.mappings,natures:master.natures});
+    const input=buildCompany7000Input({companyCode:'7000',fiscalPeriod:scope.fiscalPeriod,verifiedNoGiCoal,rows,mappings:master.mappings,natures:master.natures});
     const native=readNative7000CoalBasis(XLSX.read(bytes,{type:'buffer',cellFormula:true}),scope,input.formulaDependencies.coalComponents);
     if(native)input.formulaDependencies.nativeCoalBasis=native;
     resolved={companyCode:'7000',input:{...input,adjustments}};
@@ -132,8 +135,8 @@ export async function resolveLocalTbWorkbook(bytes:Uint8Array, master:DesktopMas
   return {identity,resolved,audits};
 }
 
-export async function calculateLocalTbWorkbook(bytes:Uint8Array,master:DesktopMaster,nativeAdib2000=false){
-  const {identity,resolved,audits}=await resolveLocalTbWorkbook(bytes,master,nativeAdib2000);
+export async function calculateLocalTbWorkbook(bytes:Uint8Array,master:DesktopMaster,nativeAdib2000=false,noGi?:{form:unknown;receipt:unknown}){
+  const {identity,resolved,audits}=await resolveLocalTbWorkbook(bytes,master,nativeAdib2000,noGi);
   const built=computeDesktopCostPackage(identity,resolved,audits,master.coaDirectory);
   verifyDesktopCostPackage(built.packageJson,built.packageSha256,identity);
   return built;
