@@ -7,7 +7,7 @@ import { parseWorkbook } from '@/lib/cost-structure/parsers';
 import { costStructureStorage } from '@/lib/cost-structure/storage/supabase-storage';
 import { parseTbSourceMode, parseTbJobScope, TB_EXTRACT_KIND, type TbJobScope } from './tb-protocol';
 
-import { matchesProductionTbScope, productionTbArchiveConfig, tbScopeKey } from './tb-production-release';
+import { matchesProductionTbScope, tbRuntimeArchiveConfig, tbScopeKey } from './tb-production-release';
 
 import { selectablePairedTbScopes } from './tb-period-capability';
 
@@ -92,7 +92,7 @@ export async function tbHistory(tx:Queryable,id:string){
 
 export async function enqueueTb(id:string, actor:number, scope:TbJobScope){
   if(!matchesProductionTbScope(scope)||!tbEnabled())throw new AgentError('Tarikan SAP belum tersedia untuk company dan periode tersebut.',400);
-  if(productionTbArchiveConfig(process.env)?.deviceId!==id)throw new AgentError('Desktop Agent belum diizinkan.',403);
+  if(tbRuntimeArchiveConfig(process.env)?.deviceId!==id)throw new AgentError('Desktop Agent belum diizinkan.',403);
   return prisma.$transaction(async tx=>{
     const [paired]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices WHERE id=${id} AND "revokedAt" IS NULL FOR UPDATE`;
     if(!paired)throw new AgentError('Perangkat belum aktif.',409);

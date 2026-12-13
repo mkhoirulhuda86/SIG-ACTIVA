@@ -6,7 +6,7 @@ import CostStructureDashboard from '../cost-structure-dashboard';
 import { WorkspaceNavigation } from '@/components/cost-structure/workspace/navigation';
 import { periodLabel, formatIdr } from '@/components/cost-fluctuation/analysis/formatting';
 import { getActiveCostCompanies } from '@/lib/cost-structure/master-data';
-import { matchesProductionTbScope, productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
+import { matchesProductionTbScope, tbRuntimeArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
 import { isCostStructureAuthorized, verifyCostStructureReadSession } from '@/lib/cost-structure/auth';
 import { getSessionCookieName } from '@/lib/session';
 import { prisma } from '@/lib/prisma';
@@ -28,7 +28,7 @@ export default async function CostStructureUploadPage({ searchParams }: { search
   const canPrepare=!!user&&isCostStructureAuthorized(user.role,'PREPARE');
   const canReview=!!user&&isCostStructureAuthorized(user.role,'REVIEW');
   const canAdmin=!!user&&isCostStructureAuthorized(user.role,'ADMIN');
-  const archiveConfig=productionTbArchiveConfig(process.env);
+  const archiveConfig=tbRuntimeArchiveConfig(process.env);
   const agentEnabled=canPrepare&&!!archiveConfig;
   const agentDisabledReason=!canPrepare?'Akun ini tidak memiliki akses untuk meminta penarikan TB.':process.env.VERCEL_ENV==='preview'
     ?'Preview tidak mengirim job ke SAP Production. Penarikan nyata tersedia di menu Kelola TB pada Production.'

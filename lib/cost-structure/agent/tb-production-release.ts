@@ -115,3 +115,30 @@ export function productionTbArchiveConfig(env: Config) {
     return { origin, bucket: TB_PRODUCTION_STORAGE_BUCKET, access, deviceId };
   } catch { return null; }
 }
+
+const TB_STAGING_PROJECT = 'hrphqahroytajufkfkxg';
+const TB_STAGING_BUCKET = 'cost-tb-workbooks-staging';
+
+/** Isolated Preview validation only; cannot point to the production DB, token, or bucket. */
+export function tbRuntimeArchiveConfig(env: Config = process.env) {
+  if (env.VERCEL_ENV !== 'preview') return productionTbArchiveConfig(env);
+  if (env.COST_TB_MULTIPERIOD_STAGING_ENABLED !== 'true' ||
+      env.COST_TB_PRODUCTION_ENABLED === 'true' || env.COST_TB_PRODUCTION_ARCHIVE_ACCESS) return null;
+  const ref = TB_STAGING_PROJECT;
+  const bucket = TB_STAGING_BUCKET;
+  const deviceId = env.COST_TB_STAGING_DEVICE_ID ?? '';
+  const access = env.COST_TB_STAGING_ARCHIVE_ACCESS ?? '';
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(deviceId) ||
+      !/^[a-f0-9]{64}$/.test(access) || env.COST_TB_STAGING_ARCHIVE_BUCKET !== bucket) return null;
+  try {
+    const origin = `https://${ref}.supabase.co`;
+    const storage = new URL(env.SUPABASE_URL ?? '');
+    const db = new URL(env.DATABASE_URL ?? '');
+    const user = decodeURIComponent(db.username);
+    const correctDb = (db.hostname === `db.${ref}.supabase.co` && user === 'postgres') ||
+      (/^aws-[0-9]+-ap-southeast-1\.pooler\.supabase\.com$/i.test(db.hostname) && user.endsWith(`.${ref}`));
+    if (storage.href !== origin + '/' || !correctDb || !['postgresql:', 'postgres:'].includes(db.protocol) ||
+        !db.password || db.pathname !== '/postgres' || db.hash || env.COST_TB_PREVIEW_DATABASE_URL) return null;
+    return { origin, bucket, deviceId, access };
+  } catch { return null; }
+}

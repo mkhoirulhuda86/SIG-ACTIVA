@@ -1,6 +1,6 @@
 import 'server-only';
 import { AgentError } from '@/lib/hpp/agent-server';
-import { productionTbArchiveConfig } from './tb-production-release';
+import { tbRuntimeArchiveConfig } from './tb-production-release';
 import { parseTbJobScope, type TbJobScope } from './tb-protocol';
 
 
@@ -8,7 +8,7 @@ const MAX = 25 * 1024 * 1024;
 const hex = /^[a-f0-9]{64}$/;
 
 export function archiveTbEnabled() {
-  return productionTbArchiveConfig(process.env) !== null;
+  return tbRuntimeArchiveConfig(process.env) !== null;
 }
 
 export function tbArchivePath(scope: TbJobScope, id: string, digest: string) {
@@ -18,7 +18,7 @@ export function tbArchivePath(scope: TbJobScope, id: string, digest: string) {
 }
 
 async function archive(action: 'upload'|'download'|'verify', path: string) {
-  const config = productionTbArchiveConfig(process.env);
+  const config = tbRuntimeArchiveConfig(process.env);
   if (!config) throw new AgentError('Arsip TB production belum dikonfigurasi.',503);
   const res=await fetch(config.origin+'/functions/v1/tb-production-workbooks',{
     method:'POST', headers:{'Content-Type':'application/json','x-tb-archive-access':config.access},
@@ -30,7 +30,7 @@ async function archive(action: 'upload'|'download'|'verify', path: string) {
 }
 
 function signed(raw: unknown, action: 'sign'|'upload/sign', path: string) {
-  const config = productionTbArchiveConfig(process.env);
+  const config = tbRuntimeArchiveConfig(process.env);
   if (!config || typeof raw !== 'string' || !raw) throw new AgentError('Tautan workbook tidak tersedia.', 502);
   const url=new URL(raw);
   if (url.origin!==config.origin||url.username||url.password||url.hash||

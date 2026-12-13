@@ -1,14 +1,14 @@
 import type { NextRequest } from 'next/server';
 import { requireCostStructurePrepare } from '@/lib/cost-structure/auth';
 import { enqueueTb,tbEnabled,tbHistory,validTbId } from '@/lib/cost-structure/agent/tb-queue';
-import { productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
+import { tbRuntimeArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
 import { selectablePairedTbScopes } from '@/lib/cost-structure/agent/tb-period-capability';
 import { parseTbJobScope } from '@/lib/cost-structure/agent/tb-protocol';
 import { body,fail,reply } from '@/lib/hpp/agent-server';
 import { prisma } from '@/lib/prisma';
 
 export async function GET(request:NextRequest){
-  const config=productionTbArchiveConfig(process.env);
+  const config=tbRuntimeArchiveConfig(process.env);
   if(!config||!tbEnabled())return reply({error:'Sinkronisasi TB belum aktif'},404);
   const auth=await requireCostStructurePrepare(request);
   if('error' in auth)return auth.error;
@@ -25,7 +25,7 @@ export async function GET(request:NextRequest){
   try { return reply({items:await tbHistory(prisma,id)}); } catch(e){return fail(e);}
 }
 export async function POST(request:NextRequest){
-  const config=productionTbArchiveConfig(process.env);
+  const config=tbRuntimeArchiveConfig(process.env);
   if(!config||!tbEnabled())return reply({error:'Sinkronisasi TB belum aktif'},404);
   const auth=await requireCostStructurePrepare(request);
   if('error' in auth)return auth.error;

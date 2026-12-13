@@ -7,14 +7,14 @@ import { desktopMasterHashes, type DesktopMaster } from './desktop-workbook';
 import { loadDesktopMaster } from './desktop-master';
 import { compareTbToActive } from './tb-active-comparison';
 import { tbArchivePath } from './tb-archive';
-import { matchesProductionTbScope, productionTbArchiveConfig, tbScopeKey } from './tb-production-release';
+import { matchesProductionTbScope, tbRuntimeArchiveConfig, tbScopeKey } from './tb-production-release';
 
 const digestPattern = /^[a-f0-9]{64}$/;
 type Plan = DesktopMaster & { workbookRevision?: { baseId: string; sourceSha256: string } };
 type Archive = { sha256: string; size: number; sourceWithSeparateAdjustments?: boolean };
 
 export async function acceptTbReview(id: string, actorId: number, replace?:{runId:number;uploadId:number}) {
-  const config = productionTbArchiveConfig(process.env);
+  const config = tbRuntimeArchiveConfig(process.env);
   if (!config) throw new AgentError('Sinkronisasi TB belum aktif.',404);
   return prisma.$transaction(async tx => {
     const [job]=await tx.$queryRaw<{companyCode:'7000'|'2000';fiscalYear:number;fiscalPeriod:number;compactPlan:Plan|null;
@@ -108,7 +108,7 @@ export async function acceptTbReview(id: string, actorId: number, replace?:{runI
 }
 
 export async function keepActiveTbReview(id:string,actorId:number,expected:{runId:number;uploadId:number}){
-  const cfg=productionTbArchiveConfig(process.env);
+  const cfg=tbRuntimeArchiveConfig(process.env);
   if(!cfg)throw new AgentError('Sinkronisasi TB belum aktif.',404);
   return prisma.$transaction(async tx=>{
     const [job]=await tx.$queryRaw<{compactPlan:Plan|null; summary:{comparison?:{disposition:string;runId:number;uploadId:number};comparisonDecision?:string;sourceMode?:string}|null}[]>`

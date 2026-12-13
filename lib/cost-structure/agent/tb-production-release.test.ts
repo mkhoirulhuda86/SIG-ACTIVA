@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { advertisedProductionTbCompanies, advertisedProductionTbScopes, availableProductionTbScopes, matchesProductionTbScope, productionTbArchiveConfig, productionTbScopes, TB_PRODUCTION_SCOPE } from './tb-production-release';
+import { advertisedProductionTbCompanies, advertisedProductionTbScopes, availableProductionTbScopes, matchesProductionTbScope, productionTbArchiveConfig, productionTbScopes, tbRuntimeArchiveConfig, TB_PRODUCTION_SCOPE } from './tb-production-release';
 
 const ref = 'qkduwopjxagzcdvzsddf';
 const stage = 'hrphqahroytajufkfkxg';
@@ -26,6 +26,27 @@ test('explicit production release uses only the pinned production database and a
     { COST_TB_PRODUCTION_ARCHIVE_BUCKET:'cost-tb-workbooks-preview' },
     { COST_TB_PRODUCTION_ARCHIVE_ACCESS:'' },
   ]) assert.equal(productionTbArchiveConfig({ ...config, ...override }), null);
+});
+
+test('Preview is pinned to a separate staging database and private archive', () => {
+  const stageEnv = {
+    VERCEL_ENV: 'preview',
+    COST_TB_MULTIPERIOD_STAGING_ENABLED: 'true',
+    COST_TB_STAGING_DEVICE_ID: config.COST_TB_PRODUCTION_DEVICE_ID,
+    COST_TB_STAGING_ARCHIVE_ACCESS: 'b'.repeat(64),
+    COST_TB_STAGING_ARCHIVE_BUCKET: 'cost-tb-workbooks-staging',
+    SUPABASE_URL: `https://${stage}.supabase.co`,
+    DATABASE_URL: config.DATABASE_URL.replace(ref,stage),
+  };
+  assert.equal(tbRuntimeArchiveConfig(stageEnv)?.bucket, 'cost-tb-workbooks-staging');
+  assert.equal(tbRuntimeArchiveConfig(config)?.bucket, 'cost-tb-workbooks-production');
+  for (const override of [
+    {COST_TB_MULTIPERIOD_STAGING_ENABLED:'false'},
+    {COST_TB_PRODUCTION_ENABLED:'true'}, {COST_TB_PRODUCTION_ARCHIVE_ACCESS:'c'.repeat(64)},
+    {COST_TB_STAGING_ARCHIVE_BUCKET:config.COST_TB_PRODUCTION_ARCHIVE_BUCKET},
+    {SUPABASE_URL:config.SUPABASE_URL}, {DATABASE_URL:config.DATABASE_URL},
+    {COST_TB_STAGING_ARCHIVE_ACCESS:''}, {VERCEL_ENV:'production'},
+  ]) assert.equal(tbRuntimeArchiveConfig({...stageEnv,...override}),null);
 });
 
 test('release scope is only the approved November 2026 company 7000 run', () => {

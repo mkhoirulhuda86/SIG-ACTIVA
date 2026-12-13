@@ -1,16 +1,21 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 
-const origin = 'https://qkduwopjxagzcdvzsddf.supabase.co';
-const bucket = 'cost-tb-workbooks-production';
-const storageApi = origin + '/storage/v1';
+const partitions = new Map([
+  ['production', {origin:'https://qkduwopjxagzcdvzsddf.supabase.co',bucket:'cost-tb-workbooks-production'}],
+  ['staging', {origin:'https://hrphqahroytajufkfkxg.supabase.co',bucket:'cost-tb-workbooks-staging'}],
+]);
 const maxBytes = 25 * 1024 * 1024;
 const hex = /^[a-f0-9]{64}$/;
 const pathFormat = /^(?:2000|7000)\/(?:20[0-9]{2}|2100)\/(?:[1-9]|1[0-2])\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/([a-f0-9]{64})\.xlsx$/;
 const response = (data, status = 200) => Response.json(data, {status,headers:{'Cache-Control':'no-store'}});
 const digest = value => createHash('sha256').update(value).digest();
 
-export function makeWorkbookArchiveHandler({ accessDigest, storageKey, request = globalThis.fetch }) {
+export function makeWorkbookArchiveHandler({ accessDigest, storageKey, partition = 'production', request = globalThis.fetch }) {
+  const config=partitions.get(partition);
+  if(!config)return async ()=>response({error:'Storage unavailable'},503);
+  const {origin,bucket}=config;
+  const storageApi=origin+'/storage/v1';
   const vault = (path, init = {}) => request(storageApi + path, {
     ...init, cache:'no-store', redirect:'error', signal:AbortSignal.timeout(10000),
     headers:{apikey:storageKey, ...(!storageKey.startsWith('sb_secret_')?{authorization:'Bearer '+storageKey}:{}),...init.headers},

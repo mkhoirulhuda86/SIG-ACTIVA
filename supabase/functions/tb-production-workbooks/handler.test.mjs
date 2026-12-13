@@ -58,3 +58,22 @@ test('non-November archive uses only its exact private company/year/month path',
  }});
  assert.deepEqual(await (await handler(req('verify',target))).json(),{size:bytes.length});
 });
+
+test('staging archive never signs or reads from the production storage origin',async()=>{
+ const stageOrigin='https://hrphqahroytajufkfkxg.supabase.co';
+ const stageBucket='cost-tb-workbooks-staging';
+ const october=path.replace('/11/','/10/');
+ let read=false;
+ const handler=makeWorkbookArchiveHandler({partition:'staging',accessDigest:hash(access),storageKey:'sb_secret_stage_test',request:(url)=>{
+  assert.ok(url.startsWith(stageOrigin+'/storage/v1/'));
+  const expected=stageOrigin+'/storage/v1/object/authenticated/'+stageBucket+'/'+october;
+  if(url===expected){read=true;return new Response(bytes);}
+  assert.equal(url,stageOrigin+'/storage/v1/object/sign/'+stageBucket+'/'+october);
+  return Response.json({signedURL:origin+'/storage/v1/object/sign/'+bucket+'/'+october+'?token=unit'});
+ }});
+ assert.deepEqual(await (await handler(req('verify',october))).json(),{size:bytes.length});
+ assert.equal(read,true);
+ assert.equal((await handler(req('download',october))).status,502);
+ const unknown=makeWorkbookArchiveHandler({partition:'unknown',accessDigest:hash(access),storageKey:'sb_secret_stage_test',request:()=>assert.fail('Must never reach storage')});
+ assert.equal((await unknown(req('verify',october))).status,503);
+});

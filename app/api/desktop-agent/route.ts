@@ -10,7 +10,7 @@ import {AUTO_FILL_NOTE} from '@/lib/hpp/agent-history';
 import {actualConfig,actualDesktopHistory,actualDesktopState} from '@/lib/settlement/actual-queue';
 import { claimTb, handleTbAgent, tbHistory, tbRevisionEnabled, tbState } from '@/lib/cost-structure/agent/tb-queue';
 import { TB_EXTRACT_KIND } from '@/lib/cost-structure/agent/tb-protocol';
-import { advertisedProductionTbScopes, productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
+import { advertisedProductionTbScopes, tbRuntimeArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
 import { desktopQueueDecision } from '@/lib/cost-structure/agent/tb-queue-order';
 import {scopeSettlementDevice} from '@/lib/settlement/actual-device-policy';
 import type { Prisma } from '@prisma/client';
@@ -23,7 +23,7 @@ export async function POST(req:NextRequest){
   const id=await device(req), b=await body(req);
   if(b.protocol!==1)throw new AgentError('Unsupported protocol',400);
   const now=new Date();
-  const tb=productionTbArchiveConfig(process.env)?.deviceId===id;
+  const tb=tbRuntimeArchiveConfig(process.env)?.deviceId===id;
   const tbScopes=tb ? advertisedProductionTbScopes(b,process.env,now) : [];
   const tbCapable=tb&&b.tbCapable===true&&b.tbCompactCapable===true&&b.tbArchiveCapable===true&&tbScopes.length>0;
   const tbRevisionCapable=tbCapable&&tbRevisionEnabled()&&b.tbRevisionCapable===true;
