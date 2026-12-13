@@ -1,5 +1,6 @@
 'use client';
 
+import { signedChartColor } from '@/lib/ui/financial-chart-palette';
 import { useState, useMemo, useCallback, useEffect, useRef, useDeferredValue } from 'react';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
 import dynamic from 'next/dynamic';
@@ -657,8 +658,10 @@ function TrendChart({ data }: { data: { label: string; value: number }[] }) {
         return (
           <g key={i}>
             {showDot && (
-              <circle cx={toX(i)} cy={toY(d.value)} r={2.5} fill="#2563eb" stroke="white" strokeWidth={1}
-                style={{ opacity: 0, animation: `fadeInDot 0.3s ease ${0.8 + i * 0.02}s forwards` }} />
+              <circle cx={toX(i)} cy={toY(d.value)} r={2.5} fill={signedChartColor(d.value)} stroke="white" strokeWidth={1}
+                style={{ opacity: 0, animation: `fadeInDot 0.3s ease ${0.8 + i * 0.02}s forwards` }}>
+                <title>{d.label} · {fmtCompact(d.value)}</title>
+              </circle>
             )}
             {showLabel && (
               <text x={toX(i)} y={H - 2} textAnchor="middle" fill="#94a3b8" fontSize={7}>
@@ -1920,7 +1923,7 @@ export default function DetailAkunFluktuasiPage() {
                             <p className="text-xs font-semibold text-slate-800">{row.klasifikasi}</p>
                             <Badge
                               variant="outline"
-                              className={`h-5 text-[10px] ${row.delta >= 0 ? 'border-emerald-200 text-emerald-700 bg-emerald-50' : 'border-rose-200 text-rose-700 bg-rose-50'}`}
+                              className={`h-5 text-[10px] ${row.delta > 0 ? 'border-emerald-200 text-emerald-700 bg-emerald-50' : row.delta < 0 ? 'border-red-200 text-red-700 bg-red-50' : 'border-slate-200 text-slate-600 bg-slate-50'}`}
                             >
                               {row.delta >= 0 ? 'Naik' : 'Turun'} {fmtCompact(Math.abs(row.delta))}
                             </Badge>

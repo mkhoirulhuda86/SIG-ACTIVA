@@ -12,6 +12,7 @@ import { Separator } from './components/ui/separator';
 import { cn } from '@/lib/utils';
 import MetricCard from './components/MetricCard';
 import RekonsiliasiCard from './components/RekonsiliasiCard';
+import { signedChartColor } from '@/lib/ui/financial-chart-palette';
 import SimpleBarChart from './components/SimpleBarChart';
 import DonutChart from './components/DonutChart';
 import StatusCard from './components/StatusCard';
@@ -667,7 +668,7 @@ export default function DashboardPage() {
 
                   {/* Fluktuasi charts */}
                   <div className="dashboard-section grid grid-cols-1 xl:grid-cols-2 gap-4 min-w-0">
-                    <SimpleBarChart data={fluktuasiByKlasifikasiData} title="Top 5 Fluktuasi (Berdasarkan Klasifikasi)" color="#7c3aed" />
+                    <SimpleBarChart data={fluktuasiByKlasifikasiData} title="Top 5 Fluktuasi (Berdasarkan Klasifikasi)" signed />
 
                     {/* Trend 6 periode — bars animated by GSAP */}
                     <Card>
@@ -688,18 +689,14 @@ export default function DashboardPage() {
                                       <span className={cn('trend-label font-medium', isLast ? 'text-primary' : 'text-muted-foreground')}>
                                         {periodeToLabel(p.periode)}
                                       </span>
-                                      <span className={cn('trend-value font-semibold', p.value < 0 ? 'text-green-600' : 'text-destructive')}>
+                                      <span className={cn('trend-value font-semibold', p.value < 0 ? 'text-red-700' : p.value > 0 ? 'text-emerald-700' : 'text-muted-foreground')}>
                                         {p.value > 0 ? '+' : ''}{fmtCompact(p.value)}
                                       </span>
                                     </div>
                                     <div className="trend-track h-5 bg-muted rounded-full overflow-hidden">
                                       <div
-                                        className={cn('trend-bar h-full rounded-full', {
-                                          'bg-primary':         isLast,
-                                          'bg-green-400':      !isLast && p.value < 0,
-                                          'bg-destructive/70': !isLast && p.value >= 0,
-                                        })}
-                                        style={{ width: `${pct}%` }}
+                                        className="trend-bar h-full rounded-full"
+                                        style={{ width: `${pct}%`, backgroundColor: signedChartColor(p.value) }}
                                       />
                                     </div>
                                   </div>

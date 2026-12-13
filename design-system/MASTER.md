@@ -10,3 +10,25 @@ Project-specific overlay for UI/UX Pro Max. Initial policy baseline, not generat
 - Responsive desktop/mobile, keyboard navigation, visible focus, accessible contrast, non-color-only statuses and reduced motion. Do not rely on hover alone.
 - Target existing workflow response times of at most 10 seconds; measure performance and report exceptions. Avoid needless dependencies and animation.
 - Page overrides under `design-system/pages/` may supplement this master but never override accounting or security controls.
+
+## Approved chart palette
+
+Use the visual style of the initial UI/UX Preview (commit `f5b1b431`) and
+the existing SIG identity across the application. Corporate red stays the
+primary brand accent; it is not the default color for every chart series or
+card. Reuse the named palette in `lib/ui/financial-chart-palette.ts` when an
+SVG or chart library needs a concrete value.
+
+- **Signed amount:** negative is SIG red, positive is emerald green, and
+  zero is neutral. Always display a signed amount or descriptive label;
+  green/red shows the sign and does not judge whether the result is good or
+  bad. No-data remains missing, never an artificial zero.
+- **Category or series:** choose stable distinct series colors from blue,
+  teal/emerald, violet, amber, or indigo. Add labeled keys, line styles or
+  direct labels where helpful; values in a single series need not all be red.
+  Do not recolor a known named series between filters just to add variety.
+- **Operational status:** reserve red for errors/actionable exceptions,
+  green for verified completion, amber for warnings, and blue/neutral for
+  in-progress or informational states. Status is carried by its label as well.
+  Never invent or show an unverified journal status as a measured dashboard
+  value. Retain existing role and accounting semantics.

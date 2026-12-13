@@ -8,6 +8,10 @@ import type { ComparisonType } from '@/lib/cost-fluctuation/analysis/types';
 import { trendDriversByDirection } from '@/lib/cost-fluctuation/ui/trend-display';
 import type { TrendMetric, TrendNote, TrendPoint } from '@/lib/cost-fluctuation/ui/trend';
 
+import { chartSeriesColors } from '@/lib/ui/financial-chart-palette';
+
+const series=chartSeriesColors();
+const metricColor:Record<TrendMetric,string>={TOTAL:series[0],HPP:series[1],ADUM:series[2],PASAR:series[3]};
 const labels:Record<TrendMetric,string>={TOTAL:'Total biaya',HPP:'HPP',ADUM:'ADUM',PASAR:'PASAR'};
 const monthLabel=(month:TrendPoint)=>periodLabel(month.fiscalYear,month.fiscalPeriod);
 const bn=(v:number)=>new Intl.NumberFormat('id-ID',{maximumFractionDigits:1}).format(v/1e9);
@@ -37,6 +41,7 @@ export function CostTrendChart({ months, period, comparison, basis, notesAvailab
   const [metric,setMetric]=useState<TrendMetric>('TOTAL');
   const [activeId,setActiveId]=useState<number|null>(null);
   const [cache,setCache]=useState<Record<string,TrendPoint['notes']|'failed'>>({});
+  const lineColor=metricColor[metric];
   const usable=months.filter(month=>month.amounts[metric]!==null);
   const current=usable.find(month=>month.id===activeId)??usable.at(-1);
   const extent=usable.map(month=>Number(month.amounts[metric]));
@@ -72,12 +77,12 @@ export function CostTrendChart({ months, period, comparison, basis, notesAvailab
       <div><h2 id="trend-title" className="font-semibold">Tren biaya 12 bulan</h2><p className="text-xs text-muted-foreground">{basisLabels[basis]} · Rp miliar (M) · arahkan kursor atau ketuk titik untuk melihat rincian</p></div>
       <div role="group" aria-label="Jenis biaya pada tren" className="flex flex-wrap gap-1">
         {(Object.keys(labels) as TrendMetric[]).filter(key=>key!=='HPP'||period.companyCode!=='2000').map(key=><button type="button" key={key} aria-pressed={metric===key} onClick={()=>setMetric(key)}
-          className={`rounded-md border px-2.5 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-primary ${metric===key?'border-primary/50 bg-primary/10 text-primary':'border-border hover:bg-muted'}`}>{labels[key]}</button>)}
+          className={`rounded-md border px-2.5 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-primary ${metric===key?'border-primary/50 bg-primary/10 text-primary':'border-border hover:bg-muted'}`}><span className="mr-1.5 inline-block size-2 rounded-full" style={{backgroundColor:metricColor[key]}} aria-hidden="true"/>{labels[key]}</button>)}
       </div>
     </div>
     {!usable.length?<p className="rounded-md bg-muted p-4 text-sm text-muted-foreground">Belum ada nilai bulanan {labels[metric]} yang dapat ditampilkan.</p>:<div className="overflow-x-auto"><svg viewBox="0 0 730 174" className="w-full min-w-[580px]" role="group" aria-label={`Grafik tren ${labels[metric]}`}>
       {[minimum,(minimum+maximum)/2,maximum].filter((v,i,a)=>a.indexOf(v)===i).map(v=><g key={v}><line x1="58" x2="702" y1={y(v)} y2={y(v)} className="stroke-border" strokeDasharray="4 4"/><text x="50" y={y(v)+4} textAnchor="end" className="fill-muted-foreground text-[10px]">{bn(v)}</text></g>)}
-      {months.slice(1).map((month,index)=>{const value=month.amounts[metric], previous=months[index].amounts[metric];return value!==null&&previous!==null?<line key={month.fiscalYear+'-'+month.fiscalPeriod} x1={x(index)} y1={y(Number(previous))} x2={x(index+1)} y2={y(Number(value))} stroke="#367687" strokeWidth="2.5"/>:null;})}
+      {months.slice(1).map((month,index)=>{const value=month.amounts[metric], previous=months[index].amounts[metric];return value!==null&&previous!==null?<line key={month.fiscalYear+'-'+month.fiscalPeriod} x1={x(index)} y1={y(Number(previous))} x2={x(index+1)} y2={y(Number(value))} stroke={lineColor} strokeWidth="2.5"/>:null;})}
       {months.map((month,i)=>{
         const amount=month.amounts[metric], id=month.id;
         return <g key={month.fiscalYear+'-'+month.fiscalPeriod}>
@@ -87,7 +92,7 @@ export function CostTrendChart({ months, period, comparison, basis, notesAvailab
             onMouseEnter={()=>setActiveId(id)} onFocus={()=>setActiveId(id)} onClick={()=>setActiveId(id)}
             onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();setActiveId(id);}}}>
             <circle cx={x(i)} cy={y(Number(amount))} r="14" fill="transparent"/>
-            <circle cx={x(i)} cy={y(Number(amount))} r={id===current?.id?6:4.5} fill={id===current?.id?'#bd233b':'#367687'} className="group-focus-visible:stroke-foreground group-focus-visible:stroke-2"/>
+            <circle cx={x(i)} cy={y(Number(amount))} r={id===current?.id?6:4.5} fill={lineColor} className="group-focus-visible:stroke-foreground group-focus-visible:stroke-2"/>
           </g>:<text x={x(i)} y="137" textAnchor="middle" className="fill-muted-foreground text-[12px]"><title>{monthLabel(month)}: belum tersedia</title>·</text>}
         </g>;
       })}

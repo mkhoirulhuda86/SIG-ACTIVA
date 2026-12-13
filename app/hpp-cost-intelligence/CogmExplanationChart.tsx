@@ -4,8 +4,11 @@ import { MessageSquare, Pencil, Loader2, X } from 'lucide-react';
 import { fmt, months, delta, pct, type HppRow } from './model';
 import { monthRevision, needsReview, type HppExplanation, type PeriodRevision } from '@/lib/hpp/explanations';
 
+import { chartSeriesColors } from '@/lib/ui/financial-chart-palette';
+
+const series=chartSeriesColors();
 const button='inline-flex min-h-9 items-center justify-center gap-1.5 rounded-md border border-border bg-background px-3 py-2 text-xs font-semibold transition-colors hover:bg-muted disabled:opacity-50';
-const blue='#2878a7';
+const blue=series[0];
 export default function CogmExplanationChart({row,year,current,base,enabled,periods}:{row:HppRow;year:number|null;current:number;base:number;enabled:boolean;periods:PeriodRevision[]}) {
   const [notes,setNotes]=useState<HppExplanation[]>([]);
   const [canEdit,setCanEdit]=useState(false);
@@ -80,7 +83,7 @@ export default function CogmExplanationChart({row,year,current,base,enabled,peri
         {months.map((m,i)=>{const v=values[i],prev=values[i-1],n=getNote(i);return <g key={m}>
           <text x={x(i)} y={H-10} textAnchor="middle" fontSize="11" fill="#687c8b" fontWeight={i===current||i===hover?700:400}>{m}</text>
           {v!==null&&<>{i>0&&prev!==null&&<line x1={x(i-1)} y1={y(prev)} x2={x(i)} y2={y(v)} stroke={blue} strokeWidth="2.3"/>}<circle cx={x(i)} cy={y(v)} r={i===current||i===hover?5:3.5} fill={blue} stroke="white" strokeWidth="1.4"/>
-          {n&&<g transform={'translate('+(x(i)-5)+','+Math.max(2,y(v)-18)+')'}><path d="M0 0h10v7H5l-3 3V7H0z" fill={needsReview(n,periods)?'#b7791f':blue}/></g>}</>}
+          {n&&<g transform={'translate('+(x(i)-5)+','+Math.max(2,y(v)-18)+')'}><path d="M0 0h10v7H5l-3 3V7H0z" fill={needsReview(n,periods)?series[3]:blue}/></g>}</>}
         </g>;})}
         {months.map((m,i)=><rect key={m} x={x(i)-(W-L-R)/22} y={T} width={(W-L-R)/11} height={H-T} fill="transparent" className="cursor-pointer focus-visible:outline focus-visible:outline-2" tabIndex={0} role="button" aria-label={m+' '+year+' COGM '+fmt(values[i],2)+', Delivery quantity '+fmt(row.q[i],3)+(getNote(i)?', '+getNote(i)!.explanation:'')} onPointerEnter={()=>highlight(i)} onFocus={()=>highlight(i)} onBlur={()=>setHover(null)} onClick={e=>{highlight(i);if(e.detail===0||window.matchMedia('(hover: hover) and (pointer: fine)').matches){if(editable&&available(i))openEditor(i);else if(getNote(i))openReader(i);}}} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();highlight(i);if(editable&&available(i))openEditor(i);else if(getNote(i))openReader(i);}if(e.key==='Escape')setHover(null);}}/>)}
       </svg>

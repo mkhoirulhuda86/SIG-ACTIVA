@@ -156,11 +156,10 @@ const fmtParetoShare = (value: number) => `${(value * 100).toLocaleString('id-ID
 const fmtMovementCompact = (value: number) => `${value > 0 ? '+' : ''}${fmtCompactAmount(value)}`;
 const fmtMovementFull = (value: number) => `${value > 0 ? '+' : ''}${fmtFullAmount(value)}`;
 
-const percentTone = (classification: ClassificationKey, value: number | null) => {
-  if (value === null || value === 0) return 'text-slate-500';
-  if (classification === 'beban-bunga') return value > 0 ? 'text-[#cf4654]' : 'text-[#178565]';
-  return value > 0 ? 'text-[#178565]' : 'text-[#cf4654]';
-};
+// Sign conveys direction only; it is not a verdict on financial performance.
+const signedTone = (value: number | null) =>
+  value === null || !Number.isFinite(value) || value === 0 ? 'text-slate-600'
+    : value > 0 ? 'text-emerald-700' : 'text-red-700';
 
 function LoadingState() {
   return (
@@ -174,12 +173,10 @@ function LoadingState() {
 }
 
 function ActivityCard({
-  classification,
   activity,
   data,
   onOpen,
 }: {
-  classification: ClassificationKey;
   activity: ActivityKey;
   data: ActivityData;
   onOpen: () => void;
@@ -212,13 +209,13 @@ function ActivityCard({
           <div className="mt-[11px] grid grid-cols-[1fr_.9fr] items-end gap-3">
             <div>
               <div className="text-[8px] font-extrabold uppercase text-[#8292a1]">{meta.pct}</div>
-              <div className={`mt-1 text-[30px] font-black leading-none tracking-[-0.04em] ${percentTone(classification, data.kpi.percent)}`}>
+              <div className={`mt-1 text-[30px] font-black leading-none tracking-[-0.04em] ${signedTone(data.kpi.percent)}`}>
                 {fmtPercent(data.kpi.percent)}
               </div>
             </div>
             <div className="text-right">
               <div className="text-[8px] font-extrabold uppercase text-[#8292a1]">{meta.movement}</div>
-              <div className="mt-[6px] whitespace-nowrap text-[16px] font-black text-[#17324a]">{fmtMovementCompact(data.kpi.movement)}</div>
+              <div className={`mt-[6px] whitespace-nowrap text-[16px] font-black ${signedTone(data.kpi.movement)}`}>{fmtMovementCompact(data.kpi.movement)}</div>
             </div>
           </div>
 
@@ -402,7 +399,7 @@ export default function DashboardResumeFluktuasiPage() {
                 const kpiCards = [
                   { label: meta.current, value: fmtFullAmount(total.current), tone: 'border-[#c8dff2] from-[#edf6fd] to-[#eaf3fb]', line: 'bg-[#2f80d0]', percent: false },
                   { label: meta.previous, value: fmtFullAmount(total.previous), tone: 'border-[#c9e4d9] from-[#eef9f5] to-[#eaf6f1]', line: 'bg-[#1d9a78]', percent: false },
-                  { label: meta.movement, value: fmtMovementFull(total.movement), tone: 'border-[#ecd5ab] from-[#fff7ea] to-[#fff3df]', line: 'bg-[#c88a2b]', percent: false },
+                  { label: meta.movement, value: fmtMovementFull(total.movement), tone: 'border-[#ecd5ab] from-[#fff7ea] to-[#fff3df]', line: 'bg-[#c88a2b]', percent: false, signed: total.movement },
                   { label: meta.pct, value: fmtPercent(total.percent), tone: 'border-[#d9cdef] from-[#f5f0fd] to-[#f1ebfb]', line: 'bg-[#7657c8]', percent: true },
                 ];
 
@@ -460,7 +457,7 @@ export default function DashboardResumeFluktuasiPage() {
                         <div key={item.label} className={`relative overflow-hidden rounded-[16px] border bg-gradient-to-b px-[15px] py-[13px] shadow-[0_7px_18px_rgba(32,58,82,0.06)] ${item.tone}`}>
                           <span className={`absolute inset-x-0 top-0 h-1 ${item.line}`} />
                           <span className="block text-[8px] font-black uppercase tracking-[0.03em] text-[#6f8295]">{item.label}</span>
-                          <strong className={`mt-[7px] block truncate text-[18px] font-black tracking-[-0.015em] ${item.percent ? percentTone(active.key, total.percent) : 'text-[#17324a]'}`}>
+                          <strong className={`mt-[7px] block truncate text-[18px] font-black tracking-[-0.015em] ${item.percent ? signedTone(total.percent) : item.signed !== undefined ? signedTone(item.signed) : 'text-[#17324a]'}`}>
                             {item.value}
                           </strong>
                         </div>
@@ -503,8 +500,8 @@ export default function DashboardResumeFluktuasiPage() {
                                 <td className="max-w-[310px] truncate border-b border-[#eef2f5] px-[9px] py-[11px] text-left text-slate-600" title={row.description}>{row.description}</td>
                                 <td className="border-b border-[#eef2f5] px-[9px] py-[11px] text-right tabular-nums text-slate-800">{fmtFullAmount(row.previous)}</td>
                                 <td className="border-b border-[#eef2f5] px-[9px] py-[11px] text-right tabular-nums text-slate-800">{fmtFullAmount(row.current)}</td>
-                                <td className="border-b border-[#eef2f5] px-[9px] py-[11px] text-right tabular-nums text-slate-800">{fmtMovementFull(row.movement)}</td>
-                                <td className={`border-b border-[#eef2f5] px-[9px] py-[11px] text-right font-black tabular-nums ${percentTone(active.key, row.percent)}`}>{fmtPercent(row.percent)}</td>
+                                <td className={`border-b border-[#eef2f5] px-[9px] py-[11px] text-right tabular-nums ${signedTone(row.movement)}`}>{fmtMovementFull(row.movement)}</td>
+                                <td className={`border-b border-[#eef2f5] px-[9px] py-[11px] text-right font-black tabular-nums ${signedTone(row.percent)}`}>{fmtPercent(row.percent)}</td>
                               </tr>
                             ))}
                             {visibleRows.length === 0 && <tr><td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500">Account atau Description tidak ditemukan.</td></tr>}
@@ -513,8 +510,8 @@ export default function DashboardResumeFluktuasiPage() {
                               <td className="px-[9px] py-[11px] text-left">TOTAL</td>
                               <td className="px-[9px] py-[11px] text-right tabular-nums">{fmtFullAmount(total.previous)}</td>
                               <td className="px-[9px] py-[11px] text-right tabular-nums">{fmtFullAmount(total.current)}</td>
-                              <td className="px-[9px] py-[11px] text-right tabular-nums">{fmtMovementFull(total.movement)}</td>
-                              <td className={`px-[9px] py-[11px] text-right tabular-nums ${percentTone(active.key, total.percent)}`}>{fmtPercent(total.percent)}</td>
+                              <td className={`px-[9px] py-[11px] text-right tabular-nums ${signedTone(total.movement)}`}>{fmtMovementFull(total.movement)}</td>
+                              <td className={`px-[9px] py-[11px] text-right tabular-nums ${signedTone(total.percent)}`}>{fmtPercent(total.percent)}</td>
                             </tr>
                           </tbody>
                         </table>
@@ -592,7 +589,6 @@ export default function DashboardResumeFluktuasiPage() {
                         {(['mom', 'yoy', 'ytd'] as ActivityKey[]).map((activity) => (
                           <ActivityCard
                             key={activity}
-                            classification={active.key}
                             activity={activity}
                             data={active.activities[activity]}
                             onOpen={() => openDetail(activity)}
