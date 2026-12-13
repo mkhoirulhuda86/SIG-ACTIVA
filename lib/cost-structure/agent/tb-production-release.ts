@@ -1,5 +1,5 @@
 type Config = Record<string, string | undefined>;
-import {tbStagingDatabase, TB_STAGING_ORIGIN, usesTbStagingDatabase} from './tb-staging-database';
+import {tbStagingDatabase, TB_STAGING_ORIGIN, tbStagingCanaryPeriod, usesTbStagingDatabase} from './tb-staging-database';
 import { parseTbJobScope, type TbJobScope } from './tb-protocol';
 type TbScope = { companyCode: string; fiscalYear: number; fiscalPeriod: number };
 
@@ -58,7 +58,8 @@ export function matchesProductionTbScope(scope: TbScope, env: Config = process.e
   const valid=parseTbJobScope({companyCode:scope.companyCode,fiscalYear:scope.fiscalYear,fiscalPeriod:scope.fiscalPeriod});
   if(!valid)return false;
   if(usesTbStagingDatabase(env)){
-    return valid.fiscalYear===2026 && valid.fiscalPeriod===10 && canAdmitAdditionalTbScope(valid,env,now);
+    const period=tbStagingCanaryPeriod(env);
+    return !!period&&valid.fiscalYear===period.fiscalYear&&valid.fiscalPeriod===period.fiscalPeriod&&canAdmitAdditionalTbScope(valid,env,now);
   }
   return productionTbScopes(env).some(allowed=>tbScopeKey(allowed)===tbScopeKey(valid))||
     canAdmitAdditionalTbScope(valid,env,now);

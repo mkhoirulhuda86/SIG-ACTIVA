@@ -1,12 +1,23 @@
-import { matchesProductionTbScope,tbRuntimeArchiveConfig } from './tb-production-release';
-import { tbStagingDatabase } from './tb-staging-database';
+import { matchesProductionTbScope,parseAdvertisedTbScopes,tbRuntimeArchiveConfig,tbScopeKey } from './tb-production-release';
+import { tbStagingDatabase,tbStagingCanaryPeriod } from './tb-staging-database';
 
 export const tb7000PilotScope={companyCode:'7000',fiscalYear:2026,fiscalPeriod:10} as const;
-export function tb7000FormPilot(env=process.env){
-  if(env.COST_TB_OCT_RESUME_PILOT_ENABLED!=='true'||!tbStagingDatabase(env)||
-     !matchesProductionTbScope(tb7000PilotScope,env))return null;
+export function tb7000FormPilot(env:Record<string,string|undefined>=process.env){
+  const pilot=tbStagingCanaryPeriod(env);
+  const scope=pilot&&{...pilot,companyCode:'7000' as const};
+  const general=env.COST_TB_FORM_PILOT_ENABLED==='true';
+  const legacy=env.COST_TB_OCT_RESUME_PILOT_ENABLED==='true'&&scope&&tbScopeKey(scope)===tbScopeKey(tb7000PilotScope);
+  if(!scope||(!general&&!legacy)||!tbStagingDatabase(env)||!matchesProductionTbScope(scope,env))return null;
   const runtime=tbRuntimeArchiveConfig(env);
-  const materials=(env.COST_TB_OCT_RESUME_PILOT_MATERIALS??'').split(',').map(x=>x.trim());
+  const materials=(env.COST_TB_FORM_PILOT_MATERIALS??(legacy?env.COST_TB_OCT_RESUME_PILOT_MATERIALS:undefined)??'').split(',').map(x=>x.trim());
   if(!runtime || materials.length!==2 || new Set(materials.map(x=>x.replaceAll('-',''))).size!==2 || !materials.every(x=>/^\d{3}-\d{3}-\d{4}$/.test(x)))return null;
-  return {...runtime,materials};
+  const collector=env.COST_TB_FORM_DMO_COLLECTOR_SHA256;
+  const dmoCollectorSha256=general&&collector&&/^[a-f0-9]{64}$/.test(collector)?collector:undefined;
+  return {...runtime,materials,scope,dmoCollectorSha256,simulateAdjustment:!!legacy&&!general};
+}
+
+export function canResumeTb7000Form(body:Record<string,unknown>,scope:typeof tb7000PilotScope|{companyCode:'7000';fiscalYear:number;fiscalPeriod:number}){
+  if(body.tbFormResumeCapable!==true)return false;
+  if(!Object.hasOwn(body,'tbFormResumeSupportedPeriods'))return tbScopeKey(scope)===tbScopeKey(tb7000PilotScope);
+  return parseAdvertisedTbScopes(body.tbFormResumeSupportedPeriods)?.some(s=>tbScopeKey(s)===tbScopeKey(scope))??false;
 }

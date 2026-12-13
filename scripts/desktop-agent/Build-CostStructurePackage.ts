@@ -46,11 +46,22 @@ async function main() {
     const raw=resolve(workbookPath), rawStat=await stat(raw);
     if(!rawStat.isFile()||rawStat.size>50*1024*1024)throw new Error('Local workbook exceeds input contract.');
     const bytes=await readFile(raw);
-    const {workbookRevision}=manifest.desktopMaster;
+    const {workbookRevision,scope,needsForm,formResume}=manifest.desktopMaster;
+    const resume2000=scope?.companyCode==='2000'&&needsForm===true;
+    if(resume2000&&(!/^[a-f0-9]{64}$/.test(formResume?.inputsSha256??'')||
+       !/^[a-f0-9]{64}$/.test(formResume?.sourceSha256??'')||
+       formResume.sourceSha256!==createHash('sha256').update(bytes).digest('hex')||
+       ['prices','giCorrection','dmoInactivity'].some(key=>Object.hasOwn(formResume,key))||
+       formResume.scope?.companyCode!=='2000'||formResume.scope?.fiscalYear!==scope.fiscalYear||
+       formResume.scope?.fiscalPeriod!==scope.fiscalPeriod))
+      throw new Error('Bukti sumber/form TB 2000 tidak sesuai dengan job dan periode.');
+    const reviseInJob=resume2000&&Array.isArray(manifest.desktopMaster.adjustments)&&manifest.desktopMaster.adjustments.length>0;
+    if(reviseInJob&&!XLSX.read(bytes,{type:'buffer',bookSheets:true}).SheetNames.includes('CS SIG'))
+      throw new Error('Lembar asli Adib CS SIG tidak tersedia; revisi tidak diterbitkan.');
     if(workbookRevision&&createHash('sha256').update(bytes).digest('hex')!==workbookRevision.sourceSha256)
       throw new Error('Excel sumber tidak cocok dengan arsip revisi.');
     const packet=await calculateLocalTbWorkbook(bytes,manifest.desktopMaster);
-    if(workbookRevision){
+    if(workbookRevision||reviseInJob){
       const before=await calculateLocalTbWorkbook(bytes,{...manifest.desktopMaster,adjustments:[]});
       const partitions=manifest.desktopMaster.scope.companyCode==='7000'?
         partitionEmbedded7000Adjustments(XLSX.read(bytes,{type:'buffer',cellFormula:true}),manifest.desktopMaster,

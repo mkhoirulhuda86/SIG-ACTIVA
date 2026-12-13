@@ -16,7 +16,9 @@ import {scopeSettlementDevice} from '@/lib/settlement/actual-device-policy';
 import type { Prisma } from '@prisma/client';
 import { savePairedTbCapability } from '@/lib/cost-structure/agent/tb-period-capability';
 import {usesTbStagingDatabase} from '@/lib/cost-structure/agent/tb-staging-database';
-import {tb7000FormPilot} from '@/lib/cost-structure/agent/tb7000-form-pilot';
+import {canResumeTb7000Form,tb7000FormPilot} from '@/lib/cost-structure/agent/tb7000-form-pilot';
+import {tbScopeKey} from '@/lib/cost-structure/agent/tb-production-release';
+import {canResumeTb2000Form,tb2000FormPilot} from '@/lib/cost-structure/agent/tb2000-form-pilot';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 export async function POST(req:NextRequest){
@@ -29,10 +31,18 @@ export async function POST(req:NextRequest){
   const stagingTbOnly=usesTbStagingDatabase(process.env);
   if(stagingTbOnly&&(!tb||(!['heartbeat','poll'].includes(String(b.action)) && b.kind!==TB_EXTRACT_KIND)))
     throw new AgentError('Khusus uji TB staging untuk perangkat terdaftar.',404);
-  const tbScopes=tb ? advertisedProductionTbScopes(b,process.env,now) : [];
+  const formPilot=stagingTbOnly?tb7000FormPilot():null;
+  const formSetup=!!formPilot&&formPilot.deviceId===id&&canResumeTb7000Form(b,formPilot.scope);
+  const form2000=stagingTbOnly?tb2000FormPilot():null;
+  const form2000Required=stagingTbOnly&&process.env.COST_TB2000_FORM_PILOT_ENABLED==='true';
+  const form2000Setup=!!form2000&&form2000.deviceId===id&&canResumeTb2000Form(b,form2000.scope);
+  const tbScopes=(tb?advertisedProductionTbScopes(b,process.env,now):[]).filter(scope=>!stagingTbOnly||(scope.companyCode==='7000'
+    ?formSetup&&tbScopeKey(scope)===tbScopeKey(formPilot!.scope)
+    :!form2000Required||form2000Setup&&tbScopeKey(scope)===tbScopeKey(form2000!.scope)));
   const tbCapable=tb&&b.tbCapable===true&&b.tbCompactCapable===true&&b.tbArchiveCapable===true&&tbScopes.length>0;
   const tbRevisionCapable=tbCapable&&tbRevisionEnabled()&&b.tbRevisionCapable===true;
-  const formResumeCapable=stagingTbOnly&&tbCapable&&b.tbFormResumeCapable===true&&tb7000FormPilot()?.deviceId===id;
+  const formResumeCapable=tbCapable&&(formSetup||form2000Setup);
+  const captureRecoveryCapable=tbCapable&&formSetup&&b.tbCaptureRecoveryCapable===true;
   if(b.kind===TB_EXTRACT_KIND){
     if(!tb)throw new AgentError('Sinkronisasi TB belum aktif untuk perangkat ini.',404);
     return reply(await handleTbAgent(id,b));
@@ -76,8 +86,10 @@ export async function POST(req:NextRequest){
     if(active.count!==1)throw new AgentError('Unauthorized',401);
     if(tb)await savePairedTbCapability(tx,id,tbCapable?tbScopes:[],now);
     if(stagingTbOnly){
-     const queue=await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbScopes,formResumeCapable);
-     return {ok:true,...desktopQueueDecision({hpp:{},settlement:null,tb:queue,tbCapable})};
+     const queue=await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbScopes,formResumeCapable,captureRecoveryCapable,
+       typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',form2000Setup);
+     return {ok:true,...desktopQueueDecision({hpp:{},settlement:null,tb:queue,tbCapable}),
+      hasTb2000OfflineResume:form2000Setup&&!queue.active&&queue.resume2000Queued};
     }
     const hpp=await tx.hppSyncJob.findFirst({where:{deviceId:id,status:'QUEUED'},select:{createdAt:true},orderBy:{createdAt:'asc'}});
     const actual=cfg?await actualDesktopState(tx,cfg):null;
@@ -94,7 +106,10 @@ export async function POST(req:NextRequest){
     if(active.count!==1)throw new AgentError('Unauthorized',401);
     if(tb)await savePairedTbCapability(tx,id,tbCapable?tbScopes:[],now);
     if(stagingTbOnly){
-      const stagingJob=tbCapable?await claimTb(tx,id,true,tbRevisionCapable,false,tbScopes,formResumeCapable):null;
+      const resume2000Only=b.tb2000ResumeOnly===true;
+      if(resume2000Only&&!form2000Setup)throw new AgentError('Perangkat belum mendukung revisi TB 2000.',403);
+      const stagingJob=tbCapable?await claimTb(tx,id,true,tbRevisionCapable,false,tbScopes,formResumeCapable,captureRecoveryCapable,
+        typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',resume2000Only):null;
       if(stagingJob)await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{runtimeState:'RUNNING'}});
       return {job:stagingJob};
     }

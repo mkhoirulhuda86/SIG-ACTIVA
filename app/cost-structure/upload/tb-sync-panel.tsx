@@ -10,14 +10,19 @@ type Scope={companyCode:string;fiscalYear:number;fiscalPeriod:number};
 const scopeKey=(scope:Scope)=>`${scope.fiscalYear}-${String(scope.fiscalPeriod).padStart(2,'0')}`;
 type Device={id:string;name:string;lastSeenAt:string|null;runtimeState:string|null};
 type Job={id:string;companyCode:string;fiscalYear:number;fiscalPeriod:number;status:string;createdAt:string;summary?:{reason?:string;sourceMode?:string;kind?:string;comparisonDecision?:'KEEP_CURRENT';comparison?:{disposition:'NEW'|'PASS_IDENTICAL'|'REPLACE_CONFIRMATION'|'UNVERIFIED';locked:boolean;runId:number|null;uploadId:number|null;changedKeys:number;sample:Array<{key:string;label?:string;before:string;after:string;sourceChanged?:boolean;adjustmentChanged?:boolean}>};detailCount?:number;companyTotal?:string;workbook?:{sourceWithSeparateAdjustments:boolean;revised?:boolean};groupTotals?:Array<{group:string;amount:string}>}};
-const stateLabel:Record<string,string>={WAITING_FORM:'Menunggu input DMO/GI',QUEUED:'Dalam antrean',RUNNING:'Sedang diproses',REVIEW:'Siap diperiksa',FAILED:'Gagal'};
+const stateLabel:Record<string,string>={WAITING_FORM:'Menunggu input',QUEUED:'Dalam antrean',RUNNING:'Sedang diproses',REVIEW:'Siap diperiksa',FAILED:'Gagal'};
 const reason:Record<string,string>={LEASE_EXPIRED:'Waktu proses habis',FISCAL_HEADER_INVALID:'Periode workbook tidak sesuai',WORKBOOK_NOT_READY:'Sumber workbook belum lengkap',WORKBOOK_ARCHIVE_FAILED:'Workbook belum berhasil disimpan',REVISION_SUPERSEDED:'Digantikan oleh penyesuaian yang lebih baru'};
 
-function Tb7000ResumeForm({jobId,onSent}:{jobId:string;onSent:()=>void}){
- const [source,setSource]=useState<{sourceSha256:string;approvedAdjustments:number;materials:string[]}|null>(null);
+type AdjustmentTarget={groupId:number;natureId:number;groupName:string;natureName:string};
+export function Tb7000ResumeForm({jobId,onSent,companyCode='7000'}:{jobId:string;onSent:()=>void;companyCode?:string}){
+ const adjustOnly=companyCode==='2000';
+ const [source,setSource]=useState<{sourceSha256:string;approvedAdjustments:number;materials:string[];inactiveMaterials?:string[];simulateAdjustment:boolean;adjustmentTargets:AdjustmentTarget[]}|null>(null);
  const [message,setMessage]=useState('');
  const [busy,setBusy]=useState(false);
- const path=`${api}/${jobId}/form-resume`;
+ const [addingAdjustment,setAddingAdjustment]=useState(false);
+ const [adjustmentGroup,setAdjustmentGroup]=useState('');
+ const groups=Array.from(new Map((source?.adjustmentTargets??[]).map(x=>[x.groupId,x.groupName])));
+ const path=`${api}/${jobId}/${adjustOnly?'form-resume-2000':'form-resume'}`;
  async function start(){
   setBusy(true);
   try{
@@ -36,7 +41,10 @@ function Tb7000ResumeForm({jobId,onSent}:{jobId:string;onSent:()=>void}){
     const dmo=source.materials.map(material=>({material,priceIdrPerTon:data.get(material),reference:data.get('priceReference'),
       sourceJobId:jobId,sourceSha256:source.sourceSha256}));
     const res=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-      dmo,giRule:data.get('giRule'),giReference:data.get('giReference'),simulateHppAdjustment:data.get('simulateHppAdjustment')==='on',adjustmentAmount:data.get('adjustmentAmount'),
+      ...(!adjustOnly?{dmo,giRule:data.get('giRule'),giReference:data.get('giReference'),simulateHppAdjustment:data.get('simulateHppAdjustment')==='on',adjustmentAmount:data.get('adjustmentAmount')}:{}),
+      ...(addingAdjustment&&!source.simulateAdjustment?{jobAdjustment:{groupId:Number(data.get('adjustmentGroup')),
+        natureId:Number(data.get('adjustmentNature')),amount:data.get('jobAdjustmentAmount'),
+        reason:data.get('jobAdjustmentReason'),reference:data.get('jobAdjustmentReference')}}:{}),
     })});
     const result=await res.json();
     if(!res.ok||result.id!==jobId||result.phase!=='FORM_RESUME')throw new Error(result.error??'Job belum bisa dilanjutkan.');
@@ -45,17 +53,37 @@ function Tb7000ResumeForm({jobId,onSent}:{jobId:string;onSent:()=>void}){
  }
  const inputClass='block w-full rounded border bg-background p-1';
  return <div className="space-y-2 text-xs">
-  {!source?<button type="button" disabled={busy} className="text-primary hover:underline" onClick={()=>void start()}>Isi harga DMO dan koreksi GI</button>:
+  {!source?<button type="button" disabled={busy} className="text-primary hover:underline" onClick={()=>void start()}>{adjustOnly?'Isi penyesuaian':'Isi harga DMO dan koreksi GI'}</button>:
    <form onSubmit={save} className="space-y-2">
-    <p>Penyesuaian aktif di periode staging: {source.approvedAdjustments} item.</p>
-    {source.materials.map(material=><label className="block" key={material}>Harga {material} (Rp/ton)<input required inputMode="decimal" name={material} className={inputClass}/></label>)}
-    <label className="block">Referensi harga<input required minLength={5} maxLength={160} name="priceReference" className={inputClass}/></label>
+    <p>Penyesuaian disetujui untuk periode ini: {source.approvedAdjustments} item.</p>
+    {source.inactiveMaterials?.map(material=><p key={material}>{material}: tidak ada aktivitas SAP terverifikasi; harga DMO tidak diperlukan.</p>)}
+    {!adjustOnly&&<>{source.materials.map(material=><label className="block" key={material}>Harga {material} (Rp/ton)<input required inputMode="decimal" name={material} className={inputClass}/></label>)}
+    <label className="block">Referensi harga<input required={source.materials.length>0} disabled={source.materials.length===0} minLength={5} maxLength={160} name="priceReference" className={inputClass}/></label>
     <label className="block">Koreksi GI<select required name="giRule" className={inputClass} defaultValue="">
      <option value="">Pilih aturan koreksi</option><option value="NO_GI_CORRECTION">Tidak ada koreksi GI</option>
      <option value="LOW_NET_OF_MEDIUM_GI">Kurangi tonase Medium dari Low</option></select></label>
-    <label className="block">Referensi koreksi GI<input required minLength={5} maxLength={160} name="giReference" className={inputClass}/></label>
+    <label className="block">Referensi koreksi GI<input required minLength={5} maxLength={160} name="giReference" className={inputClass}/></label></>}
+    {source.simulateAdjustment&&<>
     <label className="block">Penyesuaian simulasi HPP · Bahan Baku (Rp)<input required type="number" min="1" max="9999999" step="1" name="adjustmentAmount" className={inputClass}/></label>
     <label className="block"><input required type="checkbox" name="simulateHppAdjustment"/> Gunakan nilai ini hanya untuk simulasi (tidak diposting)</label>
+    </>}
+    {!source.simulateAdjustment&&groups.length>0&&<fieldset className="space-y-2 rounded border p-2">
+     <legend>Penyesuaian khusus job ini</legend>
+     <label className="block"><input type="checkbox" checked={addingAdjustment} onChange={e=>setAddingAdjustment(e.target.checked)}/> Tambahkan penyesuaian</label>
+     {addingAdjustment&&<>
+      <label className="block">Grup biaya<select required name="adjustmentGroup" value={adjustmentGroup}
+       onChange={e=>setAdjustmentGroup(e.target.value)} className={inputClass}>
+       <option value="">Pilih grup</option>{groups.map(([id,name])=><option key={id} value={id}>{name}</option>)}
+      </select></label>
+      <label className="block">Subgrup biaya<select key={adjustmentGroup} name="adjustmentNature" required className={inputClass} defaultValue="">
+       <option value="">Pilih subgrup</option>{source.adjustmentTargets.filter(x=>String(x.groupId)===adjustmentGroup).map(x=><option key={x.natureId} value={x.natureId}>{x.natureName}</option>)}
+      </select></label>
+      <label className="block">Penyesuaian (Rp)<input required inputMode="decimal" maxLength={16} name="jobAdjustmentAmount" className={inputClass}/></label>
+      <label className="block">Alasan<input required minLength={5} maxLength={160} name="jobAdjustmentReason" className={inputClass}/></label>
+      <label className="block">Referensi penyesuaian<input required minLength={5} maxLength={160} name="jobAdjustmentReference" className={inputClass}/></label>
+      <p>Tambahkan tanda minus untuk pengurangan. Perubahan hanya berlaku pada hasil job dan Excel unduhan ini.</p>
+     </>}
+    </fieldset>}
     <button type="submit" disabled={busy} className="rounded border p-1 disabled:opacity-50">Simpan dan hitung ulang</button>
    </form>}
    {message&&<p role="status">{message}</p>}
@@ -141,7 +169,7 @@ export default function TbSyncPanel({compact=false,initialCompany}: {compact?:bo
    </form>
    <p className="my-3 min-h-5 text-sm" role="status">{message}</p>
    <div className="max-h-[36vh] overflow-auto rounded-md border"><table className="w-full text-left text-sm"><thead className="sticky top-0 bg-muted"><tr><th className="p-2">Company / Periode</th><th className="p-2">Status</th><th className="p-2">File</th></tr></thead>
-   <tbody>{items.map(j=><tr key={j.id} className="border-t"><td className="p-2">{j.companyCode} · {String(j.fiscalPeriod).padStart(2,'0')}/{j.fiscalYear}<div className="text-xs text-muted-foreground">{new Date(j.createdAt).toLocaleString('id-ID')}</div></td><td className="p-2">{j.summary?.comparisonDecision==='KEEP_CURRENT'?'Data lama dipertahankan':j.status==='REVIEW'&&j.summary?.comparison?.disposition==='PASS_IDENTICAL'?'Pass · data identik':stateLabel[j.status]??j.status}{j.summary?.sourceMode==='LOCAL_FIXTURE'?<div className="text-xs text-muted-foreground">File uji lokal, bukan tarikan SAP baru</div>:null}{j.summary?.kind==='compact'&&j.summary.companyTotal?<details className="mt-1 text-xs text-muted-foreground"><summary className="cursor-pointer">{rupiah(j.summary.companyTotal)} · {j.summary.detailCount} ringkasan GL</summary><ul className="mt-1">{j.summary.groupTotals?.map(g=><li key={g.group}>{g.group}: {rupiah(g.amount)}</li>)}</ul></details>:null}{j.summary?.reason&&reason[j.summary.reason]?<div className="text-xs text-muted-foreground">{reason[j.summary.reason]}</div>:null}</td><td className="p-2">{j.status==='WAITING_FORM'&&<Tb7000ResumeForm jobId={j.id} onSent={()=>void refresh(device).catch(()=>setMessage('Antrean belum bisa dibaca.'))}/>}{j.status==='REVIEW'&&<div className="grid gap-1">
+   <tbody>{items.map(j=><tr key={j.id} className="border-t"><td className="p-2">{j.companyCode} · {String(j.fiscalPeriod).padStart(2,'0')}/{j.fiscalYear}<div className="text-xs text-muted-foreground">{new Date(j.createdAt).toLocaleString('id-ID')}</div></td><td className="p-2">{j.summary?.comparisonDecision==='KEEP_CURRENT'?'Data lama dipertahankan':j.status==='REVIEW'&&j.summary?.comparison?.disposition==='PASS_IDENTICAL'?'Pass · data identik':stateLabel[j.status]??j.status}{j.summary?.sourceMode==='LOCAL_FIXTURE'?<div className="text-xs text-muted-foreground">File uji lokal, bukan tarikan SAP baru</div>:null}{j.summary?.kind==='compact'&&j.summary.companyTotal?<details className="mt-1 text-xs text-muted-foreground"><summary className="cursor-pointer">{rupiah(j.summary.companyTotal)} · {j.summary.detailCount} ringkasan GL</summary><ul className="mt-1">{j.summary.groupTotals?.map(g=><li key={g.group}>{g.group}: {rupiah(g.amount)}</li>)}</ul></details>:null}{j.summary?.reason&&reason[j.summary.reason]?<div className="text-xs text-muted-foreground">{reason[j.summary.reason]}</div>:null}</td><td className="p-2">{j.status==='WAITING_FORM'&&<Tb7000ResumeForm companyCode={j.companyCode} jobId={j.id} onSent={()=>void refresh(device).catch(()=>setMessage('Antrean belum bisa dibaca.'))}/>}{j.status==='REVIEW'&&<div className="grid gap-1">
     {(j.summary?.kind!=='compact'||j.summary.workbook)&&<a className="inline-flex items-center gap-1 text-primary hover:underline" href={`${api}/${j.id}/workbook`}><Download className="h-4 w-4"/>{j.summary?.workbook?.sourceWithSeparateAdjustments?'Unduh TB sebelum penyesuaian':j.summary?.workbook?.revised?'Unduh TB revisi':'Unduh TB'}</a>}
     {j.summary?.workbook?.sourceWithSeparateAdjustments&&<span className="text-xs text-muted-foreground">Excel revisi penyesuaian belum tersedia</span>}
     {j.summary?.comparison?.disposition==='REPLACE_CONFIRMATION'&&<details className="text-xs">

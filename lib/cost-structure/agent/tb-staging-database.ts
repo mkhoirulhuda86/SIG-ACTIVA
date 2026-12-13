@@ -30,3 +30,11 @@ export function tbStagingDatabase(env: Env) {
     return {connectionString:db.href, ca};
   } catch { return null; }
 }
+
+/** In Preview an operator authorizes an explicit month, never a wildcard or January. */
+export function tbStagingCanaryPeriod(env: Env): {fiscalYear:number;fiscalPeriod:number}|null {
+  const raw=env.COST_TB_STAGING_PILOT_PERIOD?.trim();
+  if(!raw)return {fiscalYear:2026,fiscalPeriod:10}; // Existing Preview pilot.
+  const match=/^(20[0-9]{2}|2100)-(0[2-9]|1[0-2])$/.exec(raw);
+  return match?{fiscalYear:Number(match[1]),fiscalPeriod:Number(match[2])}:null;
+}

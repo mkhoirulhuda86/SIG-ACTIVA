@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import { Prisma } from '@prisma/client';
 import { planNative7000Revision, patchNativeSheet } from './native-7000-revision';
+import { planNative2000Revision } from './native-2000-revision';
 import type { DesktopMaster } from './desktop-workbook';
 import type { computeDesktopCostPackage } from './compact-engine';
 
@@ -146,7 +147,9 @@ export function buildRevisedWorkbook(original:Buffer,master:DesktopMaster,base:P
     [[p,Buffer.from(zip.FileIndex[i].content)] as const]:[]);
   const plan=buildRevisionSheet(master,base,adjusted,embeddedOnly);
   const native=master.scope.companyCode==='7000'&&parsed.SheetNames.includes('GHoPO')
-    ?planNative7000Revision(XLSX.read(original,{type:'buffer',cellFormula:true}),master,plan.changes,plan.hppGroupRow):[];
+    ?planNative7000Revision(XLSX.read(original,{type:'buffer',cellFormula:true}),master,plan.changes,plan.hppGroupRow)
+    :master.scope.companyCode==='2000'&&parsed.SheetNames.includes('CS SIG')
+      ?planNative2000Revision(XLSX.read(original,{type:'buffer',cellFormula:true}),master,plan.changes):[];
   const changed=new Map<string,string>();
   for(const sheet of new Set(native.map(x=>x.sheet))){
     const path=nativeSheetPart(workbook,rels,sheet);

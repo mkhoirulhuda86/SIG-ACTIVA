@@ -7,6 +7,8 @@ param(
  [string]$PreviewBypassFile,
  [string]$SettlementConfigPath,
  [string]$SettlementWorkRoot,
+ [switch]$Tb2000AdjustmentStaging,
+ [string]$Tb2000StagingCatalogSha256,
  [switch]$SaveToken,
  [switch]$Once
 )
@@ -16,6 +18,16 @@ Set-StrictMode -Version Latest
 $uri=[Uri]$BaseUrl
 if($uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -ne '/') { throw 'Use the exact approved HTTPS application origin, without path or query.' }
 $endpoint=$uri.GetLeftPart([UriPartial]::Authority)+'/api/desktop-agent'
+if($Tb2000AdjustmentStaging){
+ if($uri.AbsoluteUri -ceq 'https://sigactiva.vercel.app/' -or $uri.DnsSafeHost -cnotmatch '^sig-activa-[a-z0-9-]+\.vercel\.app$' -or
+    -not $uri.IsDefaultPort -or $SettlementConfigPath -or $SaveToken -or -not $TokenFile -or -not $SapProfilePath -or
+    $Tb2000StagingCatalogSha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'TB 2000 staging needs isolated exact Preview, pinned catalog and paired token.'}
+ $catalogItem=Get-Item -LiteralPath $CatalogPath
+ if($catalogItem.PSIsContainer -or ($catalogItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+    (Get-FileHash -LiteralPath $catalogItem.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Tb2000StagingCatalogSha256){
+  throw 'TB 2000 staging catalog verification failed.'
+ }
+}
 $catalog=Get-Content -LiteralPath $CatalogPath -Raw | ConvertFrom-Json
 if($catalog.protocol -ne 1){throw 'Unsupported local catalog protocol.'}
 $tbEntry=$catalog.handlers.PSObject.Properties['COST_TB_EXTRACT']
@@ -23,10 +35,27 @@ $tbCapable=$false
 $tbCompactCapable=$false
 $tbCompanyCodes=@()
 $tbSupportedPeriods=$null
+$tb2000FormScope=$null
+function Assert-Tb2000EngineExecutable([string]$entry,[string]$expected) {
+ if($expected -cnotmatch '^[a-f0-9]{64}$'){throw 'Missing approved TB 2000 portable executable pin.'}
+ $dir=Get-Item -LiteralPath (Split-Path -Parent $entry)
+ if(-not $dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Invalid TB 2000 portable engine folder.'}
+ $binary=Get-Item -LiteralPath (Join-Path $dir.FullName 'build-cost-structure-executable.cjs')
+ if($binary.PSIsContainer -or ($binary.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $binary.Length -lt 1024 -or
+    (Get-FileHash -LiteralPath $binary.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected){
+  throw 'Approved TB 2000 portable executable hash did not match.'
+ }
+}
 if($null -ne $tbEntry){
  $tbConfig=$tbEntry.Value
  try {
- if($tbConfig.productionOrigin -cne $uri.AbsoluteUri -or $uri.AbsoluteUri -cne 'https://sigactiva.vercel.app/' -or $PreviewBypassFile -or -not $TokenFile -or -not $SapProfilePath){
+ if($Tb2000AdjustmentStaging){
+  if($tbConfig.stagingOrigin -cne $uri.AbsoluteUri -or $tbConfig.stagingProject -cne 'hrphqahroytajufkfkxg' -or
+     $tbConfig.companyCodes.Count -ne 1 -or $tbConfig.companyCodes[0] -cne '2000' -or
+     $tbConfig.formScope.companyCode -cne '2000' -or [string]$tbConfig.formScope.fiscalYear -cnotmatch '^(20[0-9]{2}|2100)$' -or
+     [string]$tbConfig.formScope.fiscalPeriod -cnotmatch '^([2-9]|1[0-2])$'){throw 'Invalid exact TB 2000 staging scope.'}
+  $tb2000FormScope=@{companyCode='2000';fiscalYear=[int]$tbConfig.formScope.fiscalYear;fiscalPeriod=[int]$tbConfig.formScope.fiscalPeriod}
+ } elseif($tbConfig.productionOrigin -cne $uri.AbsoluteUri -or $uri.AbsoluteUri -cne 'https://sigactiva.vercel.app/' -or $PreviewBypassFile -or -not $TokenFile -or -not $SapProfilePath){
   throw 'Cost TB requires its exact production origin, a paired device token and a SAP profile.'
  }
  if($tbConfig.mode -cne 'SAP_LIVE'){throw 'Select a locally configured Cost TB adapter mode.'}
@@ -40,6 +69,14 @@ if($null -ne $tbEntry){
    if(-not [IO.Path]::IsPathFullyQualified($engineEntry) -or [IO.Path]::GetFileName($engineEntry) -cne 'build-cost-structure-package.mjs' -or -not (Test-Path -LiteralPath $engineEntry -PathType Leaf)){
     throw 'Compact TB requires the approved local Engine 1 entry point.'
    }
+   if($Tb2000AdjustmentStaging){
+    $engineFile=Get-Item -LiteralPath $engineEntry
+    if(($engineFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or [string]$tbConfig.engineSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+       (Get-FileHash -LiteralPath $engineEntry -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$tbConfig.engineSha256){
+     throw 'Approved local TB 2000 package engine hash did not match.'
+    }
+    Assert-Tb2000EngineExecutable $engineEntry ([string]$tbConfig.engineExecutableSha256)
+   }
    $adapterPath=Get-Item -LiteralPath $tbConfig.adapterPath
    if($adapterPath.PSIsContainer -or ($adapterPath.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
        [string]$tbConfig.adapterSha256 -cnotmatch '^[a-f0-9]{64}$' -or
@@ -48,12 +85,17 @@ if($null -ne $tbEntry){
    }
    $companyConfig=$tbConfig.PSObject.Properties['companyCodes']
    $enabledCompanies=@('7000')
-   if($null -ne $companyConfig -and $companyConfig.Value -ccontains '2000'){$enabledCompanies+='2000'}
+   if($Tb2000AdjustmentStaging){$enabledCompanies=@('2000')}
+   elseif($null -ne $companyConfig -and $companyConfig.Value -ccontains '2000'){$enabledCompanies+='2000'}
    if((Get-Command -Name $adapterPath.FullName).Parameters.ContainsKey('ListSupportedPeriods')){
     $tbSupportedPeriods=@(& $adapterPath.FullName -ListSupportedPeriods | Where-Object {$enabledCompanies -ccontains $_.companyCode})
+    if($Tb2000AdjustmentStaging){$tbSupportedPeriods=@($tbSupportedPeriods | Where-Object {
+      $_.fiscalYear -eq $tb2000FormScope.fiscalYear -and $_.fiscalPeriod -eq $tb2000FormScope.fiscalPeriod
+    })}
     $tbCompanyCodes=@($tbSupportedPeriods | Select-Object -ExpandProperty companyCode -Unique)
     if($tbSupportedPeriods.Count -eq 0){throw 'No approved TB fiscal periods were found.'}
    }else{
+    if($Tb2000AdjustmentStaging){throw 'Exact Ready period support is required.'}
     & $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 7000 | Out-Null
     $tbCompanyCodes=@('7000')
     if($enabledCompanies -ccontains '2000'){
@@ -70,6 +112,7 @@ if($null -ne $tbEntry){
   Write-Warning 'TB adapter not ready; existing HPP and Settlement remain available.'
  }
 }
+if($Tb2000AdjustmentStaging -and (-not $tbCapable -or -not $tbCompactCapable)){throw 'TB 2000 staged adapter and engine not ready.'}
 if($SaveToken -and -not $TokenFile){throw 'Specify TokenFile when saving a token.'}
 if($SaveToken){
  $secure=Read-Host 'Agent token' -AsSecureString
@@ -94,7 +137,12 @@ function Send-Request($payload){
  $payload.protocol=1
  $payload.tbCompactCapable=$tbCompactCapable
  $payload.tbArchiveCapable=$tbCompactCapable
- $payload.tbRevisionCapable=$tbCompactCapable
+ $payload.tbRevisionCapable=($tbCompactCapable -and -not $Tb2000AdjustmentStaging)
+ if($Tb2000AdjustmentStaging -and $tbCompactCapable){
+  $payload.tbFormResumeCapable=$true
+  $payload.tb2000AdjustOnlyResumeCapable=$true
+  $payload.tbFormResumeSupportedPeriods=@($tb2000FormScope)
+ }
  if($tbCapable){
   $payload.tbCapable=$true;$payload.tbCompanyCode=$tbCompanyCodes[0];$payload.tbCompanyCodes=@($tbCompanyCodes)
   if($null -ne $tbSupportedPeriods){$payload.tbSupportedPeriods=@($tbSupportedPeriods)}
@@ -109,8 +157,26 @@ function Send-Result($payload){
  }
 }
 
-$workRoot=Join-Path $env:LOCALAPPDATA 'SIGActiva\DesktopAgent'
+$workRoot=if($Tb2000AdjustmentStaging){Join-Path $env:LOCALAPPDATA 'SIGActiva\Tb2000AdjustmentPreview'}else{Join-Path $env:LOCALAPPDATA 'SIGActiva\DesktopAgent'}
+function Assert-Tb2000OwnerFile([string]$path){
+ # Reject reparse points on the artifact and every parent below the user's profile root.
+ $file=Get-Item -LiteralPath $path
+ $expected=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+ $original=$file
+ $boundary=(Get-Item -LiteralPath $env:LOCALAPPDATA).FullName
+ while($file.FullName -ine $boundary){
+  if(-not $file.FullName.StartsWith($boundary.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase) -or
+     ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+     (Get-Acl -LiteralPath $file.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $expected){
+   throw 'INVALID_OUTPUT'
+  }
+  $file=Get-Item -LiteralPath ([IO.Path]::GetDirectoryName($file.FullName))
+ }
+ if($file.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'INVALID_OUTPUT'}
+ return $original
+}
 $null=New-Item -Path $workRoot -ItemType Directory -Force
+if($Tb2000AdjustmentStaging){$null=Assert-Tb2000OwnerFile $workRoot}
 $statusPath=Join-Path $workRoot 'status.json'
 $mutex=[Threading.Mutex]::new($false,'Local\SIGActiva-DesktopAgent-Worker')
 $owns=$false
@@ -204,6 +270,9 @@ try{
      $poll=Send-Request @{action='poll'}
      $job=$poll.job
     }
+   }elseif($Tb2000AdjustmentStaging -and $ping.PSObject.Properties['hasTb2000OfflineResume'] -and $ping.hasTb2000OfflineResume -eq $true){
+    $poll=Send-Request @{action='poll';tb2000ResumeOnly=$true}
+    $job=$poll.job
    }elseif($tbCompactCapable -and $null -ne $ping.PSObject.Properties['hasRevision'] -and $ping.hasRevision -eq $true){
     $poll=Send-Request @{action='poll';revisionOnly=$true}
     $job=$poll.job
@@ -213,9 +282,12 @@ try{
     $null=Heartbeat $state
    }
    if($null -ne $job){
+    if($Tb2000AdjustmentStaging -and ($job.kind -cne 'COST_TB_EXTRACT' -or
+       [string]$job.id -cnotmatch '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$')){throw 'INVALID_OUTPUT'}
     if([string]$job.id -notmatch '^[a-f0-9-]{36}$'){throw 'Invalid job ID'}
     $jobDir=Join-Path $workRoot ([string]$job.id)
     $null=New-Item -Path $jobDir -ItemType Directory -Force
+    if($Tb2000AdjustmentStaging){$null=Assert-Tb2000OwnerFile $jobDir}
     $requestPath=Join-Path $jobDir 'request.json'
     $resultPath=Join-Path $jobDir 'result.json'
     $result=$null
@@ -227,7 +299,14 @@ try{
       $tb=$job.parameters
       $plan=$tb.PSObject.Properties['compactPlan']
       $revision=if($null -ne $plan){$plan.Value.PSObject.Properties['workbookRevision']}else{$null}
-      if($null -eq $revision){
+      $phase=$tb.PSObject.Properties['phase']
+      $stagePhase=if($phase){[string]$phase.Value}else{''}
+      if($Tb2000AdjustmentStaging){
+       if($tb.companyCode -cne '2000' -or $null -eq $plan -or $revision -or $plan.Value.needsForm -ne $true -or
+          $tb.archiveRequired -isnot [bool] -or -not $tb.archiveRequired -or
+          $stagePhase -cnotin @('SAP_CAPTURE','FORM_RESUME')){throw 'INVALID_OUTPUT'}
+      }elseif($stagePhase){throw 'INVALID_OUTPUT'}
+      if($null -eq $revision -and $stagePhase -cne 'FORM_RESUME'){
        $state=Get-SapReadiness
        if($state -ne 'READY'){throw 'SAP_DEFER'}
       }
@@ -240,7 +319,22 @@ try{
        $_.fiscalYear -eq $tb.fiscalYear -and $_.fiscalPeriod -eq $tb.fiscalPeriod}).Count -ne 1){throw 'INVALID_OUTPUT'}
       $tbScope=@{companyCode=[string]$tb.companyCode;fiscalYear=[int]$tb.fiscalYear;fiscalPeriod=[int]$tb.fiscalPeriod}
       $out=Join-Path $jobDir 'workbook.xlsx'
-      if($null -ne $revision){
+      $stageProof=$null
+      if($stagePhase -ceq 'FORM_RESUME'){
+       $resume=$plan.Value.formResume
+       $stageProof=[string]$resume.inputsSha256
+       $preserved=Assert-Tb2000OwnerFile $out
+       $originalRequest=Assert-Tb2000OwnerFile $requestPath
+       $captured=Get-Content -LiteralPath $originalRequest.FullName -Raw | ConvertFrom-Json
+       if($preserved.PSIsContainer -or $preserved.Length -lt 100 -or $preserved.Length -gt 25MB -or
+          $resume.jobId -cne [string]$job.id -or $resume.scope.companyCode -cne '2000' -or
+          $resume.scope.fiscalYear -ne $tbScope.fiscalYear -or $resume.scope.fiscalPeriod -ne $tbScope.fiscalPeriod -or
+          $captured.companyCode -cne '2000' -or $captured.fiscalYear -ne $tbScope.fiscalYear -or $captured.fiscalPeriod -ne $tbScope.fiscalPeriod -or
+          $stageProof -cnotmatch '^[a-f0-9]{64}$' -or $resume.sourceSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+          (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$resume.sourceSha256){
+        throw 'INVALID_OUTPUT'
+       }
+      }elseif($null -ne $revision){
        $from=$revision.Value
        if([string]$from.baseId -cnotmatch '^[a-f0-9-]{36}$' -or [string]$from.sourceSha256 -cnotmatch '^[a-f0-9]{64}$' -or [string]$from.sourceMode -cne 'SAP_LIVE'){throw 'INVALID_OUTPUT'}
        $asset=Send-Request @{action='revisionSource';kind=$job.kind;jobId=$job.id;lease=$job.lease}
@@ -250,7 +344,9 @@ try{
        $null=Invoke-WebRequest -Method Get -Uri $sourceUrl -OutFile $out -TimeoutSec 90 -MaximumRedirection 0 -UseBasicParsing
        if((Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$from.sourceSha256){throw 'INVALID_OUTPUT'}
       }else{
+      if($stagePhase -ceq 'SAP_CAPTURE' -and ((Test-Path -LiteralPath $requestPath) -or (Test-Path -LiteralPath $out))){throw 'INVALID_OUTPUT'}
       $tba=(Resolve-Path -LiteralPath ([string]$tbConfig.adapterPath)).Path
+      if($Tb2000AdjustmentStaging -and (Get-FileHash -LiteralPath $tba -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$tbConfig.adapterSha256){throw 'INVALID_OUTPUT'}
       $tbScope | ConvertTo-Json -Compress | Set-Content -LiteralPath $requestPath -Encoding UTF8
       $tbArgs=@('-NoProfile','-NonInteractive','-File',('"'+$tba+'"'),'-RequestPath',('"'+$requestPath+'"'),'-WorkbookPath',('"'+$out+'"'),'-SapProfilePath',('"'+(Resolve-Path -LiteralPath $SapProfilePath).Path+'"'))
       $exe=if($PSVersionTable.PSEdition -eq 'Core'){'pwsh.exe'}else{'powershell.exe'}
@@ -267,10 +363,22 @@ try{
        $tbProcess.Dispose()
       }
       }
+      if($stagePhase -ceq 'SAP_CAPTURE'){
+       $capturedFile=Assert-Tb2000OwnerFile $out
+       if($capturedFile.PSIsContainer -or $capturedFile.Length -lt 100 -or $capturedFile.Length -gt 25MB){throw 'INVALID_OUTPUT'}
+       $capturedHash=(Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant()
+       $ack=Send-Result @{action='captureForForm';kind=$job.kind;jobId=$job.id;lease=$job.lease;sourceSha256=$capturedHash;mode='SAP_LIVE'}
+       if($ack.id -cne $job.id -or $ack.status -cne 'WAITING_FORM'){throw 'INVALID_OUTPUT'}
+       Write-Host "Job $($job.id): WAITING_FORM"
+       continue
+      }
       if($null -ne $plan){
        if(-not $tbCompactCapable -or -not (Test-Path -LiteralPath $out -PathType Leaf)){throw 'INVALID_OUTPUT'}
        $masterPath=Join-Path $jobDir 'compact-master.json'
+       if($Tb2000AdjustmentStaging -and (Test-Path -LiteralPath $masterPath)){throw 'INVALID_OUTPUT'}
        @{desktopMaster=$plan.Value} | ConvertTo-Json -Depth 30 -Compress | Set-Content -LiteralPath $masterPath -Encoding UTF8
+       if($Tb2000AdjustmentStaging -and (Get-FileHash -LiteralPath $engineEntry -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$tbConfig.engineSha256){throw 'INVALID_OUTPUT'}
+       if($Tb2000AdjustmentStaging){Assert-Tb2000EngineExecutable $engineEntry ([string]$tbConfig.engineExecutableSha256)}
        $engineArgs=@(('"' + $engineEntry + '"'),('"' + $masterPath + '"'),('"' + $jobDir + '"'),('"' + $out + '"'))
        $engineProcess=Start-Process -FilePath $node -ArgumentList $engineArgs -WindowStyle Hidden -PassThru
        try{
@@ -295,7 +403,20 @@ try{
         $toStore=$out
         $digestToStore=$sourceHash
         $uploadRequest=@{action='prepareWorkbook';kind=$job.kind;jobId=$job.id;lease=$job.lease;sourceSha256=$sourceHash}
-        if($null -ne $revision){
+        if($stagePhase -ceq 'FORM_RESUME'){
+         if($sourceHash -cne [string]$resume.sourceSha256){throw 'INVALID_OUTPUT'}
+         $uploadRequest.mode='SAP_LIVE'
+         $uploadRequest.inputsSha256=$stageProof
+         $result.inputsSha256=$stageProof
+         if(@($plan.Value.adjustments).Count -gt 0){
+          $toStore=Join-Path $jobDir 'cost-revision.xlsx'
+          $null=Assert-Tb2000OwnerFile $toStore
+          $digestToStore=(Get-FileHash -LiteralPath $toStore -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($digestToStore -ceq $sourceHash){throw 'INVALID_OUTPUT'}
+          $uploadRequest.workbookSha256=$digestToStore
+          $result.workbookSha256=$digestToStore
+         }
+        }elseif($null -ne $revision){
          $toStore=Join-Path $jobDir 'cost-revision.xlsx'
          if(-not (Test-Path -LiteralPath $toStore -PathType Leaf)){throw 'INVALID_OUTPUT'}
          $digestToStore=(Get-FileHash -LiteralPath $toStore -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -309,8 +430,10 @@ try{
          $ready=$slot.PSObject.Properties['alreadyUploaded']
          if($null -eq $ready -or $ready.Value -ne $true){
           $upload=[Uri]$slot.uploadUrl
-          $expected="/storage/v1/object/upload/sign/cost-tb-workbooks-production/$($tbScope.companyCode)/$($tbScope.fiscalYear)/$($tbScope.fiscalPeriod)/$($job.id)/$digestToStore.xlsx"
-          if($upload.Scheme -cne 'https' -or $upload.Authority -cne 'qkduwopjxagzcdvzsddf.supabase.co' -or $upload.UserInfo -or $upload.Fragment -or $upload.AbsolutePath -cne $expected -or -not $upload.Query.StartsWith('?token=')){throw 'Invalid workbook target.'}
+          $bucket=if($Tb2000AdjustmentStaging){'cost-tb-workbooks-staging'}else{'cost-tb-workbooks-production'}
+          $hostName=if($Tb2000AdjustmentStaging){'hrphqahroytajufkfkxg.supabase.co'}else{'qkduwopjxagzcdvzsddf.supabase.co'}
+          $expected="/storage/v1/object/upload/sign/$bucket/$($tbScope.companyCode)/$($tbScope.fiscalYear)/$($tbScope.fiscalPeriod)/$($job.id)/$digestToStore.xlsx"
+          if($upload.Scheme -cne 'https' -or $upload.Authority -cne $hostName -or $upload.UserInfo -or $upload.Fragment -or $upload.AbsolutePath -cne $expected -or -not $upload.Query.StartsWith('?token=')){throw 'Invalid workbook target.'}
           try {
            $null=Invoke-WebRequest -Method Put -Uri $upload -InFile $toStore -ContentType 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' -Headers @{'x-upsert'='false'} -TimeoutSec 90 -MaximumRedirection 0 -UseBasicParsing
           }catch{
@@ -387,6 +510,7 @@ try{
      if($job.kind -ceq 'COST_TB_EXTRACT'){
       if($result.ContainsKey('compactJson')){
        $complete=@{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;scope=$result.scope;mode=$result.mode;sha256=$result.sha256;sourceSha256=$result.sourceSha256;compactJson=$result.compactJson}
+       if($result.ContainsKey('inputsSha256')){$complete.inputsSha256=$result.inputsSha256}
        if($result.ContainsKey('workbookSha256')){$complete.workbookSha256=$result.workbookSha256}
        $ack=Send-Result $complete
       }else{
