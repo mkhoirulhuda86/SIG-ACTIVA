@@ -278,6 +278,8 @@ export default function MonitoringAccrualPage() {
   const [realisasiViewOnly, setRealisasiViewOnly] = useState(false);
   const [realisasiData, setRealisasiData] = useState<RealisasiData[]>([]);
   const [loadingRealisasiData, setLoadingRealisasiData] = useState(false);
+  const [realisasiReadFailed, setRealisasiReadFailed] = useState(false);
+  const realisasiRead = useRef<AbortController | null>(null);
   const [currentAccrualItem, setCurrentAccrualItem] = useState<Accrual | null>(null);
   const [realisasiForm, setRealisasiForm] = useState<RealisasiFormData>({
     tanggalRealisasi: new Date().toISOString().split('T')[0],
@@ -307,6 +309,12 @@ export default function MonitoringAccrualPage() {
   const [costCenterModalAccrual, setCostCenterModalAccrual] = useState<Accrual | null>(null);
   const [costCenterData, setCostCenterData] = useState<CostCenterEntry[]>([]);
   const [loadingCostCenterData, setLoadingCostCenterData] = useState(false);
+  const [costCenterReadFailed, setCostCenterReadFailed] = useState(false);
+  const costCenterRead = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    realisasiRead.current?.abort();
+    costCenterRead.current?.abort();
+  }, []);
   const [costCenterForm, setCostCenterForm] = useState({ costCenter: '', kdAkunBiaya: '', amount: '', headerText: '', lineText: '', keterangan: '' });
   const [editingCostCenterId, setEditingCostCenterId] = useState<number | null>(null);
   const [submittingCostCenter, setSubmittingCostCenter] = useState(false);
@@ -604,14 +612,18 @@ export default function MonitoringAccrualPage() {
   }, [showModal]);
 
   useEffect(() => {
-    if (showRealisasiModal && realisasiModalPanelRef.current) {
-      gsap.fromTo(realisasiModalPanelRef.current, { opacity: 0, scale: 0.93, y: 28 }, { opacity: 1, scale: 1, y: 0, duration: 0.36, ease: 'back.out(1.5)' });
+    if (showRealisasiModal && realisasiModalPanelRef.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const tween = gsap.fromTo(realisasiModalPanelRef.current, { opacity: 0, y: 5 },
+        { opacity: 1, y: 0, duration: 0.2, clearProps: 'opacity,transform' });
+      return () => { tween.kill(); tween.revert(); };
     }
   }, [showRealisasiModal]);
 
   useEffect(() => {
-    if (showCostCenterModal && costCenterModalPanelRef.current) {
-      gsap.fromTo(costCenterModalPanelRef.current, { opacity: 0, scale: 0.93, y: 28 }, { opacity: 1, scale: 1, y: 0, duration: 0.36, ease: 'back.out(1.5)' });
+    if (showCostCenterModal && costCenterModalPanelRef.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const tween = gsap.fromTo(costCenterModalPanelRef.current, { opacity: 0, y: 5 },
+        { opacity: 1, y: 0, duration: 0.2, clearProps: 'opacity,transform' });
+      return () => { tween.kill(); tween.revert(); };
     }
   }, [showCostCenterModal]);
 
@@ -2649,41 +2661,36 @@ export default function MonitoringAccrualPage() {
     }
   };
 
+  const loadRealisasi = async (id: number | undefined) => {
+    realisasiRead.current?.abort();
+    if (id == null) { setLoadingRealisasiData(false); setRealisasiReadFailed(true); return; }
+    const controller = new AbortController();
+    realisasiRead.current = controller;
+    setLoadingRealisasiData(true);
+    setRealisasiReadFailed(false);
+    try {
+      const response = await fetch(`/api/accrual/realisasi?periodeId=${id}`, { signal: controller.signal });
+      if (!response.ok) throw new Error('Realisasi read failed');
+      const data: unknown = await response.json();
+      if (!Array.isArray(data)) throw new Error('Invalid realisasi response');
+      if (!controller.signal.aborted) setRealisasiData(data);
+    } catch {
+      if (!controller.signal.aborted) setRealisasiReadFailed(true);
+    } finally {
+      if (!controller.signal.aborted) setLoadingRealisasiData(false);
+    }
+  };
+
   const handleOpenRealisasiModal = async (periode: AccrualPeriode, viewOnly = false) => {
     clearColumnFilterScope('real:');
     setSelectedRealisasiIds(new Set());
     setSelectedPeriode(periode);
     setRealisasiViewOnly(viewOnly);
     setShowRealisasiModal(true);
-    setLoadingRealisasiData(true);
-    setRealisasiData([]); // Clear previous data
-    
-    // Find the parent accrual item
-    const parentAccrual = accrualData.find(acc => 
-      acc.periodes?.some(p => p.id === periode.id)
-    );
-    setCurrentAccrualItem(parentAccrual || null);
-    
-    // Fetch existing realisasi
-    try {
-      console.log('Fetching realisasi for periode ID:', periode.id);
-      const response = await fetch(`/api/accrual/realisasi?periodeId=${periode.id}`);
-      console.log('Response status:', response.status, response.ok);
-      if (response.ok) {
-        const data = await response.json();
-        console.log('Realisasi data fetched:', data);
-        setRealisasiData(data);
-      } else {
-        const errorText = await response.text();
-        console.error('Failed to fetch realisasi:', response.status, errorText);
-        setRealisasiData([]);
-      }
-    } catch (error) {
-      console.error('Error fetching realisasi:', error);
-      setRealisasiData([]);
-    } finally {
-      setLoadingRealisasiData(false);
-    }
+    setRealisasiData([]);
+    const parent = accrualData.find(item => item.periodes?.some(p => p.id === periode.id));
+    setCurrentAccrualItem(parent || null);
+    await loadRealisasi(periode.id);
   };
 
   const handleRealisasiInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
@@ -3011,27 +3018,36 @@ export default function MonitoringAccrualPage() {
     }
   };
 
+  const loadAccrualCostCenter = async (id: number | undefined) => {
+    costCenterRead.current?.abort();
+    if (id == null) { setLoadingCostCenterData(false); setCostCenterReadFailed(true); return; }
+    const controller = new AbortController();
+    costCenterRead.current = controller;
+    setLoadingCostCenterData(true);
+    setCostCenterReadFailed(false);
+    try {
+      const res = await fetch(`/api/accrual/periode-costcenter?periodeId=${id}`, { signal: controller.signal });
+      if (!res.ok) throw new Error('Accrual cost center read failed');
+      const data: unknown = await res.json();
+      if (!Array.isArray(data)) throw new Error('Invalid accrual cost center response');
+      if (!controller.signal.aborted) setCostCenterData(data);
+    } catch {
+      if (!controller.signal.aborted) setCostCenterReadFailed(true);
+    } finally {
+      if (!controller.signal.aborted) setLoadingCostCenterData(false);
+    }
+  };
+
   const handleOpenCostCenterModal = async (accrual: Accrual, periode: AccrualPeriode) => {
     clearColumnFilterScope('cc:');
     setCostCenterModalAccrual(accrual);
     setCostCenterModalPeriode(periode);
     setShowCostCenterModal(true);
-    setLoadingCostCenterData(true);
     setCostCenterData([]);
     setEditingCostCenterId(null);
     setSelectedCostCenterIds(new Set());
     setCostCenterForm({ costCenter: '', kdAkunBiaya: '', amount: '', headerText: '', lineText: '', keterangan: '' });
-    try {
-      const res = await fetch(`/api/accrual/periode-costcenter?periodeId=${periode.id}`);
-      if (res.ok) {
-        const data = await res.json();
-        setCostCenterData(data);
-      }
-    } catch (error) {
-      console.error('Error fetching cost center data:', error);
-    } finally {
-      setLoadingCostCenterData(false);
-    }
+    await loadAccrualCostCenter(periode.id);
   };
 
   const handleCostCenterInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
@@ -3503,10 +3519,11 @@ export default function MonitoringAccrualPage() {
               <div ref={filterBarRef} className="bg-white rounded-xl border border-gray-200 shadow-sm p-3 sm:p-4 mb-5" style={{ opacity: 0 }}>
                 <div className="flex flex-wrap items-center gap-2">
                   {/* Search */}
-                  <div className="relative flex-1 min-w-[200px]">
+                  <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[200px]">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={15} />
                     <input
-                      type="text"
+                      type="search"
+                      aria-label="Cari accrual"
                       placeholder="Cari akun, vendor, deskripsi..."
                       value={searchTerm}
                       onChange={(e) => setSearchTerm(e.target.value)}
@@ -3710,7 +3727,8 @@ export default function MonitoringAccrualPage() {
                         <tr className="bg-gradient-to-r from-blue-600/10 to-blue-50 font-semibold border-l-4 border-l-blue-500">
                           {canEdit && <td className="px-2 py-3.5" />}
                           <td className="px-3 py-3.5 text-center">
-                            <button
+                            <button type="button"
+                                    aria-label={`Grup akun accrual ${kodeAkun}`} aria-expanded={isKodeAkunExpanded}
                               onClick={() => {
                                 if (mainFilterActive) { toggleFilteredGroup(`account:${kodeAkun}`); return; }
                                     const newExpanded = new Set(expandedKodeAkun);
@@ -3801,7 +3819,8 @@ export default function MonitoringAccrualPage() {
                               <tr className="bg-gradient-to-r from-emerald-500/10 to-emerald-50 font-semibold animate-slide-down border-l-4 border-l-emerald-400">
                                 {canEdit && <td className="px-2 py-3" />}
                                 <td className="px-3 py-3 text-center">
-                                  <button
+                                  <button type="button"
+                                    aria-label={`Grup vendor accrual ${vendor}`} aria-expanded={isVendorExpanded}
                                     onClick={() => {
                                       if (mainFilterActive) { toggleFilteredGroup(`vendor:${vendorKey}`); return; }
                                       const newExpanded = new Set(expandedVendor);
@@ -3883,7 +3902,10 @@ export default function MonitoringAccrualPage() {
                                       }
                                       setExpandedRows(newExpanded);
                                     }}
-                                    className="w-6 h-6 rounded-md hover:bg-slate-100 text-slate-400 hover:text-red-600 flex items-center justify-center transition-all ml-6"
+                                    type="button"
+                                    aria-label={`Detail periode accrual ${item.kdAkr}`}
+                                    aria-expanded={isExpanded}
+                                    className="grid min-h-11 min-w-11 place-items-center rounded-md hover:bg-slate-100 text-slate-600 hover:text-red-600 focus-visible:ring-2 focus-visible:ring-ring"
                                   >
                                     {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                                   </button>
@@ -4430,8 +4452,9 @@ export default function MonitoringAccrualPage() {
                   {realisasiViewOnly && ' (Sudah Terpenuhi)'}
                 </p>
               </div>
-              <button
+              <button aria-label="Tutup riwayat realisasi"
                 onClick={() => {
+                  realisasiRead.current?.abort();
                   setShowRealisasiModal(false);
                   setSelectedPeriode(null);
                   setRealisasiViewOnly(false);
@@ -4448,7 +4471,7 @@ export default function MonitoringAccrualPage() {
                     costCenter: '',
                   });
                 }}
-                className="text-white hover:text-red-100 transition-colors rounded-full hover:bg-white/10 p-1"
+                className="text-white hover:text-red-100 transition-colors rounded-full hover:bg-white/10 min-h-11 min-w-11 grid place-items-center focus-visible:ring-2 focus-visible:ring-white"
               >
                 <X size={24} />
               </button>
@@ -4670,19 +4693,17 @@ export default function MonitoringAccrualPage() {
                   )}
                 </div>
                 {loadingRealisasiData ? (
-                  <div className="p-8 flex flex-col items-center gap-3">
-                    <div className="relative w-10 h-10">
-                      <div className="absolute inset-0 rounded-full border-[3px] border-red-100" />
-                      <div className="absolute inset-0 rounded-full border-[3px] border-t-red-600 border-r-red-300 border-b-transparent border-l-transparent animate-spin" />
-                    </div>
-                    <p className="text-gray-500 text-sm">Memuat history realisasi...</p>
-                  </div>
+                  <WorkspaceFeedback kind="loading" title="Memuat riwayat realisasi" className="m-3" />
+                ) : realisasiReadFailed ? (
+                  <WorkspaceFeedback kind="error" title="Riwayat realisasi gagal dimuat"
+                    description={selectedPeriode.id == null ? "Periode ini belum tersimpan." : "Coba lagi untuk melihat realisasi periode ini. Isian Anda tetap ada di form."}
+                    action={selectedPeriode.id == null ? undefined : { label: 'Coba lagi', onClick: () => void loadRealisasi(selectedPeriode.id) }} className="m-3" />
                 ) : realisasiData.length === 0 ? (
                   <div className="p-8 text-center text-gray-500 text-sm">
                     Belum ada realisasi untuk periode ini
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <div role="region" aria-label="Tabel riwayat realisasi" tabIndex={0} className="overflow-x-auto focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
                     {/* Group realisasi by Cost Element */}
                     {(() => {
                       // Group by kdAkunBiaya
@@ -4881,6 +4902,7 @@ export default function MonitoringAccrualPage() {
             <div className="bg-white px-6 py-4 border-t border-gray-200 flex justify-end">
               <button
                 onClick={() => {
+                  realisasiRead.current?.abort();
                   setShowRealisasiModal(false);
                   setSelectedPeriode(null);
                   setRealisasiViewOnly(false);
@@ -4922,8 +4944,9 @@ export default function MonitoringAccrualPage() {
                   )}
                 </p>
               </div>
-              <button
+              <button aria-label="Tutup rincian cost center"
                 onClick={() => {
+                  costCenterRead.current?.abort();
                   setShowCostCenterModal(false);
                   setCostCenterModalPeriode(null);
                   setCostCenterModalAccrual(null);
@@ -4932,7 +4955,7 @@ export default function MonitoringAccrualPage() {
                   setSelectedCostCenterIds(new Set());
                   setCostCenterForm({ costCenter: '', kdAkunBiaya: '', amount: '', headerText: '', lineText: '', keterangan: '' });
                 }}
-                className="text-white hover:text-amber-100 transition-colors rounded-full hover:bg-white/10 p-1"
+                className="text-white hover:text-amber-100 transition-colors rounded-full hover:bg-white/10 min-h-11 min-w-11 grid place-items-center focus-visible:ring-2 focus-visible:ring-white"
               >
                 <X size={24} />
               </button>
@@ -5155,13 +5178,11 @@ export default function MonitoringAccrualPage() {
                 </div>
 
                 {loadingCostCenterData ? (
-                  <div className="p-8 flex flex-col items-center gap-3">
-                    <div className="relative w-10 h-10">
-                      <div className="absolute inset-0 rounded-full border-[3px] border-amber-100" />
-                      <div className="absolute inset-0 rounded-full border-[3px] border-t-amber-500 border-r-amber-300 border-b-transparent border-l-transparent animate-spin" />
-                    </div>
-                    <p className="text-gray-500 text-sm">Memuat rincian...</p>
-                  </div>
+                  <WorkspaceFeedback kind="loading" title="Memuat rincian cost center" className="m-3" />
+                ) : costCenterReadFailed ? (
+                  <WorkspaceFeedback kind="error" title="Rincian cost center gagal dimuat"
+                    description={costCenterModalPeriode.id == null ? "Periode ini belum tersimpan." : "Coba lagi untuk melihat rincian periode ini. Isian Anda tetap ada di form."}
+                    action={costCenterModalPeriode.id == null ? undefined : { label: 'Coba lagi', onClick: () => void loadAccrualCostCenter(costCenterModalPeriode.id) }} className="m-3" />
                 ) : costCenterData.length === 0 ? (
                   <div className="p-6 text-center">
                     <p className="text-sm text-gray-500 mb-3">Belum ada rincian untuk periode ini</p>
@@ -5173,7 +5194,7 @@ export default function MonitoringAccrualPage() {
                     )}
                   </div>
                 ) : (
-                  <div className="overflow-x-auto p-0">
+                  <div role="region" aria-label="Tabel rincian cost center" tabIndex={0} className="overflow-x-auto p-0 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
                     {(() => {
                       // Group by kdAkunBiaya
                       const grouped = costCenterData.reduce((acc, entry) => {
@@ -5361,6 +5382,7 @@ export default function MonitoringAccrualPage() {
             <div className="bg-white px-6 py-4 border-t border-gray-200 flex justify-end flex-shrink-0">
               <button
                 onClick={() => {
+                  costCenterRead.current?.abort();
                   setShowCostCenterModal(false);
                   setCostCenterModalPeriode(null);
                   setCostCenterModalAccrual(null);

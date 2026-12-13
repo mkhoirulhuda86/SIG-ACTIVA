@@ -1,22 +1,20 @@
 'use client';
 
-import { useEffect, useState, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useState, useMemo, useRef } from 'react';
 import { TrendingUp, TrendingDown, CheckCircle, DollarSign, FileText, Package, CreditCard, Clock, BarChart2, Minus } from 'lucide-react';
 import dynamic from 'next/dynamic';
-import { gsap } from 'gsap';
-import { animate, stagger } from 'animejs';
 import { Card, CardContent, CardHeader, CardTitle } from './components/ui/card';
 import { Badge } from './components/ui/badge';
-import { Skeleton } from './components/ui/skeleton';
+import { Button } from './components/ui/button';
+import { WorkspaceFeedback } from './components/ui/workspace-feedback';
+import { DashboardWorkPriorities } from './components/dashboard/work-priorities';
 import { Separator } from './components/ui/separator';
 import { cn } from '@/lib/utils';
-import MetricCard from './components/MetricCard';
 import RekonsiliasiCard from './components/RekonsiliasiCard';
 import SimpleBarChart from './components/SimpleBarChart';
 import DonutChart from './components/DonutChart';
 import StatusCard from './components/StatusCard';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
-import SwiperCardCarousel from './components/SwiperCardCarousel';
 
 const Sidebar = dynamic(() => import('./components/Sidebar'), { ssr: false });
 const Header  = dynamic(() => import('./components/Header'),  { ssr: false });
@@ -76,84 +74,68 @@ interface DashboardSummary {
   };
 }
 
-/* ── Module-level cache (survives re-renders, cleared on realtime push) ── */
-let _cache: { data: DashboardSummary; ts: number } | null = null;
-const CACHE_TTL = 90_000; // 90 seconds
+function DashboardMetric({ title, value, icon: Icon }: { title: string; value: string; icon: typeof TrendingUp }) {
+  return (
+    <div className="flex min-w-0 items-start gap-3 rounded-xl border bg-card px-4 py-3 text-card-foreground">
+      <Icon aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-primary" />
+      <div className="min-w-0">
+        <dt className="text-sm font-medium text-muted-foreground">{title}</dt>
+        <dd className="break-words text-xl font-semibold tabular-nums">{value}</dd>
+      </div>
+    </div>
+  );
+}
 
 export default function DashboardPage() {
-  const contentRef   = useRef<HTMLDivElement>(null);
-  const debounceRef  = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const skeletonRef  = useRef<HTMLDivElement>(null);
-  const materialRef  = useRef<HTMLDivElement>(null);
-  const fluktuasiRef = useRef<HTMLDivElement>(null);
-  const trendRef     = useRef<HTMLDivElement>(null);
-
-
-  /* ── GSAP: animate grid sections in on load ──────────────── */
-  useEffect(() => {
-    if (!contentRef.current) return;
-    const sections = contentRef.current.querySelectorAll('.dashboard-section');
-    if (sections.length === 0) return;
-    gsap.fromTo(
-      sections,
-      { opacity: 0, y: 32 },
-      { opacity: 1, y: 0, duration: 0.65, ease: 'power3.out', stagger: 0.12, delay: 0.1 }
-    );
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const [summary, setSummary] = useState<DashboardSummary | null>(
-    _cache ? _cache.data : null
-  );
-  const [loading, setLoading]       = useState(!_cache);   // full skeleton
-  const [refreshing, setRefreshing] = useState(false);      // top loading bar
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeRead = useRef<AbortController | null>(null);
+  const [summary, setSummary] = useState<DashboardSummary | null>(null);
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  const [requestState, setRequestState] = useState<'pending' | 'ready' | 'failed' | 'session' | 'forbidden'>('pending');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
-  /* ── GSAP: stagger skeleton cards in on initial load ────────────────── */
-  useEffect(() => {
-    if (!loading || !skeletonRef.current) return;
-    const cards = skeletonRef.current.querySelectorAll('.sk-card');
-    if (!cards.length) return;
-    gsap.fromTo(cards,
-      { opacity: 0, y: 22 },
-      { opacity: 1, y: 0, duration: 0.5, ease: 'power3.out', stagger: 0.09 }
-    );
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading]);
+  const fetchDashboardSummary = useCallback(async () => {
+    activeRead.current?.abort();
+    const controller = new AbortController();
+    activeRead.current = controller;
+    setRequestState('pending');
 
-  const fetchDashboardSummary = async (bustCache = false) => {
-    if (!bustCache && _cache && Date.now() - _cache.ts < CACHE_TTL) {
-      setSummary(_cache.data);
-      setLoading(false);
-      return;
-    }
     try {
-      if (!_cache) {
-        setLoading(true);      // no data yet — show full skeleton
-      } else {
-        setRefreshing(true);   // stale data visible — show top bar only
+      const res = await fetch('/api/dashboard/summary', { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (res.status === 401 || res.status === 403) {
+        // Never retain an earlier snapshot once the session is no longer authorized.
+        setSummary(null);
+        setUpdatedAt(null);
+        setRequestState(res.status === 401 ? 'session' : 'forbidden');
+        return;
       }
-      const res = await fetch('/api/dashboard/summary');
-      if (res.ok) {
-        const data: DashboardSummary = await res.json();
-        _cache = { data, ts: Date.now() };
-        setSummary(data);
-      }
-    } catch (e) {
-      console.error('Error fetching dashboard summary:', e);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (!res.ok) throw new Error('Dashboard read failed');
+      const data: DashboardSummary = await res.json();
+      if (controller.signal.aborted) return;
+      setSummary(data);
+      setUpdatedAt(new Date());
+      setRequestState('ready');
+    } catch {
+      if (!controller.signal.aborted) setRequestState('failed');
     }
-  };
+  }, []);
 
-  useEffect(() => { fetchDashboardSummary(); }, []);
+  useEffect(() => {
+    void fetchDashboardSummary();
+    return () => {
+      activeRead.current?.abort();
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, [fetchDashboardSummary]);
 
-  // Realtime: bust cache + debounced re-fetch
+  // Preserve the existing debounced realtime refresh and server-side cache.
   useRealtimeUpdates(['accrual', 'prepaid', 'material', 'fluktuasi'], () => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => fetchDashboardSummary(true), 300);
+    debounceRef.current = setTimeout(() => void fetchDashboardSummary(), 300);
   });
+
+  const hasRecords = !!(summary && (summary.accrual.total || summary.prepaid.total || summary.material.total || summary.fluktuasi.total));
 
   const materialChartData = useMemo(() => {
     if (!summary) return [];
@@ -198,122 +180,6 @@ export default function DashboardPage() {
     return summary.fluktuasi.topByKlasifikasi.map(v => ({ label: v.label, value: v.value }));
   }, [summary]);
 
-  /* ── GSAP: animate material progress bars on data load + hover ── */
-  useEffect(() => {
-    if (!materialRef.current || !materialChartData.length) return;
-    const bars = materialRef.current.querySelectorAll<HTMLElement>('.mat-bar');
-    gsap.from(bars, { width: '0%', duration: 1.1, ease: 'power3.out', stagger: 0.08, delay: 0.15 });
-
-    const rows = materialRef.current.querySelectorAll<HTMLElement>('.mat-row');
-    const cleanups: (() => void)[] = [];
-    rows.forEach(row => {
-      const track = row.querySelector<HTMLElement>('.mat-track');
-      const rowBars = row.querySelectorAll<HTMLElement>('.mat-bar');
-      const onEnter = () => {
-        gsap.to(row,    { y: -3, scale: 1.01, duration: 0.25, ease: 'power2.out' });
-        gsap.to(track,  { boxShadow: '0 4px 16px rgba(0,0,0,0.15)', duration: 0.25 });
-        gsap.to(rowBars, { filter: 'brightness(1.15)', duration: 0.2 });
-      };
-      const onLeave = () => {
-        gsap.to(row,    { y: 0,  scale: 1,    duration: 0.3, ease: 'power2.inOut' });
-        gsap.to(track,  { boxShadow: '0 0px 0px rgba(0,0,0,0)',  duration: 0.3 });
-        gsap.to(rowBars, { filter: 'brightness(1)', duration: 0.25 });
-      };
-      row.addEventListener('mouseenter', onEnter);
-      row.addEventListener('mouseleave', onLeave);
-      cleanups.push(() => {
-        row.removeEventListener('mouseenter', onEnter);
-        row.removeEventListener('mouseleave', onLeave);
-      });
-    });
-    return () => cleanups.forEach(c => c());
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [materialChartData]);
-
-  /* ── anime.js: stagger + GSAP hover for fluktuasi stat cards ── */
-  useEffect(() => {
-    if (!fluktuasiRef.current) return;
-    const cards = Array.from(fluktuasiRef.current.querySelectorAll<HTMLElement>('.flukt-card'));
-    if (!cards.length) return;
-
-    // entrance stagger
-    animate(cards, {
-      opacity:    [0, 1],
-      translateY: [28, 0],
-      scale:      [0.96, 1],
-      duration:   500,
-      delay:      stagger(100),
-      ease:       'outExpo',
-    });
-
-    // GSAP hover per card
-    const cleanups: (() => void)[] = [];
-    cards.forEach(card => {
-      const bar   = card.querySelector<HTMLElement>('.h-1');
-      const value = card.querySelector<HTMLElement>('.text-2xl');
-      const onEnter = () => {
-        gsap.to(card,  { y: -6, scale: 1.02, boxShadow: '0 8px 28px rgba(0,0,0,0.12)', duration: 0.28, ease: 'power2.out' });
-        if (bar)   gsap.to(bar,   { scaleX: 1.04, duration: 0.28, ease: 'power2.out', transformOrigin: 'left' });
-        if (value) gsap.to(value, { scale: 1.06, duration: 0.22, ease: 'back.out(2)' });
-      };
-      const onLeave = () => {
-        gsap.to(card,  { y: 0, scale: 1, boxShadow: '0 0px 0px rgba(0,0,0,0)', duration: 0.35, ease: 'power2.inOut' });
-        if (bar)   gsap.to(bar,   { scaleX: 1, duration: 0.3, ease: 'power2.inOut', transformOrigin: 'left' });
-        if (value) gsap.to(value, { scale: 1, duration: 0.28, ease: 'power2.inOut' });
-      };
-      card.addEventListener('mouseenter', onEnter);
-      card.addEventListener('mouseleave', onLeave);
-      cleanups.push(() => {
-        card.removeEventListener('mouseenter', onEnter);
-        card.removeEventListener('mouseleave', onLeave);
-      });
-    });
-    return () => cleanups.forEach(c => c());
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [summary?.fluktuasi?.total]);
-
-  /* ── GSAP: animate trend bars + hover ─────────────────── */
-  useEffect(() => {
-    if (!trendRef.current) return;
-    const bars = trendRef.current.querySelectorAll<HTMLElement>('.trend-bar');
-    if (!bars.length) return;
-
-    // entrance
-    gsap.from(bars, { width: '0%', duration: 0.9, ease: 'power2.out', stagger: 0.08, delay: 0.1 });
-
-    // hover per row
-    const rows = trendRef.current.querySelectorAll<HTMLElement>('.trend-row');
-    const cleanups: (() => void)[] = [];
-    rows.forEach(row => {
-      const bar    = row.querySelector<HTMLElement>('.trend-bar');
-      const label  = row.querySelector<HTMLElement>('.trend-label');
-      const value  = row.querySelector<HTMLElement>('.trend-value');
-      const track  = row.querySelector<HTMLElement>('.trend-track');
-      const onEnter = () => {
-        gsap.to(row,   { y: -2, duration: 0.22, ease: 'power2.out' });
-        if (bar)   gsap.to(bar,   { filter: 'brightness(1.2) saturate(1.3)', duration: 0.2 });
-        if (track) gsap.to(track, { boxShadow: '0 2px 12px rgba(0,0,0,0.1)', duration: 0.22 });
-        if (label) gsap.to(label, { x: 4, duration: 0.22, ease: 'power2.out' });
-        if (value) gsap.to(value, { scale: 1.08, duration: 0.2, ease: 'back.out(2)' });
-      };
-      const onLeave = () => {
-        gsap.to(row,   { y: 0, duration: 0.3, ease: 'power2.inOut' });
-        if (bar)   gsap.to(bar,   { filter: 'brightness(1) saturate(1)', duration: 0.28 });
-        if (track) gsap.to(track, { boxShadow: '0 0px 0px rgba(0,0,0,0)', duration: 0.3 });
-        if (label) gsap.to(label, { x: 0, duration: 0.28, ease: 'power2.inOut' });
-        if (value) gsap.to(value, { scale: 1, duration: 0.28, ease: 'power2.inOut' });
-      };
-      row.addEventListener('mouseenter', onEnter);
-      row.addEventListener('mouseleave', onLeave);
-      cleanups.push(() => {
-        row.removeEventListener('mouseenter', onEnter);
-        row.removeEventListener('mouseleave', onLeave);
-      });
-    });
-    return () => cleanups.forEach(c => c());
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [summary?.fluktuasi?.last6Periodes]);
-
   return (
     <div className="flex min-h-screen bg-background overflow-x-hidden">
       {/* Mobile Sidebar Overlay */}
@@ -325,204 +191,76 @@ export default function DashboardPage() {
       )}
 
       {/* Sidebar */}
-      <div className={`fixed inset-y-0 left-0 z-50 w-64 transform transition-transform duration-300 ease-in-out ${
-        isMobileSidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+      <div className={`fixed inset-y-0 left-0 z-50 w-64 transform motion-safe:transition-transform motion-safe:duration-300 ease-in-out ${
+        isMobileSidebarOpen ? 'translate-x-0' : 'invisible -translate-x-full lg:visible lg:translate-x-0'
       }`}>
-        <Sidebar onClose={() => setIsMobileSidebarOpen(false)} />
+        <Sidebar isOpen={isMobileSidebarOpen} onClose={() => setIsMobileSidebarOpen(false)} />
       </div>
 
       {/* Main Content */}
       <div className="flex-1 bg-background lg:ml-64 min-w-0 overflow-x-hidden">
-        {/* Top loading bar — shown during background refetch */}
-        {refreshing && (
-          <div className="fixed top-0 left-0 right-0 z-[100] h-1 overflow-hidden">
-            <div className="h-full bg-primary animate-[loadingBar_1.2s_ease-in-out_infinite]" />
-          </div>
-        )}
         <Header
           title="Dashboard"
           onMenuClick={() => setIsMobileSidebarOpen(!isMobileSidebarOpen)}
-          subtitle="Ringkasan aktivitas dan monitoring accrual"
+          subtitle="Ringkasan operasional dan tindak lanjut"
         />
 
-        <div ref={contentRef} className="p-4 sm:p-6 md:p-8 space-y-6 min-w-0 max-w-full overflow-x-hidden">
-          <style jsx global>{`
-            body {
-              overflow-x: hidden;
-            }
-            html {
-              overflow-x: hidden;
-            }
-          `}</style>
-
-          {/* ─── Metric Cards ─────────────────────────────────── */}
-          <div className="dashboard-section">
-            <SwiperCardCarousel
-              slideClassName="h-full"
-              showPagination={false}
-              breakpoints={{
-                0: { slidesPerView: 1, spaceBetween: 12 },
-                640: { slidesPerView: 2, spaceBetween: 12 },
-                1024: { slidesPerView: 4, spaceBetween: 16 },
-              }}
-              items={[
-                <MetricCard
-                  key="total-accrual"
-                  title="Total Accrual"
-                  value={formatCurrency(summary?.accrual?.financial?.total ?? 0)}
-                  icon={<TrendingUp className="w-5 h-5" />}
-                  color="blue"
-                />,
-                <MetricCard
-                  key="total-realisasi"
-                  title="Total Realisasi"
-                  value={formatCurrency(summary?.accrual?.financial?.realized ?? 0)}
-                  icon={<CheckCircle className="w-5 h-5" />}
-                  color="green"
-                />,
-                <MetricCard
-                  key="total-saldo-accrual"
-                  title="Total Saldo Accrual"
-                  value={formatCurrency(Math.abs(summary?.accrual?.financial?.remaining ?? 0))}
-                  icon={<DollarSign className="w-5 h-5" />}
-                  color="red"
-                />,
-                <MetricCard
-                  key="jumlah-accrual"
-                  title="Jumlah Accrual"
-                  value={(summary?.accrual?.total ?? 0).toString()}
-                  icon={<FileText className="w-5 h-5" />}
-                  color="purple"
-                />,
-              ]}
-            />
-          </div>
-
-          {/* ─── Additional Overview Cards ─────────────────────── */}
-          {summary && (
-            <div className="dashboard-section">
-              <SwiperCardCarousel
-                slideClassName="h-full"
-                showPagination={false}
-                breakpoints={{
-                  0: { slidesPerView: 1, spaceBetween: 12 },
-                  640: { slidesPerView: 3, spaceBetween: 16 },
-                }}
-                items={[
-                  <MetricCard
-                    key="total-material"
-                    title="Total Material"
-                    value={summary.material.total.toString()}
-                    icon={<Package className="w-5 h-5" />}
-                    color="indigo"
-                  />,
-                  <MetricCard
-                    key="total-prepaid"
-                    title="Total Prepaid"
-                    value={summary.prepaid.total.toString()}
-                    icon={<CreditCard className="w-5 h-5" />}
-                    color="teal"
-                  />,
-                  <MetricCard
-                    key="saldo-prepaid"
-                    title="Saldo Prepaid"
-                    value={formatCurrency(summary.prepaid.financial.remaining)}
-                    icon={<Clock className="w-5 h-5" />}
-                    color="orange"
-                  />,
-                ]}
+        <main className="p-4 sm:p-6 md:p-8 space-y-6 min-w-0 max-w-full">
+          <DashboardWorkPriorities snapshot={summary} />
+          <section aria-labelledby="dashboard-overview-title" className="space-y-4">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h2 id="dashboard-overview-title" className="text-lg font-semibold">Ringkasan operasional</h2>
+                {updatedAt && <p className="text-sm text-muted-foreground">Terakhir diterima {updatedAt.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false })} (waktu perangkat).</p>}
+              </div>
+              {summary && (
+                <Button type="button" variant="outline" className="min-h-11" disabled={requestState === 'pending'} onClick={() => void fetchDashboardSummary()}>
+                  {requestState === 'pending' ? 'Memperbarui…' : 'Muat ulang'}
+                </Button>
+              )}
+            </div>
+            {requestState === 'pending' && !summary && (
+              <WorkspaceFeedback kind="loading" title="Memuat ringkasan dashboard" />
+            )}
+            {requestState === 'pending' && summary && <p role="status" className="text-sm text-muted-foreground">Memperbarui ringkasan. Data sebelumnya tetap tersedia.</p>}
+            {requestState === 'failed' && (
+              <WorkspaceFeedback
+                kind="error"
+                title="Ringkasan belum berhasil dimuat"
+                description={summary ? 'Angka yang tampil berasal dari pemuatan terakhir dan mungkin sudah berubah.' : 'Belum ada angka yang bisa ditampilkan.'}
+                action={{ label: 'Coba lagi', onClick: () => void fetchDashboardSummary() }}
               />
-            </div>
-          )}
+            )}
+            {requestState === 'session' && (
+              <WorkspaceFeedback kind="error" title="Sesi sudah berakhir" description="Masuk kembali untuk melihat ringkasan." action={{ label: 'Masuk kembali', href: '/login' }} />
+            )}
+            {requestState === 'forbidden' && <WorkspaceFeedback kind="error" title="Ringkasan tidak dapat diakses dengan akun ini" />}
+            {requestState === 'ready' && !hasRecords && <WorkspaceFeedback kind="empty" title="Belum ada data ringkasan" description="Gunakan pintasan modul untuk memeriksa sumber data." />}
 
-          {/* ─── Loading skeleton ──────────────────────────────── */}
-          {loading && (
-            <div ref={skeletonRef} className="space-y-4">
-              {/* Material bars skeleton */}
-              <Card className="sk-card">
-                <CardHeader className="pb-2">
-                  <div className="flex items-center justify-between">
-                    <Skeleton className="h-5 w-48" />
-                    <Skeleton className="h-5 w-28 rounded-full" />
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  {[...Array(5)].map((_, i) => (
-                    <div key={i} className="space-y-1.5">
-                      <div className="flex justify-between">
-                        <Skeleton className="h-3 w-1/4" />
-                        <Skeleton className="h-3 w-20" />
-                      </div>
-                      <Skeleton className="h-8 w-full rounded-full" />
-                      <div className="flex justify-between">
-                        <Skeleton className="h-3 w-28" />
-                        <Skeleton className="h-3 w-20" />
-                      </div>
-                    </div>
-                  ))}
-                </CardContent>
-              </Card>
-              {/* Donut charts skeleton */}
-              <div className="sk-card grid grid-cols-1 xl:grid-cols-2 gap-4 min-w-0">
-                {[0, 1].map(i => (
-                  <Card key={i}>
-                    <CardHeader className="pb-2"><Skeleton className="h-5 w-36" /></CardHeader>
-                    <CardContent className="flex gap-6 items-center">
-                      <Skeleton className="h-36 w-36 rounded-full shrink-0 mx-auto lg:mx-0" />
-                      <div className="flex-1 space-y-2 hidden lg:block">
-                        {[...Array(3)].map((_, j) => (
-                          <div key={j} className="flex items-center gap-2">
-                            <Skeleton className="h-3 w-3 rounded-full" />
-                            <Skeleton className="h-3 flex-1" />
-                          </div>
-                        ))}
-                      </div>
-                    </CardContent>
-                  </Card>
-                ))}
-              </div>
-              {/* Bar charts skeleton */}
-              <div className="sk-card grid grid-cols-1 xl:grid-cols-2 gap-4 min-w-0">
-                {[0, 1].map(i => (
-                  <Card key={i}>
-                    <CardHeader className="pb-2"><Skeleton className="h-5 w-48" /></CardHeader>
-                    <CardContent className="space-y-3">
-                      {[...Array(5)].map((_, j) => (
-                        <div key={j} className="flex items-center gap-3">
-                          <Skeleton className="h-3 w-20 shrink-0" />
-                          <Skeleton className="h-5 flex-1 rounded-full" />
-                          <Skeleton className="h-3 w-14 shrink-0" />
-                        </div>
-                      ))}
-                    </CardContent>
-                  </Card>
-                ))}
-              </div>
-              {/* Centered loading overlay */}
-              <div className="fixed inset-0 pointer-events-none flex items-center justify-center z-10">
-                <div className="bg-white/90 backdrop-blur-sm border border-primary/20 rounded-2xl shadow-2xl px-8 py-6 flex flex-col items-center gap-3">
-                  <div className="relative w-14 h-14">
-                    <div className="absolute inset-0 rounded-full border-4 border-primary/10" />
-                    <div className="absolute inset-0 rounded-full border-4 border-t-primary border-r-primary/40 border-b-transparent border-l-transparent animate-spin" />
-                    <BarChart2 className="absolute inset-0 m-auto w-6 h-6 text-primary" />
-                  </div>
-                  <p className="text-slate-700 text-sm font-semibold tracking-wide">Memuat data dashboard...</p>
-                  <div className="flex gap-1.5">
-                    {[0, 1, 2].map(i => (
-                      <div key={i} className="w-2 h-2 rounded-full bg-primary animate-bounce"
-                        style={{ animationDelay: `${i * 0.15}s` }} />
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
+            {summary && summary.accrual.total > 0 && (
+              <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                <DashboardMetric title="Total Accrual" value={formatCurrency(summary.accrual.financial.total)} icon={TrendingUp} />
+                <DashboardMetric title="Total Realisasi" value={formatCurrency(summary.accrual.financial.realized)} icon={CheckCircle} />
+                <DashboardMetric title="Total Saldo Accrual" value={formatCurrency(Math.abs(summary.accrual.financial.remaining))} icon={DollarSign} />
+                <DashboardMetric title="Jumlah Accrual" value={summary.accrual.total.toLocaleString('id-ID')} icon={FileText} />
+              </dl>
+            )}
 
-          {/* ─── Charts ─────────────────────────────────────────── */}
-          {!loading && summary && (
+            {summary && (summary.material.total > 0 || summary.prepaid.total > 0) && (
+              <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {summary.material.total > 0 && <DashboardMetric title="Total Material" value={summary.material.total.toLocaleString('id-ID')} icon={Package} />}
+                {summary.prepaid.total > 0 && <>
+                  <DashboardMetric title="Total Prepaid" value={summary.prepaid.total.toLocaleString('id-ID')} icon={CreditCard} />
+                  <DashboardMetric title="Saldo Prepaid" value={formatCurrency(summary.prepaid.financial.remaining)} icon={Clock} />
+                </>}
+              </dl>
+            )}
+
+          {/* Existing charts are preserved after a successful non-empty read. */}
+          {summary && hasRecords && (
             <>
               {/* Material stacked progress bars */}
-              <div className="dashboard-section">
+              {materialChartData.length > 0 && (
                 <Card>
                   <CardHeader className="pb-2">
                     <div className="flex items-center justify-between flex-wrap gap-2">
@@ -530,14 +268,14 @@ export default function DashboardPage() {
                       <Badge variant="outline" className="text-xs">Berdasarkan Selisih</Badge>
                     </div>
                   </CardHeader>
-                  <CardContent ref={materialRef}>
+                  <CardContent>
                     <div className="space-y-4">
                       {materialChartData.map((item, index) => {
                         const total          = item.countSelisih + item.countClear;
                         const selisihPercent = total > 0 ? (item.countSelisih / total) * 100 : 0;
                         const clearPercent   = total > 0 ? (item.countClear   / total) * 100 : 0;
                         return (
-                          <div key={index} className="mat-row space-y-1.5 cursor-pointer">
+                          <div key={index} className="mat-row space-y-1.5">
                             <div className="flex justify-between items-center text-sm">
                               <span className="font-medium text-foreground">{item.label}</span>
                               <span className="text-xs text-muted-foreground">
@@ -587,18 +325,17 @@ export default function DashboardPage() {
                     </div>
                   </CardContent>
                 </Card>
-              </div>
-
+              )}
               {/* Prepaid & Accrual donut charts */}
               <div className="dashboard-section grid grid-cols-1 xl:grid-cols-2 gap-4 min-w-0">
-                <DonutChart data={prepaidDonutData} title="Status Prepaid"  centerText={summary.prepaid.total.toString()} centerSubtext="Total Prepaid" />
-                <DonutChart data={accrualDonutData} title="Status Accrual"  centerText={summary.accrual.total.toString()} centerSubtext="Saldo" />
+                {summary.prepaid.total > 0 && <DonutChart data={prepaidDonutData} title="Status Prepaid" centerText={summary.prepaid.total.toString()} centerSubtext="Total Prepaid" />}
+                {summary.accrual.total > 0 && <DonutChart data={accrualDonutData} title="Status Accrual" centerText={summary.accrual.total.toString()} centerSubtext="Total Accrual" />}
               </div>
 
               {/* Top classification bar charts */}
               <div className="dashboard-section grid grid-cols-1 xl:grid-cols-2 gap-4 min-w-0">
-                <SimpleBarChart data={topAccrualByKlasifikasiData} title="Top 5 Accrual (Berdasarkan Klasifikasi)"  color="#dc2626" />
-                <SimpleBarChart data={topPrepaidByKlasifikasiData} title="Top 5 Prepaid (Berdasarkan Klasifikasi)"  color="#059669" />
+                {topAccrualByKlasifikasiData.length > 0 && <SimpleBarChart data={topAccrualByKlasifikasiData} title="Top 5 Accrual (Berdasarkan Klasifikasi)" color="#dc2626" />}
+                {topPrepaidByKlasifikasiData.length > 0 && <SimpleBarChart data={topPrepaidByKlasifikasiData} title="Top 5 Prepaid (Berdasarkan Klasifikasi)" color="#059669" />}
               </div>
 
               {/* ─── Fluktuasi OI/EXP ─────────────────────────────── */}
@@ -612,9 +349,9 @@ export default function DashboardPage() {
                     </Badge>
                   </div>
 
-                  {/* Fluktuasi stat cards — animated by anime.js stagger */}
-                  <div ref={fluktuasiRef} className="dashboard-section grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <Card className="flukt-card overflow-hidden cursor-pointer">
+                  {/* Fluktuasi stat cards */}
+                  <div className="dashboard-section grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <Card className="flukt-card overflow-hidden">
                       <div className="h-1 bg-primary" />
                       <CardContent className="pt-5">
                         <p className="text-xs text-muted-foreground mb-1">Total Records</p>
@@ -623,7 +360,7 @@ export default function DashboardPage() {
                       </CardContent>
                     </Card>
 
-                    <Card className="flukt-card overflow-hidden cursor-pointer">
+                    <Card className="flukt-card overflow-hidden">
                       <div className="h-1 bg-violet-500" />
                       <CardContent className="pt-5">
                         <p className="text-xs text-muted-foreground mb-1">Net Amount</p>
@@ -632,7 +369,7 @@ export default function DashboardPage() {
                       </CardContent>
                     </Card>
 
-                    <Card className="flukt-card overflow-hidden cursor-pointer">
+                    <Card className="flukt-card overflow-hidden">
                       <div className={cn('h-1', {
                         'bg-muted':       summary.fluktuasi.momChange === 0,
                         'bg-destructive': summary.fluktuasi.momChange > 0,
@@ -669,12 +406,12 @@ export default function DashboardPage() {
                   <div className="dashboard-section grid grid-cols-1 xl:grid-cols-2 gap-4 min-w-0">
                     <SimpleBarChart data={fluktuasiByKlasifikasiData} title="Top 5 Fluktuasi (Berdasarkan Klasifikasi)" color="#7c3aed" />
 
-                    {/* Trend 6 periode — bars animated by GSAP */}
+                    {/* Tren enam periode */}
                     <Card>
                       <CardHeader className="pb-2">
                         <CardTitle className="text-sm sm:text-base">Trend 6 Periode Terakhir</CardTitle>
                       </CardHeader>
-                      <CardContent ref={trendRef}>
+                      <CardContent>
                         {summary.fluktuasi.last6Periodes.length > 0 ? (
                           <div className="space-y-3">
                             {(() => {
@@ -683,7 +420,7 @@ export default function DashboardPage() {
                                 const pct    = Math.abs(p.value) / maxAbs * 100;
                                 const isLast = i === summary.fluktuasi.last6Periodes.length - 1;
                                 return (
-                                  <div key={p.periode} className="trend-row space-y-1 cursor-pointer">
+                                  <div key={p.periode} className="trend-row space-y-1">
                                     <div className="flex justify-between text-xs">
                                       <span className={cn('trend-label font-medium', isLast ? 'text-primary' : 'text-muted-foreground')}>
                                         {periodeToLabel(p.periode)}
@@ -731,23 +468,24 @@ export default function DashboardPage() {
             </>
           )}
 
+          </section>
+
           {/* ─── Rekonsiliasi ──────────────────────────────────────── */}
-          <div className="dashboard-section grid grid-cols-1 xl:grid-cols-2 gap-4 min-w-0">
-            <RekonsiliasiCard
+          {summary && (summary.accrual.total > 0 || summary.prepaid.total > 0) && <div className="dashboard-section grid grid-cols-1 xl:grid-cols-2 gap-4 min-w-0">
+            {summary.accrual.total > 0 && <RekonsiliasiCard
               title="Rekonsiliasi Accrual vs Realisasi"
               description="Monitoring selisih antara accrual yang dicatat dengan realisasi pembayaran"
               status={summary?.accrual?.financial?.total ? (( summary.accrual.financial.realized / summary.accrual.financial.total) >= 0.8 ? 'normal' : 'warning') : 'normal'}
               percentage={summary?.accrual?.financial?.total ? Math.round((summary.accrual.financial.realized / summary.accrual.financial.total) * 100) : 0}
-            />
-            <RekonsiliasiCard
+            />}
+            {summary.prepaid.total > 0 && <RekonsiliasiCard
               title="Status Prepaid"
               description="Tracking prepaid yang telah diamortisasi"
               status={summary?.prepaid?.financial?.total && summary.prepaid.financial.total > 0 ? (summary.prepaid.financial.cleared / summary.prepaid.financial.total >= 0.7 ? 'normal' : 'warning') : 'normal'}
               percentage={summary?.prepaid?.financial?.total && summary.prepaid.financial.total > 0 ? Math.round((summary.prepaid.financial.cleared / summary.prepaid.financial.total) * 100) : 0}
-            />
-          </div>
-
-        </div>
+            />}
+          </div>}
+        </main>
       </div>
     </div>
   );

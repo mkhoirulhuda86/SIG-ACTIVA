@@ -1,5 +1,7 @@
 'use client';
 
+import { WorkspaceFeedback } from '@/app/components/ui/workspace-feedback';
+
 import { toast } from 'sonner';
 import { useState, useMemo, useEffect, useRef, useCallback, startTransition } from 'react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LabelList } from 'recharts';
@@ -186,7 +188,10 @@ export default function LaporanMaterialPage() {
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [userRole, setUserRole] = useState<string>('');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
-  const [materialRefreshKey, setMaterialRefreshKey] = useState(0);
+  const [readError, setReadError] = useState<{ date: string } | null>(null);
+  const [loadedDate, setLoadedDate] = useState('');
+  const manualDate = useRef('');
+  const requestRef = useRef(0);
 
   const pageRef      = useRef<HTMLDivElement>(null);
   const historySectionRef = useRef<HTMLDivElement>(null);
@@ -245,38 +250,41 @@ export default function LaporanMaterialPage() {
   useEffect(() => { setUserRole(localStorage.getItem('userRole') || ''); }, []);
   const canEdit = userRole === 'ADMIN_SYSTEM' || userRole === 'STAFF_ACCOUNTING';
 
-  // Fetch data for a specific import date (used when user picks from dropdown)
-  const fetchDataForDate = useCallback(async (date: string) => {
-    if (!date) return;
+  // Keep a late response from applying data under a different selected date.
+  const loadMaterial = useCallback(async (date = '') => {
+    const request = ++requestRef.current;
     setIsLoading(true);
+    setReadError(null);
     try {
-      const res = await fetch(`/api/material-data?importDate=${encodeURIComponent(date)}`);
-      if (res.ok) setImportedData(await res.json());
-      else console.error('Failed to load data, status:', res.status);
-    } catch (e) { console.error('Error loading material data:', e); }
-    finally { setIsLoading(false); }
+      const query = date ? `importDate=${encodeURIComponent(date)}` : 'action=init';
+      const res = await fetch(`/api/material-data?${query}`);
+      if (!res.ok) throw new Error('Laporan material belum dapat dimuat');
+      const result = await res.json();
+      if (request !== requestRef.current) return;
+      if (date) {
+        setImportedData(result);
+        setLoadedDate(date);
+      } else {
+        const { history, data } = result;
+        const sorted = (history as string[]).sort((a, b) => new Date(b).getTime() - new Date(a).getTime());
+        setHistoryDates(sorted);
+        setSelectedDate(sorted[0] ?? '');
+        setLoadedDate(sorted[0] ?? '');
+        setImportedData(data);
+      }
+    } catch {
+      if (request === requestRef.current) setReadError({ date });
+    } finally {
+      if (request === requestRef.current) setIsLoading(false);
+    }
   }, []);
 
-  // On mount / refresh: single request returns history + latest data together (1 HTTP round-trip)
+  const cancelPendingRead = useCallback(() => { requestRef.current++; }, []);
   useEffect(() => {
-    const init = async () => {
-      setIsLoading(true);
-      try {
-        const res = await fetch('/api/material-data?action=init');
-        if (res.ok) {
-          const { history, data } = await res.json();
-          const sorted = (history as string[]).sort((a, b) => new Date(b).getTime() - new Date(a).getTime());
-          setHistoryDates(sorted);
-          if (sorted.length > 0) setSelectedDate(sorted[0]);
-          setImportedData(data);
-        }
-      } catch (error) { console.error('Error initialising material page:', error); }
-      finally { setIsLoading(false); }
-    };
-    init();
-  }, [materialRefreshKey]);
-
-  useRealtimeUpdates(['material'], () => { setMaterialRefreshKey(k => k + 1); });
+    void loadMaterial();
+    return cancelPendingRead;
+  }, [loadMaterial, cancelPendingRead]);
+  useRealtimeUpdates(['material'], () => { void loadMaterial(manualDate.current); });
 
   // Debounced search – only re-filter after 280 ms of inactivity
   const handleSearchChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
@@ -291,9 +299,10 @@ export default function LaporanMaterialPage() {
 
   // User explicitly picks a different import date from the dropdown
   const handleDateChange = useCallback((date: string) => {
+    manualDate.current = date;
     setSelectedDate(date);
-    fetchDataForDate(date);
-  }, [fetchDataForDate]);
+    void loadMaterial(date);
+  }, [loadMaterial]);
 
   const uniqueLocations = useMemo(() => {
     if (importedData.length === 0) return ['All'];
@@ -434,6 +443,11 @@ export default function LaporanMaterialPage() {
   };
 
   const handleDataImport = async (data: MaterialData[]) => {
+    requestRef.current++;
+    manualDate.current = '';
+    setLoadedDate(selectedDate);
+    setIsLoading(false);
+    setReadError(null);
     // Optimistically show the data immediately, then persist in background
     startTransition(() => setImportedData(data));
     try {
@@ -447,14 +461,21 @@ export default function LaporanMaterialPage() {
         const dates = await historyResponse.json();
         const sortedDates = dates.sort((a: string, b: string) => new Date(b).getTime() - new Date(a).getTime());
         setHistoryDates(sortedDates);
-        if (sortedDates.length > 0) setSelectedDate(sortedDates[0]);
+        if (sortedDates.length > 0) {
+          setSelectedDate(sortedDates[0]);
+          setLoadedDate(sortedDates[0]);
+        }
       }
       toast.success('Data berhasil diimport dan disimpan ke database!', { description: `Total: ${result.count} records tersimpan` });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error saving to database:', error);
-      toast.error('Data berhasil diimport tetapi gagal disimpan ke database', { description: error.message });
+      toast.error('Data berhasil diimport tetapi gagal disimpan ke database', {
+        description: error instanceof Error ? error.message : 'Terjadi kesalahan saat menyimpan data.',
+      });
     }
   };
+
+  const hasCurrentData = loadedDate === selectedDate;
 
   /* ── render ──────────────────────────────────────────────────────── */
   return (
@@ -485,6 +506,7 @@ export default function LaporanMaterialPage() {
                   </div>
                 </div>
                 <select
+                  aria-label="Pilih tanggal data import"
                   value={selectedDate}
                   onChange={(e) => handleDateChange(e.target.value)}
                   className="w-full sm:w-auto px-3 sm:px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs sm:text-sm bg-white transition-shadow hover:shadow-md"
@@ -506,8 +528,16 @@ export default function LaporanMaterialPage() {
           {/* Loading Skeleton */}
           {isLoading && <LoadingSkeleton />}
 
-          {/* Empty State */}
-          {!isLoading && importedData.length === 0 && (
+          {readError && (
+            <WorkspaceFeedback kind="error" title="Laporan material belum dapat dimuat"
+              description={hasCurrentData && importedData.length > 0
+                ? 'Data terakhir yang berhasil dimuat masih ditampilkan. Coba muat ulang untuk mendapatkan data terbaru.'
+                : 'Coba lagi untuk memuat data tanpa mengulang import Excel.'}
+              action={{ label: 'Coba lagi', onClick: () => void loadMaterial(readError.date) }} />
+          )}
+
+          {/* Empty is only a successful response for the selected date. */}
+          {!isLoading && !readError && importedData.length === 0 && (
             <div className="bg-blue-50 border-l-4 border-blue-500 rounded-xl p-4 sm:p-6" style={{ animation: 'fadeSlideUp 0.45s cubic-bezier(.22,1,.36,1) both' }}>
               <style jsx>{`@keyframes fadeSlideUp { from { opacity:0; transform:translateY(18px); } to { opacity:1; transform:translateY(0); } }`}</style>
               <div className="flex items-start gap-2 sm:gap-3">
@@ -520,8 +550,8 @@ export default function LaporanMaterialPage() {
             </div>
           )}
 
-          {/* Data Sections */}
-          {importedData.length > 0 && (
+          {/* Do not present an older snapshot under a different date. */}
+          {hasCurrentData && importedData.length > 0 && (
             <>
               {/* Header + Metric Cards + Charts */}
               <div ref={statsSectionRef} className="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden">

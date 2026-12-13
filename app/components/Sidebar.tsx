@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useId, useRef, useState } from 'react';
 import { gsap } from 'gsap';
+import SidebarSearch from './SidebarSearch';
+import { menuDestinations } from '@/lib/navigation/search';
 import { isAdmin, getCurrentUserRole, type UserRole } from '../utils/rolePermissions';
 import { cn } from '@/lib/utils';
 import { HPP_ROUTE, canReadHpp, isHppPath } from '@/lib/hpp/access';
@@ -209,6 +211,10 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
             <div className="w-14 h-14 flex items-center justify-center drop-shadow-sm shrink-0"><img src="/logo-aplikasi.png" alt="SIG ACTIVA Logo" className="w-14 h-14 object-contain animate-floatUp" /></div>
             <div><h2 className="font-bold text-foreground text-base leading-tight">SIG ACTIVA</h2><p className="text-[11px] text-muted-foreground leading-tight mt-0.5">Sistem Informasi<br />Akuntansi</p></div>
           </div>
+        </div>
+
+        <div className="px-3 pt-3">
+          <SidebarSearch destinations={menuDestinations(menuGroups)} onNavigate={handleLinkClick} />
         </div>
 
         <ScrollArea className="flex-1">

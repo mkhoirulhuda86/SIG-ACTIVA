@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { verifyCostStructureReadSession } from '@/lib/cost-structure/auth';
 import { getSessionCookieName } from '@/lib/session';
 import { CostTrendChart } from './cost-trend-chart';
+import { CostReadRetry } from './read-retry';
 import { ArrowLeftRight, BarChart3, CalendarClock, ChevronDown, CircleAlert } from 'lucide-react';
 import { formatIdrBillions, formatPercent, periodLabel } from '@/components/cost-fluctuation/analysis/formatting';
 import { loadManagementComparison, loadTrend } from '@/lib/cost-fluctuation/ui/management-data';
@@ -17,13 +18,15 @@ const tone=(value:string)=>Number(value)>0?'text-rose-700':Number(value)<0?'text
 export async function CostTrend({ period, comparison,basis }: { period:WorkspacePeriod; comparison:ComparisonType;basis:WorkspaceBasis }) {
   const jar=await cookies();
   const reader=await verifyCostStructureReadSession(jar.get(getSessionCookieName())?.value);
-  const {months,notesAvailable}=await loadTrend(period,basis,!!reader)
+  const result=await loadTrend(period,basis,!!reader)
     .then(months=>({months,notesAvailable:!!reader}))
-    .catch(async(error:unknown)=>{
-      if(!reader)throw error;
-      return {months:await loadTrend(period,basis),notesAvailable:false};
+    .catch(async()=>{
+      if(!reader)return null;
+      const months=await loadTrend(period,basis).catch(()=>null);
+      return months?{months,notesAvailable:false}:null;
     });
-  return <CostTrendChart months={months} period={period} comparison={comparison} basis={basis} notesAvailable={notesAvailable}/>;
+  if(!result)return <CostReadRetry title="Tren biaya gagal dimuat" description="Coba lagi tanpa mengubah perusahaan, periode, atau basis biaya." />;
+  return <CostTrendChart months={result.months} period={period} comparison={comparison} basis={basis} notesAvailable={result.notesAvailable}/>;
 }
 
 function Metric({ name, value, detail, note, className='', href }: { name:string; value:string; detail:string; note?:string; className?:string; href?:string }) {
@@ -55,11 +58,12 @@ export async function CostComparison({ period, periods, comparison,basis }: { pe
   const compare=resolveComparisonMonths(period,comparison);
   const absent=[...compare.current,...compare.comparison].filter(month=>!periods.some(item=>item.companyCode===period.companyCode&&item.fiscalYear===month.fiscalYear&&item.fiscalPeriod===month.fiscalPeriod));
   const model=absent.length?{state:'unavailable' as const,missing:absent}:await loadManagementComparison(period.id,comparison,basis).catch(()=>({state:'error' as const}));
+  if(model.state==='error')return <CostReadRetry title="Perbandingan biaya gagal dimuat" description="Angka selisih belum ditampilkan. Coba lagi untuk periode dan basis yang sama." />;
   if(model.state!=='available') {
     const monthly=(await loadTrend(period,basis).catch(()=>[])).at(-1);
     return <div className="grid gap-4 lg:grid-cols-3">
       <Metric name="Total biaya bulanan" value={monthly?.amounts.TOTAL!=null?formatIdrBillions(monthly.amounts.TOTAL):'—'} detail={label(period)} />
-      <section className={`${panel} lg:col-span-2`}><h2 className="flex items-center gap-2 font-semibold"><CalendarClock aria-hidden="true" className="h-4 w-4"/>Pembanding {comparison} belum tersedia</h2><p className="mt-2 text-sm text-muted-foreground">{model.state==='error'?'Data perbandingan belum bisa diverifikasi. Angka selisih tidak ditampilkan.':model.missing.length?`${model.state==='basis-unavailable'?'Sumber Derivatif belum tersedia':'TB final belum lengkap'}: ${model.missing.map(label).join(', ')}.`:'Periode pembanding tidak dapat digunakan.'}</p><Link prefetch={false} href={workspaceHref('/cost-structure/upload',context)} className="mt-3 inline-block text-sm font-semibold text-primary hover:underline">Periksa data TB</Link></section>
+      <section className={`${panel} lg:col-span-2`}><h2 className="flex items-center gap-2 font-semibold"><CalendarClock aria-hidden="true" className="h-4 w-4"/>Pembanding {comparison} belum tersedia</h2><p className="mt-2 text-sm text-muted-foreground">{model.missing.length?`${model.state==='basis-unavailable'?'Sumber Derivatif belum tersedia':'TB final belum lengkap'}: ${model.missing.map(label).join(', ')}.`:'Periode pembanding tidak dapat digunakan.'}</p><Link prefetch={false} href={workspaceHref('/cost-structure/upload',context)} className="mt-3 inline-block text-sm font-semibold text-primary hover:underline">Periksa data TB</Link></section>
     </div>;
   }
   const scale=comparisonBarScale(model.groups);
@@ -96,7 +100,7 @@ export async function CostComparison({ period, periods, comparison,basis }: { pe
           return <details key={group.key} className="group rounded-md border border-border">
             <summary className="block min-h-12 cursor-pointer list-none space-y-2 rounded-md px-3 py-3 text-sm hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-primary [&::-webkit-details-marker]:hidden">
               <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                <span className="flex min-w-0 items-center gap-2 break-words font-semibold"><ChevronDown aria-hidden="true" className="size-4 shrink-0 transition-transform group-open:rotate-180"/>{group.label}</span>
+                <span className="flex min-w-0 items-center gap-2 break-words font-semibold"><ChevronDown aria-hidden="true" className="size-4 shrink-0 motion-safe:transition-transform group-open:rotate-180"/>{group.label}</span>
                 <span className={`text-right font-semibold tabular-nums ${tone(group.variance)}`}><span className="mr-1 font-normal text-muted-foreground">Selisih</span>{signed(group.variance)}</span>
               </span>
               <ComparisonBars amount={group} scale={scale.rows[i]} baseline={scale.baseline} currentLabel={currentLabel} previousLabel={previousLabel}/>

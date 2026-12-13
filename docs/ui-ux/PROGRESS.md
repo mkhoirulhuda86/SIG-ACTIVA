@@ -72,3 +72,47 @@ previous release as rollback reference.
   mobile width/overflow, real retry and comparative timing require
   preview/browser evidence. Successful compilation is not a measured
   runtime baseline or release authorization.
+
+## Integrated workspace and report recovery candidate
+
+- Dashboard: real pending Accrual and Prepaid counts lead to the existing
+  modules. An actual zero is separate from an unavailable figure; failed
+  refresh keeps a valid prior snapshot, but expired sessions clear it.
+- Smart Navigation: role-filtered menu search, Ctrl/⌘+K, Escape and return
+  focus; no new route, authorization rules, package or reconciliation menu.
+- HPP: replace the full SVG hit-area outline with a compact keyboard focus
+  marker; preserve touch selection and the COGM/Delivery Quantity tooltip.
+- Material, OI/EXP Resume and Balance Executive: read-only retries on the
+  exact requested context; do not mislabel old figures as a newly selected
+  date/period or an unavailable snapshot as empty.
+- Accrual and Prepaid: separate failed, stale, missing, and filtered results.
+  Keep scope and filters on read retries; cover child period and detail reads.
+- Before/after with local fixture data: navigation passed at 375 and 1440 px;
+  Dashboard at 375, 768, 1024 and 1440 px; HPP at 390 px emulated touch and
+  1440 px keyboard; reporting at 375 and 1440 px; monitoring at 375 px
+  portrait, 812 px landscape and 1440 px. Read failure/retry expectations
+  passed without writing a database. Mobile drawer initial-focus finding is
+  tracked independently; do not assume the shell gate is closed.
+- Representative authenticated verification, before/after performance vs
+  the 10-second target, complete export/formula regression and production
+  example checks are separate release gates. Local fixture results do not
+  establish production performance or cover every subpage or in-use workflow.
+
+### Consolidated gates for this candidate
+
+- Mobile drawer initial focus fixed: 375 px keyboard smoke passed in both
+  normal and reduced motion. Opening moves focus to Close; Escape restores
+  the opener. Accrual read-only recovery still passes with the same 5 GETs.
+- Admin/User Management and Desktop Agent web: real Chromium fixtures passed
+  at 375 and 1280 px for read failure vs. empty, same-GET retry, stale displays,
+  denied access, dialog focus and device filters. No Windows Agent/runtime
+  change, permission change, or production write.
+- Cost Structure & Fluktuasi: 375/1440 px fixture verifies unavailable vs.
+  failed reads, exact comparison retry, stale export guard, keyboard
+  period/row/drill-down navigation, two-decimal M and full Rupiah. No calculation
+  or mapping edits.
+- Integrated runtime tree passed default Turbopack build and TypeScript,
+  98/98 static generation, using a loopback fixture DB URL. Scope: tested
+  recovery and navigation changes; not a blanket validation of all active
+  module workflows. Do not merge without representative authenticated checks,
+  before/after timings, and a verified deployment/rollback plan.

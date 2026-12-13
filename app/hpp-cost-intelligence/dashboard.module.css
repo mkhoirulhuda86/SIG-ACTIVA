@@ -85,3 +85,33 @@
   .metricCard:hover, .metricCard:hover .metricIcon { transform: none; }
   .rankBar, .skeletonGroup { animation: none; transition: none; }
 }
+
+/* The expanded chart hit target is invisible; never outline its full bounds. */
+.monthHitTarget {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.monthHitTarget:focus,
+.monthHitTarget:focus-visible {
+  outline: none;
+}
+
+.monthFocusMark {
+  fill: none;
+  stroke: hsl(var(--ring));
+  stroke-width: 2px;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.monthHitTarget:focus-visible:not([data-pointer-focus]) + .monthFocusMark {
+  visibility: visible;
+}
+
+@media (forced-colors: active) {
+  .monthFocusMark {
+    forced-color-adjust: none;
+    stroke: Highlight;
+  }
+}

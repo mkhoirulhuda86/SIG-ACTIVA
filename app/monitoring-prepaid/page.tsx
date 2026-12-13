@@ -8,6 +8,8 @@ import dynamic from 'next/dynamic';
 import { exportToCSV } from '../utils/exportUtils';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
 import { Badge } from '../components/ui/badge';
+import { WorkspaceFeedback } from '../components/ui/workspace-feedback';
+import { initialWorkspaceLoad, nextWorkspaceLoad } from '@/lib/ui/workspace-load-state';
 import { Skeleton } from '../components/ui/skeleton';
 import SwiperCardCarousel from '../components/SwiperCardCarousel';
 import TableColumnFilter, { matchesColumnFilters, type ColumnFilters } from '../components/TableColumnFilter';
@@ -94,7 +96,9 @@ export default function MonitoringPrepaidPage() {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [prepaidData, setPrepaidData] = useState<Prepaid[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [prepaidLoad, setPrepaidLoad] = useState(initialWorkspaceLoad);
+  const prepaidRequest = useRef<AbortController | null>(null);
+  const initialLoading = prepaidLoad.phase === 'pending' && !prepaidLoad.hasSnapshot;
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editMode, setEditMode] = useState<'create' | 'edit'>('create');
   const [editData, setEditData] = useState<Prepaid | null>(null);
@@ -103,6 +107,8 @@ export default function MonitoringPrepaidPage() {
   const [expandedRows, setExpandedRows] = useState<Set<number>>(new Set());
   const [periodesCache, setPeriodesCache] = useState<Record<number, PrepaidPeriode[]>>({});
   const [periodesLoading, setPeriodesLoading] = useState<Set<number>>(new Set());
+  const [periodesFailed, setPeriodesFailed] = useState<Set<number>>(new Set());
+  const periodeRequests = useRef(new Map<number, AbortController>());
   const [editingPeriode, setEditingPeriode] = useState<{ prepaidId: number; periodeId: number; amount: string } | null>(null);
   const [savingPeriode, setSavingPeriode] = useState(false);
   const [importLoading, setImportLoading] = useState(false);
@@ -134,34 +140,44 @@ export default function MonitoringPrepaidPage() {
 
   // Animation refs
   const pageRef       = useRef<HTMLDivElement>(null);
-  const metricRef     = useRef<HTMLDivElement>(null);
-  const filterBarRef  = useRef<HTMLDivElement>(null);
-  const tableCardRef  = useRef<HTMLDivElement>(null);
-  const tableBodyRef  = useRef<HTMLTableSectionElement>(null);
-  const addBtnRef     = useRef<HTMLButtonElement>(null);
 
   // -- Lazy-load periodes on row expand (cached) ------------------------------
-  const toggleRow = useCallback(async (id: number) => {
+  const loadPeriodes = useCallback(async (id: number) => {
+    if (periodeRequests.current.has(id)) return;
+    const controller = new AbortController();
+    periodeRequests.current.set(id, controller);
+    setPeriodesLoading(prev => new Set(prev).add(id));
+    setPeriodesFailed(prev => { const next = new Set(prev); next.delete(id); return next; });
+    try {
+      const res = await fetch(`/api/prepaid?id=${id}&periodes=1`, { signal: controller.signal });
+      if (!res.ok) throw new Error('Prepaid period read failed');
+      const data: unknown = await res.json();
+      if (!Array.isArray(data)) throw new Error('Invalid prepaid period response');
+      if (!controller.signal.aborted) setPeriodesCache(prev => ({ ...prev, [id]: data }));
+    } catch {
+      if (!controller.signal.aborted) setPeriodesFailed(prev => new Set(prev).add(id));
+    } finally {
+      if (periodeRequests.current.get(id) === controller) {
+        periodeRequests.current.delete(id);
+        setPeriodesLoading(prev => { const next = new Set(prev); next.delete(id); return next; });
+      }
+    }
+  }, []);
+
+  const toggleRow = useCallback((id: number) => {
+    const opening = !expandedRows.has(id);
     setExpandedRows(prev => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id); else next.add(id);
       return next;
     });
-    // Only fetch if not yet cached
-    if (!periodesCache[id]) {
-      setPeriodesLoading(prev => { const n = new Set(prev); n.add(id); return n; });
-      try {
-        const res = await fetch(`/api/prepaid?id=${id}&periodes=1`);
-        if (!res.ok) throw new Error('Failed');
-        const data: PrepaidPeriode[] = await res.json();
-        setPeriodesCache(prev => ({ ...prev, [id]: data }));
-      } catch {
-        toast.error('Gagal memuat data periode');
-      } finally {
-        setPeriodesLoading(prev => { const n = new Set(prev); n.delete(id); return n; });
-      }
-    }
-  }, [periodesCache]);
+    if (opening && !Object.hasOwn(periodesCache, id)) void loadPeriodes(id);
+  }, [expandedRows, loadPeriodes, periodesCache]);
+
+  useEffect(() => {
+    const requests = periodeRequests.current;
+    return () => { for (const controller of requests.values()) controller.abort(); requests.clear(); };
+  }, []);
 
   const handleSavePeriodeAmount = async (periodeId: number, amount: number, prepaidId: number) => {
     setSavingPeriode(true);
@@ -198,29 +214,29 @@ export default function MonitoringPrepaidPage() {
   // Check if user can edit (only ADMIN_SYSTEM and STAFF_ACCOUNTING)
   const canEdit = userRole === 'ADMIN_SYSTEM' || userRole === 'STAFF_ACCOUNTING';
 
-  // Fetch data dari API
-  useEffect(() => {
-    fetchPrepaidData();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const fetchPrepaidData = useCallback(async (bust = false) => {
+    prepaidRequest.current?.abort();
+    const controller = new AbortController();
+    prepaidRequest.current = controller;
+    setPrepaidLoad(current => nextWorkspaceLoad(current, 'start'));
     try {
-      setLoading(true);
       const url = bust ? `/api/prepaid?_=${Date.now()}` : '/api/prepaid';
-      const response = await fetch(url);
-      if (response.ok) {
-        const data = await response.json();
-        setPrepaidData(data);
-      } else {
-        console.error('Failed to fetch prepaid data');
-      }
-    } catch (error) {
-      console.error('Error fetching prepaid data:', error);
-    } finally {
-      setLoading(false);
+      const response = await fetch(url, { signal: controller.signal });
+      if (!response.ok) throw new Error('Prepaid read failed');
+      const data: unknown = await response.json();
+      if (!Array.isArray(data)) throw new Error('Invalid prepaid data response');
+      if (controller.signal.aborted) return;
+      setPrepaidData(data);
+      setPrepaidLoad(current => nextWorkspaceLoad(current, 'success'));
+    } catch {
+      if (!controller.signal.aborted) setPrepaidLoad(current => nextWorkspaceLoad(current, 'failure'));
     }
   }, []);
+
+  useEffect(() => {
+    void fetchPrepaidData();
+    return () => prepaidRequest.current?.abort();
+  }, [fetchPrepaidData]);
 
   // Realtime: targeted update — only re-fetch/splice the changed item
   useRealtimeUpdates(['prepaid'], async (_evt, data) => {
@@ -248,45 +264,13 @@ export default function MonitoringPrepaidPage() {
     fetchPrepaidData(true); // fallback for bulk import
   });
 
-  // ─── Page entrance animation (runs once data finishes loading) ──────────────
+  // Subtle reveal on first successful load only; refresh keeps the view in place.
   useEffect(() => {
-    if (loading) return;
-    const cards = [metricRef.current, filterBarRef.current, tableCardRef.current].filter(Boolean);
-    if (pageRef.current) {
-      gsap.fromTo(pageRef.current,
-        { opacity: 0, y: 14 },
-        { opacity: 1, y: 0, duration: 0.5, ease: 'power3.out' }
-      );
-    }
-    gsap.fromTo(cards,
-      { opacity: 0, y: 36, scale: 0.97 },
-      { opacity: 1, y: 0, scale: 1, duration: 0.6, ease: 'power3.out', stagger: 0.09, delay: 0.1 }
-    );
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading]);
-
-  // ─── Animate table rows when filtered data changes ───────────────────────────
-  useEffect(() => {
-    if (!tableBodyRef.current) return;
-    const rows = tableBodyRef.current.querySelectorAll('tr.data-row');
-    if (!rows.length) return;
-    gsap.fromTo(rows,
-      { opacity: 0, x: -12 },
-      { opacity: 1, x: 0, duration: 0.26, ease: 'expo.out', stagger: rows.length > 30 ? 0 : 0.018 }
-    );
-  }, [prepaidData, debouncedSearch]);
-
-  // ─── Metric number counter animation ────────────────────────────────────────
-  useEffect(() => {
-    if (loading || !metricRef.current) return;
-    const els = metricRef.current.querySelectorAll('[data-metric]');
-    gsap.fromTo(els,
-      { opacity: 0, y: 20, scale: 0.9 },
-      { opacity: 1, y: 0, scale: 1, duration: 0.55, ease: 'back.out(1.5)', stagger: 0.1, delay: 0.15 }
-    );
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading]);
-
+    if (!prepaidLoad.hasSnapshot || !pageRef.current || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const animation = gsap.fromTo(pageRef.current, { opacity: 0, y: 5 },
+      { opacity: 1, y: 0, duration: 0.2, clearProps: 'opacity,transform' });
+    return () => { animation.kill(); animation.revert(); };
+  }, [prepaidLoad.hasSnapshot]);
 
   // --- Debounce search input (300 ms) -------------------------------------
   useEffect(() => {
@@ -956,8 +940,10 @@ export default function MonitoringPrepaidPage() {
         />
 
         {/* ── Loading Skeleton ─────────────────────────────────────── */}
-        {loading ? (
-          <div className="flex-1 p-4 sm:p-6">
+        {initialLoading ? (
+          <div className="flex-1 p-4 sm:p-6 space-y-4">
+            <WorkspaceFeedback kind="loading" title="Memuat data prepaid" />
+            <div className="motion-reduce:[&_*]:animate-none" aria-hidden="true">
             {/* Metric skeletons */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-5">
               {[1, 2, 3].map(i => (
@@ -997,29 +983,27 @@ export default function MonitoringPrepaidPage() {
                 ))}
               </div>
             </div>
-            {/* Centered loading overlay */}
-            <div className="fixed inset-0 pointer-events-none flex items-center justify-center z-10">
-              <div className="bg-white/90 backdrop-blur-sm border border-red-200/60 rounded-2xl shadow-2xl px-8 py-6 flex flex-col items-center gap-3">
-                <div className="relative w-14 h-14">
-                  <div className="absolute inset-0 rounded-full border-4 border-red-100" />
-                  <div className="absolute inset-0 rounded-full border-4 border-t-red-600 border-r-red-300 border-b-transparent border-l-transparent animate-spin" />
-                  <FileSpreadsheet className="absolute inset-0 m-auto w-6 h-6 text-red-600" />
-                </div>
-                <p className="text-slate-700 text-sm font-semibold tracking-wide">Memuat data prepaid...</p>
-                <div className="flex gap-1.5">
-                  {[0, 1, 2].map(i => (
-                    <div key={i} className="w-2 h-2 rounded-full bg-red-500 animate-bounce"
-                      style={{ animationDelay: `${i * 0.15}s` }} />
-                  ))}
-                </div>
-              </div>
             </div>
           </div>
+        ) : !prepaidLoad.hasSnapshot ? (
+          <div className="p-3 sm:p-6">
+            <WorkspaceFeedback kind="error" title="Data prepaid gagal dimuat"
+              description="Coba lagi untuk memuat data. Tidak ada data yang diubah."
+              action={{ label: 'Coba lagi', onClick: () => void fetchPrepaidData(true) }} />
+          </div>
         ) : (
-          <div ref={pageRef} className="flex-1 overflow-y-auto p-3 sm:p-6" style={{ opacity: 0 }}>
+          <div ref={pageRef} className="flex-1 overflow-y-auto p-3 sm:p-6">
+            {prepaidLoad.phase === 'failed' && (
+              <WorkspaceFeedback kind="error" title="Data prepaid gagal diperbarui"
+                description="Data terakhir yang berhasil dimuat masih ditampilkan. Coba lagi untuk memeriksa pembaruan."
+                action={{ label: 'Coba lagi', onClick: () => void fetchPrepaidData(true) }} className="mb-5" />
+            )}
+            {prepaidLoad.phase === 'pending' && (
+              <WorkspaceFeedback kind="loading" title="Memperbarui data prepaid" className="mb-5" />
+            )}
 
             {/* ── Metric Cards ─────────────────────────────────────── */}
-            <div ref={metricRef} className="mb-5">
+            <div className="mb-5">
               <SwiperCardCarousel
                 slideClassName="h-full"
                 showPagination={false}
@@ -1041,9 +1025,7 @@ export default function MonitoringPrepaidPage() {
                     key={i}
                     data-metric
                     className="bg-white rounded-xl border border-gray-200 shadow-sm p-5 hover:shadow-md transition-all duration-200 group cursor-default"
-                    style={{ opacity: 0 }}
-                    onMouseEnter={e => gsap.to(e.currentTarget, { y: -3, duration: 0.2, ease: 'power2.out' })}
-                    onMouseLeave={e => gsap.to(e.currentTarget, { y: 0, duration: 0.2, ease: 'power2.out' })}
+
                   >
                     <div className="flex items-center gap-2 mb-1">
                       <span className={`w-2.5 h-2.5 rounded-full ${m.dot} transition-transform duration-200 group-hover:scale-125`} />
@@ -1057,17 +1039,18 @@ export default function MonitoringPrepaidPage() {
             </div>
 
             {/* ── Filter / Action Bar ───────────────────────────────── */}
-            <div ref={filterBarRef} className="bg-white rounded-xl border border-gray-200 shadow-sm p-3 sm:p-4 mb-5 sticky top-2 z-20 backdrop-blur sm:static" style={{ opacity: 0 }}>
+            <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-3 sm:p-4 mb-5">
               <div className="flex flex-wrap items-center gap-2">
                 {/* Search */}
                 <div className="relative flex-1 min-w-[160px] sm:min-w-[220px]">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={15} />
                   <input
-                    type="text"
+                    type="search"
+                    aria-label="Cari prepaid"
                     placeholder="Cari akun, nama, vendor..."
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    className="w-full pl-9 pr-4 py-2 border border-gray-200 rounded-lg bg-slate-50 focus:outline-none focus:ring-2 focus:ring-red-400 focus:border-transparent text-xs transition-all"
+                    className="min-h-11 w-full pl-9 pr-4 py-2 border border-gray-200 rounded-lg bg-slate-50 focus:outline-none focus:ring-2 focus:ring-red-400 focus:border-transparent text-xs transition-all"
                   />
                 </div>
 
@@ -1077,19 +1060,17 @@ export default function MonitoringPrepaidPage() {
                 {/* Buttons */}
                 <div className="flex w-full sm:w-auto flex-wrap justify-end gap-2 sm:ml-auto">
                   {[
-                    ...(canEdit ? [{ label: importLoading ? 'Mengimpor...' : 'Import Excel', icon: <Upload size={13}/>, onClick: () => importFileRef.current?.click(), color: '#dc2626', disabled: importLoading }] : []),
-                    { label: 'Laporan Prepaid', icon: <Download size={13}/>, onClick: handleDownloadGlobalReport, color: '#dc2626' },
+                    ...(canEdit ? [{ label: importLoading ? 'Mengimpor...' : 'Import Excel', icon: <Upload size={13} aria-hidden="true" />, onClick: () => importFileRef.current?.click(), color: '#dc2626', disabled: importLoading }] : []),
+                    { label: 'Laporan Prepaid', icon: <Download size={13} aria-hidden="true" />, onClick: handleDownloadGlobalReport, color: '#dc2626', disabled: false },
                   ].map((btn, i) => (
                     <button key={i}
                       onClick={btn.onClick}
-                      disabled={(btn as any).disabled}
-                      className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-[11px] font-semibold transition-all duration-200 active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
+                      disabled={btn.disabled}
+                      className="flex items-center gap-1.5 min-h-11 px-3 py-2 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 motion-reduce:transition-none motion-reduce:active:scale-100 text-[11px] font-semibold transition-all duration-200 active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
                       style={{ backgroundColor: btn.color, color: 'white' }}
-                      onMouseEnter={e => gsap.to(e.currentTarget, { scale: 1.05, duration: 0.15, ease: 'power2.out' })}
-                      onMouseLeave={e => gsap.to(e.currentTarget, { scale: 1, duration: 0.15, ease: 'power2.out' })}
                     >
                       {btn.icon}
-                      <span className="hidden sm:inline">{btn.label}</span>
+                      <span>{btn.label}</span>
                     </button>
                   ))}
 
@@ -1097,10 +1078,8 @@ export default function MonitoringPrepaidPage() {
                     <button
                       onClick={handleDeleteSelected}
                       disabled={deletingSelected}
-                      className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-[11px] font-semibold transition-all duration-200 active:scale-95 disabled:opacity-60"
+                      className="flex items-center gap-1.5 min-h-11 px-3 py-2 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 motion-reduce:transition-none motion-reduce:active:scale-100 text-[11px] font-semibold transition-all duration-200 active:scale-95 disabled:opacity-60"
                       style={{ backgroundColor: '#b91c1c', color: 'white' }}
-                      onMouseEnter={e => gsap.to(e.currentTarget, { scale: 1.05, duration: 0.15 })}
-                      onMouseLeave={e => gsap.to(e.currentTarget, { scale: 1, duration: 0.15 })}
                     >
                       <Trash2 size={13} />
                       <span>{deletingSelected ? 'Menghapus...' : `Hapus (${selectedIds.size})`}</span>
@@ -1109,19 +1088,12 @@ export default function MonitoringPrepaidPage() {
 
                   {canEdit && (
                     <button
-                      ref={addBtnRef}
-                      onClick={() => {
-                        if (addBtnRef.current) gsap.fromTo(addBtnRef.current, { scale: 0.88 }, { scale: 1, duration: 0.35, ease: 'back.out(2.5)' });
-                        handleAddNew();
-                      }}
-                      className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-[11px] font-semibold transition-all duration-200 active:scale-95"
+                      onClick={handleAddNew}
+                      className="flex items-center gap-1.5 min-h-11 px-3 py-2 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 motion-reduce:transition-none motion-reduce:active:scale-100 text-[11px] font-semibold transition-all duration-200 active:scale-95"
                       style={{ backgroundColor: '#dc2626', color: 'white' }}
-                      onMouseEnter={e => gsap.to(e.currentTarget, { scale: 1.05, duration: 0.15 })}
-                      onMouseLeave={e => gsap.to(e.currentTarget, { scale: 1, duration: 0.15 })}
                     >
                       <Plus size={13} />
-                      <span className="hidden sm:inline">Tambah Prepaid</span>
-                      <span className="sm:hidden">Tambah</span>
+                      <span>Tambah Prepaid</span>
                     </button>
                   )}
                 </div>
@@ -1129,13 +1101,14 @@ export default function MonitoringPrepaidPage() {
             </div>
 
             {/* ── Data Table ────────────────────────────────────────── */}
-            <div ref={tableCardRef} className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden transition-shadow hover:shadow-md" style={{ opacity: 0 }}>
+            <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden transition-shadow hover:shadow-md">
               <style jsx>{`
                 .custom-scrollbar::-webkit-scrollbar { height: 8px; width: 8px; }
                 .custom-scrollbar::-webkit-scrollbar-track { background: #f1f5f9; border-radius: 4px; }
                 .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
                 .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
                 .expand-detail { animation: expandIn 0.28s cubic-bezier(0.34,1.56,0.64,1); }
+                @media (prefers-reduced-motion: reduce) { .expand-detail { animation: none; } }
                 @keyframes expandIn {
                   from { opacity: 0; transform: translateY(-10px) scaleY(0.92); }
                   to   { opacity: 1; transform: translateY(0) scaleY(1); }
@@ -1157,7 +1130,7 @@ export default function MonitoringPrepaidPage() {
                 )}
               </div>
 
-              <div className="relative overflow-x-auto overflow-y-auto max-w-full custom-scrollbar max-h-[58vh] sm:max-h-[calc(100vh-380px)]">
+              <div role="region" aria-label="Tabel data prepaid" tabIndex={0} className="relative overflow-x-auto overflow-y-auto max-w-full custom-scrollbar max-h-[58vh] sm:max-h-[calc(100vh-380px)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
                 <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-4 bg-gradient-to-r from-white to-transparent md:hidden" />
                 <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-4 bg-gradient-to-l from-white to-transparent md:hidden" />
                 <table data-sig-native-filter className="w-full text-sm min-w-max" style={{ borderCollapse: 'collapse' }}>
@@ -1166,6 +1139,7 @@ export default function MonitoringPrepaidPage() {
                       <th className="px-3 py-3 text-center w-10">
                         <input
                           type="checkbox"
+                          aria-label="Pilih semua prepaid yang ditampilkan"
                           className="w-3.5 h-3.5 rounded cursor-pointer accent-white"
                           checked={filteredData.length > 0 && filteredData.every(item => selectedIds.has(item.id))}
                           onChange={(e) => {
@@ -1196,7 +1170,7 @@ export default function MonitoringPrepaidPage() {
                       ))}
                     </tr>
                   </thead>
-                  <tbody ref={tableBodyRef} className="divide-y divide-gray-100">
+                  <tbody  className="divide-y divide-gray-100">
                     {filteredData.map((item, idx) => {
                       const startDate = new Date(item.startDate);
                       const finishDate = new Date(startDate);
@@ -1229,6 +1203,7 @@ export default function MonitoringPrepaidPage() {
                           <tr className={`data-row transition-colors duration-100 ${idx % 2 === 0 ? 'bg-white hover:bg-red-50/20' : 'bg-slate-50/50 hover:bg-red-50/30'}`}>
                             <td className="px-3 py-2.5 text-center">
                               <input type="checkbox" className="w-3.5 h-3.5 rounded cursor-pointer accent-red-600"
+                                aria-label={`Pilih prepaid ${item.kdAkr}`}
                                 checked={selectedIds.has(item.id)}
                                 onChange={(e) => {
                                   setSelectedIds(prev => {
@@ -1268,11 +1243,12 @@ export default function MonitoringPrepaidPage() {
                             <td className="px-3 py-2.5 text-center">
                               <div className="flex items-center justify-center gap-0.5">
                                 <button
+                                  type="button"
                                   onClick={() => toggleRow(item.id)}
-                                  className="p-1.5 rounded-lg transition-all duration-200 hover:bg-slate-100 active:scale-90 text-slate-500 hover:text-slate-800"
-                                  title="Detail Periode"
-                                  onMouseEnter={e => gsap.to(e.currentTarget, { scale: 1.18, duration: 0.15 })}
-                                  onMouseLeave={e => gsap.to(e.currentTarget, { scale: 1,    duration: 0.15 })}
+                                  className="grid min-h-11 min-w-11 place-items-center rounded-lg hover:bg-slate-100 text-slate-600 focus-visible:ring-2 focus-visible:ring-ring"
+                                  aria-label={`Detail periode ${item.kdAkr}`}
+                                  aria-expanded={isExpanded}
+                                  aria-controls={isExpanded ? `prepaid-periode-${item.id}` : undefined}
                                 >
                                   {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                                 </button>
@@ -1323,17 +1299,20 @@ export default function MonitoringPrepaidPage() {
                           {isExpanded && (
                             <tr>
                               <td colSpan={18} className="px-0 py-0 bg-gradient-to-r from-red-50/80 to-slate-50 border-b border-red-100">
-                                <div className="expand-detail px-6 pt-3 pb-4">
+                                <div id={`prepaid-periode-${item.id}`} className="expand-detail px-3 sm:px-6 pt-3 pb-4">
                                   <div className="flex items-center gap-2 mb-3">
                                     <span className="w-1 h-4 rounded-full bg-red-500 inline-block" />
                                     <p className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Detail Amortisasi — {item.kdAkr}</p>
-                                    <Badge variant="outline" className="text-[8px] px-1.5 h-4 text-slate-400 border-slate-200">{periodes.length} periode</Badge>
+                                    {Object.hasOwn(periodesCache, item.id) && <Badge variant="outline">{periodes.length} periode</Badge>}
                                   </div>
                                   {isPeriodeLoading ? (
-                                    <div className="flex items-center gap-2 py-4 text-xs text-slate-400">
-                                      <div className="w-4 h-4 rounded-full border-2 border-t-red-500 border-red-200 animate-spin" />
-                                      Memuat detail periode...
-                                    </div>
+                                    <WorkspaceFeedback kind="loading" title="Memuat detail periode" />
+                                  ) : periodesFailed.has(item.id) ? (
+                                    <WorkspaceFeedback kind="error" title="Detail periode gagal dimuat"
+                                      description="Coba lagi untuk melihat jadwal amortisasi prepaid ini."
+                                      action={{ label: 'Coba lagi', onClick: () => void loadPeriodes(item.id) }} />
+                                  ) : periodes.length === 0 ? (
+                                    <WorkspaceFeedback kind="empty" title="Belum ada jadwal amortisasi" />
                                   ) : (
                                   <div className="overflow-x-auto custom-scrollbar rounded-lg border border-red-100">
                                     <table data-sig-native-filter className="w-full text-sm" style={{ borderCollapse: 'collapse' }}>
@@ -1482,17 +1461,13 @@ export default function MonitoringPrepaidPage() {
               </div>
               <p className="px-4 py-2 text-[10px] text-slate-500 border-t border-gray-100 md:hidden">Geser tabel ke kiri/kanan untuk melihat semua kolom.</p>
 
-              {/* Empty state */}
               {filteredData.length === 0 && (
-                <div className="text-center py-14">
-                  <div className="w-14 h-14 mx-auto rounded-2xl bg-red-50 flex items-center justify-center mb-3">
-                    <FileSpreadsheet className="w-7 h-7 text-red-400" />
-                  </div>
-                  <p className="text-slate-600 font-semibold">Tidak ada data ditemukan</p>
-                  <p className="text-slate-400 text-sm mt-1">
-                    {searchTerm ? 'Coba ubah kata kunci pencarian' : 'Belum ada data prepaid yang diinput'}
-                  </p>
-                </div>
+                <WorkspaceFeedback kind="empty" className="m-4"
+                  title={prepaidData.length ? 'Tidak ada prepaid yang cocok dengan filter' : 'Belum ada data prepaid'}
+                  description={prepaidData.length ? 'Ubah pencarian atau hapus filter untuk melihat data.' : undefined}
+                  action={prepaidData.length ? { label: 'Hapus filter', onClick: () => {
+                    setSearchTerm(''); setDebouncedSearch(''); setColumnFilters({});
+                  } } : undefined} />
               )}
             </div>
           </div>

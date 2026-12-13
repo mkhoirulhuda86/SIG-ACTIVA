@@ -41,6 +41,36 @@ export default function Header({ title, subtitle, onMenuClick }: HeaderProps) {
   const notificationPanelId = useId();
   const userPanelId = useId();
   const userButtonRef = useRef<HTMLButtonElement>(null);
+  const sidebarFocusFrame = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (sidebarFocusFrame.current !== null) cancelAnimationFrame(sidebarFocusFrame.current);
+  }, []);
+
+  const focusOpenedSidebar = (trigger: HTMLButtonElement) => {
+    if (sidebarFocusFrame.current !== null) cancelAnimationFrame(sidebarFocusFrame.current);
+    const deadline = performance.now() + 550;
+    const focusAfterOpen = () => {
+      sidebarFocusFrame.current = null;
+      if (!trigger.isConnected || (document.activeElement !== trigger && document.activeElement !== document.body)) return;
+
+      const candidates = document.querySelectorAll<HTMLButtonElement>(
+        '[data-sig-sidebar] button[aria-label="Tutup menu utama"]',
+      );
+      for (const close of candidates) {
+        const bounds = close.getBoundingClientRect();
+        // The drawer is initially translated out of the viewport (and can mount lazily).
+        if (bounds.width > 0 && bounds.height > 0 && bounds.left >= 0 &&
+            bounds.right <= window.innerWidth && getComputedStyle(close).visibility === 'visible') {
+          close.focus({ preventScroll: true });
+          if (document.activeElement === close) return;
+        }
+      }
+      if (performance.now() < deadline) sidebarFocusFrame.current = requestAnimationFrame(focusAfterOpen);
+    };
+    sidebarFocusFrame.current = requestAnimationFrame(focusAfterOpen);
+  };
+
   const prefersReducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const [showLogout,       setShowLogout]       = useState(false);
   const [showNotifications,setShowNotifications]= useState(false);
@@ -302,12 +332,9 @@ export default function Header({ title, subtitle, onMenuClick }: HeaderProps) {
           size="icon"
           aria-label="Buka menu utama"
           data-sig-menu-trigger
-          onClick={() => {
+          onClick={event => {
             onMenuClick?.();
-            requestAnimationFrame(() => {
-              const close = document.querySelector<HTMLElement>('[data-sig-sidebar] button[aria-label="Tutup menu utama"]');
-              if (close && getComputedStyle(close).visibility === 'visible') close.focus();
-            });
+            focusOpenedSidebar(event.currentTarget);
           }}
           className="lg:hidden size-11 shrink-0"
         >
