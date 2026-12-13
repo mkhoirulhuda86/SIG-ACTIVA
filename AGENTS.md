@@ -211,3 +211,13 @@ When a generic Cost Structure rule conflicts with a Cycle-specific business rule
 ## Required checks before completion of any coding task
 
 Run the repository's applicable lint, build and tests. Report any existing unrelated failures separately; do not hide them by weakening checks.
+
+## Mandatory UI/UX skill workflow (all agents)
+
+Before starting any task, read this AGENTS.md, read `.agents/skills/ui-ux-pro-max/SKILL.md`, and determine whether the task affects UI/UX (including user-facing errors, workflows, charts, forms, navigation, responsive layout or accessibility). For every UI/UX task, also read `design-system/MASTER.md` and any applicable page overrides before editing. This applies even when the agent does not automatically discover skills. For pure backend/infrastructure changes, record why no design search is needed.
+
+- Run the bundled local search for the actual task: `python3 .agents/skills/ui-ux-pro-max/scripts/search.py "error summary validation" --domain ux`; for new pages use `--design-system`; for implementation use `--stack nextjs` as appropriate. On Windows use `py -3` or `python`. Review `.agents/skills/ui-ux-pro-max/references/quick-reference.md` and relevant reference material before final review.
+- Treat recommendations as advisory: user instructions, existing design identity, accounting rules and security take precedence. Never overwrite the master design system or install new dependencies automatically.
+- If shell/Python is unavailable, read the skill and relevant local references directly, disclose that search could not run, and never fabricate search results.
+- Before completion, report skill files read, actual query/result (or fallback), UI/UX decisions, test results and remaining issues. Include the evidence in PR descriptions. Run applicable lint/build/tests and responsive, keyboard and interaction checks; do not claim unperformed checks.
+- Batch changes into one meaningful remote push. Do not redesign unrelated screens or change production data.
