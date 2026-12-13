@@ -12,6 +12,7 @@ import { claimTb, handleTbAgent, tbHistory, tbRevisionEnabled, tbState } from '@
 import { TB_EXTRACT_KIND } from '@/lib/cost-structure/agent/tb-protocol';
 import { advertisedProductionTbCompanies, productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
 import { desktopQueueDecision } from '@/lib/cost-structure/agent/tb-queue-order';
+import {scopeSettlementDevice} from '@/lib/settlement/actual-device-policy';
 import type { Prisma } from '@prisma/client';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
@@ -30,7 +31,7 @@ export async function POST(req:NextRequest){
     return reply(await handleTbAgent(id,b));
   }
   const settle=actualConfig();
-  const cfg=settle?.deviceId===id?settle:null;
+  const cfg=settle?scopeSettlementDevice(settle,id):null;
   if(b.action==='listJobs'){
    // Device-scoped and read-only. No heartbeat, lease or report contents are exposed.
    const scope={deviceId:id,device:{revokedAt:null}} as const;

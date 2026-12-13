@@ -10,7 +10,7 @@ const PUBLIC_API_PATHS = [
   '/api/auth/logout',
   '/api/users/check',
 ];
-const ADMIN_PAGE_PATHS = ['/user-management', '/security-status', '/debug-user'];
+const ADMIN_PAGE_PATHS = ['/admin/desktop-agents', '/user-management', '/security-status', '/debug-user'];
 const FINANCE_API_PREFIXES = ['/api/accrual', '/api/prepaid', '/api/fluktuasi', '/api/material-data', '/api/balance-monitoring'];
 const FINANCE_READ_ROLES = [
   'ADMIN_SYSTEM',
@@ -130,7 +130,7 @@ export async function middleware(request: NextRequest) {
     );
   }
 
-  if (isApi && pathname.startsWith('/api/users') && pathname !== '/api/users/check') {
+  if (isApi && ((pathname.startsWith('/api/users') && pathname !== '/api/users/check') || startsWithPath(pathname, '/api/admin/desktop-agents'))) {
     if (!session || session.role !== 'ADMIN_SYSTEM') {
       return applySecurityHeaders(
         NextResponse.json({ error: 'Forbidden' }, { status: 403 })
