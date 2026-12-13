@@ -21,13 +21,15 @@ export async function GET(request:NextRequest,{params}:{params:Promise<{id:strin
   const {id}=await params;
   if(!validTbId(id))return reply({error:'Job tidak valid.'},400);
   try{
-    const [row]=await prisma.$queryRaw<{sourceSha256:string;simulationMode:string|null;dmoInactivity:unknown;dmoNoProductionGi:unknown}[]>`SELECT
-      j.summary#>>'{formCapture,sourceSha256}' as "sourceSha256", j.summary#>'{formCapture,dmoInactivity}' as "dmoInactivity", j.summary#>'{formCapture,dmoNoProductionGi}' as "dmoNoProductionGi", j."compactPlan"->>'simulationMode' as "simulationMode"
+    const [row]=await prisma.$queryRaw<{sourceSha256:string;simulationMode:string|null;scopedForm:boolean|null;dmoInactivity:unknown;dmoNoProductionGi:unknown}[]>`SELECT
+      j.summary#>>'{formCapture,sourceSha256}' as "sourceSha256", j.summary#>'{formCapture,dmoInactivity}' as "dmoInactivity", j.summary#>'{formCapture,dmoNoProductionGi}' as "dmoNoProductionGi", j."compactPlan"->>'simulationMode' as "simulationMode", (j."compactPlan"->'scopedForm'='true'::jsonb) as "scopedForm"
       FROM public.cost_tb_agent_jobs j JOIN public.desktop_agent_devices d ON j."deviceId"=d.id
       WHERE j.id=${id}::uuid AND j."deviceId"=${config.deviceId} AND d."revokedAt" IS NULL
        AND j."requestedById"=${auth.user.uid} AND j."companyCode"='7000'
        AND j."fiscalYear"=${config.scope.fiscalYear} AND j."fiscalPeriod"=${config.scope.fiscalPeriod} AND j.status='WAITING_FORM'`;
-    if(!row)return reply({error:'Job belum menunggu form atau sudah diteruskan.'},409);
+    if(!row||Boolean(row.scopedForm)!==config.scopedForm)return reply({error:'Job belum menunggu form atau sudah diteruskan.'},409);
+    if(config.scopedForm&&(row.simulationMode||row.dmoInactivity||row.dmoNoProductionGi))
+      throw new AgentError('Bukti simulasi atau pengecualian bukan bagian dari form periode umum.',409);
     const master=await loadDesktopMaster(prisma,config.scope);
     if(!master)return reply({error:'Master periode belum tersedia.'},409);
     const inactivity=row.dmoInactivity==null?undefined:validateTb7000DmoInactivity(row.dmoInactivity,
@@ -55,13 +57,16 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{id:stri
       const [device]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices
         WHERE id=${config.deviceId} AND "revokedAt" IS NULL FOR UPDATE`;
       if(!device)throw new AgentError('Perangkat staging belum siap.',409);
-      const [job]=await tx.$queryRaw<{sourceSha256:string;capturedAt:string;simulationMode:string|null;dmoInactivity:unknown;dmoNoProductionGi:unknown}[]>`SELECT
+      const [job]=await tx.$queryRaw<{sourceSha256:string;capturedAt:string;simulationMode:string|null;scopedForm:boolean|null;dmoInactivity:unknown;dmoNoProductionGi:unknown}[]>`SELECT
         summary#>>'{formCapture,sourceSha256}' as "sourceSha256",summary#>>'{formCapture,capturedAt}' as "capturedAt",
-        summary#>'{formCapture,dmoInactivity}' as "dmoInactivity", summary#>'{formCapture,dmoNoProductionGi}' as "dmoNoProductionGi", "compactPlan"->>'simulationMode' as "simulationMode"
+        summary#>'{formCapture,dmoInactivity}' as "dmoInactivity", summary#>'{formCapture,dmoNoProductionGi}' as "dmoNoProductionGi", "compactPlan"->>'simulationMode' as "simulationMode",
+        ("compactPlan"->'scopedForm'='true'::jsonb) as "scopedForm"
         FROM public.cost_tb_agent_jobs WHERE id=${id}::uuid AND "deviceId"=${device.id}
         AND "requestedById"=${actor} AND "companyCode"='7000' AND "fiscalYear"=${config.scope.fiscalYear} AND "fiscalPeriod"=${config.scope.fiscalPeriod}
         AND status='WAITING_FORM' FOR UPDATE`;
-      if(!job)throw new AgentError('Job belum menunggu form atau sudah diteruskan.',409);
+      if(!job||Boolean(job.scopedForm)!==config.scopedForm)throw new AgentError('Job belum menunggu form atau sudah diteruskan.',409);
+      if(config.scopedForm&&(job.simulationMode||job.dmoInactivity||job.dmoNoProductionGi))
+        throw new AgentError('Bukti simulasi atau pengecualian bukan bagian dari form periode umum.',409);
       if(job.simulationMode&&(job.simulationMode!==TB7000_SIMULATED_DMO||!permitsTb7000Simulation(config.scope)))
         throw new AgentError('Simulasi DMO tidak aktif.',403);
       const master=await loadDesktopMaster(tx,config.scope);
@@ -98,7 +103,10 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{id:stri
           inputMaster,{dmo:form.dmo,giRule:form.giRule,giReference:form.giReference,submittedAt:Date.now()},
           desktopMasterHashes(master).adjustmentSha256,config.materials,inactivity,job.simulationMode===TB7000_SIMULATED_DMO,noProductionGi);
       } catch(e) {throw new AgentError(e instanceof Error?e.message:'Input form tidak valid.',422);}
-      const [written]=await tx.$queryRaw<{ok:boolean}[]>`SELECT public.tb7000_resume_form(${id}::uuid,
+      const [written]=config.scopedForm?await tx.$queryRaw<{ok:boolean}[]>`SELECT public.tb7000_scoped_resume_form(
+        ${id}::uuid,${device.id}::varchar,${actor}::int,${job.sourceSha256}::text,
+        ${config.scope.fiscalYear}::int,${config.scope.fiscalPeriod}::int,${JSON.stringify(snapshot)}::jsonb) AS ok`:
+        await tx.$queryRaw<{ok:boolean}[]>`SELECT public.tb7000_resume_form(${id}::uuid,
         ${device.id}::varchar,${actor}::integer,${job.sourceSha256}::text,${JSON.stringify(snapshot)}::jsonb) AS ok`;
       if(!written?.ok)throw new AgentError('Job berubah, muat ulang formulir.',409);
       return {id,status:'QUEUED',phase:'FORM_RESUME'};

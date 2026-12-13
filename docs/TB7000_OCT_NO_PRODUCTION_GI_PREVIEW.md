@@ -159,3 +159,24 @@ and two inherited broken references without consumers. They do not affect
 selected October totals; they are separate release QA. Handle genuine blank
 inputs explicitly and repair broken references only with proven ranges,
 rather than masking them globally or setting missing amounts to zero.
+
+### Actual staging outcome
+
+The original October 7000 job completed from native SAP capture through its
+signed form to a revised Excel archive in staging. After the assembly and
+mapping fixes, the archive-only continuation used the same job ID and did
+not call SAP or resubmit the form. The job reached REVIEW; the original
+capture, form retry, and materialization audit were retained. The authenticated
+SIG Activa workbook route returned the scoped staging archive, whose downloaded
+bytes matched the registered digest and the independently compared revised
+workbook. The temporary access was revoked after verification. Nothing was
+approved for publication, deployed to Production, or merged to main.
+
+The revised HPP subtotal ties to the historical October R1 after one H01
+adjustment. The tested DERIV and ADUM views also tie. Other GHoPO amounts differ
+from the historical file by the documented manual literals, reclasses, and
+different Solar source. The current rule remains FBL3N, with no historical
+CKM3N amount silently added. Do not claim exact R1 detail parity or cross-period
+production readiness from this canary. Next: verify reusable templates and
+typed period/company capture-form support without any one-off recovery
+configuration, then validate the actual operator path before release.

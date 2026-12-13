@@ -35,7 +35,7 @@ export async function POST(req:NextRequest){
   if(stagingTbOnly&&(!tb||(!['heartbeat','poll'].includes(String(b.action)) && b.kind!==TB_EXTRACT_KIND)))
     throw new AgentError('Khusus uji TB staging untuk perangkat terdaftar.',404);
   const formPilot=stagingTbOnly?tb7000FormPilot():null;
-  const formSetup=!!formPilot&&formPilot.deviceId===id&&canResumeTb7000Form(b,formPilot.scope);
+  const formSetup=!!formPilot&&formPilot.deviceId===id&&canResumeTb7000Form(b,formPilot.scope,formPilot.scopedForm);
   const noProductionGiCollector=!!formPilot&&formSetup&&supportsNoProductionGi(b,formPilot.scope,formPilot.noProductionGi)?
     formPilot.noProductionGi?.collectorSha256??'':'';
   const form7000SimulationCapable=!!formPilot&&formSetup&&permitsTb7000Simulation(formPilot.scope)&&canReportTb7000Simulation(b,formPilot.scope);
@@ -107,7 +107,7 @@ export async function POST(req:NextRequest){
     if(tb)await savePairedTbCapability(tx,id,tbCapable?tbScopes:[],now);
     if(stagingTbOnly){
      const queue=await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbScopes,formResumeCapable,captureRecoveryCapable,
-       typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',form2000Setup,form2000RetryCapable,form7000SimulationCapable,noProductionGiCollector,fullCaptureRecoveryJob,form7000RetryJob);
+       typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',form2000Setup,form2000RetryCapable,form7000SimulationCapable,noProductionGiCollector,fullCaptureRecoveryJob,form7000RetryJob,formSetup&&formPilot.scopedForm);
      return {ok:true,...desktopQueueDecision({hpp:{},settlement:null,tb:queue,tbCapable}),
       hasTb2000OfflineResume:form2000Setup&&!queue.active&&queue.resume2000Queued};
     }
@@ -129,7 +129,7 @@ export async function POST(req:NextRequest){
       const resume2000Only=b.tb2000ResumeOnly===true;
       if(resume2000Only&&!form2000Setup)throw new AgentError('Perangkat belum mendukung revisi TB 2000.',403);
       const stagingJob=tbCapable?await claimTb(tx,id,true,tbRevisionCapable,false,tbScopes,formResumeCapable,captureRecoveryCapable,
-        typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',resume2000Only,form2000RetryCapable,form7000SimulationCapable,noProductionGiCollector,fullCaptureRecoveryJob,form7000RetryJob,materializePin):null;
+        typeof b.dmoCollectorSha256==='string'&&/^[a-f0-9]{64}$/.test(b.dmoCollectorSha256)?b.dmoCollectorSha256:'',resume2000Only,form2000RetryCapable,form7000SimulationCapable,noProductionGiCollector,fullCaptureRecoveryJob,form7000RetryJob,materializePin,formSetup&&formPilot.scopedForm):null;
       if(stagingJob&&!offline7000Only)await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{runtimeState:'RUNNING'}});
       return {job:stagingJob};
     }

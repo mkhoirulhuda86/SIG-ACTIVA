@@ -6,13 +6,14 @@ import { verifyDesktopCostPackage } from './compact-engine';
 import { desktopMasterHashes, type DesktopMaster } from './desktop-workbook';
 import { loadDesktopMaster } from './desktop-master';
 import { compareTbToActive } from './tb-active-comparison';
-import { tbArchivePath } from './tb-archive';
+import { resolveTbFormPublication } from './tb-form-publication';
+import { tbArchivePath,verifyTbWorkbook } from './tb-archive';
 import { matchesProductionTbScope, tbRuntimeArchiveConfig, tbScopeKey } from './tb-production-release';
 
 import {usesTbStagingDatabase} from './tb-staging-database';
 
 const digestPattern = /^[a-f0-9]{64}$/;
-type Plan = DesktopMaster & { simulationMode?:string; workbookRevision?: { baseId: string; sourceSha256: string } };
+type Plan = DesktopMaster & {needsForm?:true; simulationMode?:string; workbookRevision?: { baseId: string; sourceSha256: string } };
 type Archive = { sha256: string; size: number; sourceWithSeparateAdjustments?: boolean };
 
 export async function acceptTbReview(id: string, actorId: number, replace?:{runId:number;uploadId:number}) {
@@ -21,7 +22,7 @@ export async function acceptTbReview(id: string, actorId: number, replace?:{runI
   if (!config) throw new AgentError('Sinkronisasi TB belum aktif.',404);
   return prisma.$transaction(async tx => {
     const [job]=await tx.$queryRaw<{companyCode:'7000'|'2000';fiscalYear:number;fiscalPeriod:number;compactPlan:Plan|null;
-      compactPacket:string|null;resultHash:string|null;summary:{sourceMode?:string;workbook?:Archive;comparison?:{runId:number|null;uploadId:number|null;disposition:string};comparisonDecision?:string}|null}[]>`SELECT "companyCode","fiscalYear","fiscalPeriod",
+      compactPacket:string|null;resultHash:string|null;summary:{sourceMode?:string;workbook?:Archive;comparison?:{runId:number|null;uploadId:number|null;disposition:string};comparisonDecision?:string;formResume?:unknown;formCapture?:unknown;formArtifacts?:unknown}|null}[]>`SELECT "companyCode","fiscalYear","fiscalPeriod",
       "compactPlan","compactPacket","resultHash",summary FROM public.cost_tb_agent_jobs
       WHERE id=${id}::uuid AND "deviceId"=${config.deviceId} AND status='REVIEW' FOR UPDATE`;
     const plan=job?.compactPlan, archive=job?.summary?.workbook;
@@ -39,16 +40,27 @@ export async function acceptTbReview(id: string, actorId: number, replace?:{runI
     if(!period || period.fiscalYear!==job.fiscalYear||period.fiscalPeriod!==job.fiscalPeriod||period.company.companyCode!==job.companyCode)
       throw new AgentError('Periode job tidak cocok.',409);
     const sourceKey=tbArchivePath(plan.scope,id,archive.sha256);
-    if(period.activeCalculationRunId&&period.uploads[0]?.storageKey===sourceKey)
+    const carriedForm=plan.needsForm===true||['formResume','formCapture','formArtifacts'].some(k=>Object.hasOwn(job.summary??{},k));
+    if(!carriedForm&&period.activeCalculationRunId&&period.uploads[0]?.storageKey===sourceKey)
       return {periodId,runId:period.activeCalculationRunId,status:period.status,duplicate:true};
 
     const current=await loadDesktopMaster(tx,plan.scope);
     const pinned=desktopMasterHashes(plan), live=current?desktopMasterHashes(current):null;
-    if(!live||live.mappingSha256!==pinned.mappingSha256||live.adjustmentSha256!==pinned.adjustmentSha256)
+    let signed:ReturnType<typeof resolveTbFormPublication>|null=null;
+    if(carriedForm){
+      if(plan.needsForm!==true||plan.workbookRevision||!current)
+        throw new AgentError('Bukti formulir tidak dapat dipublikasikan.',409);
+      signed=resolveTbFormPublication({jobId:id,scope:plan.scope,plan,live:current,summary:job.summary,archiveSha256:archive.sha256});
+    }else if(!live||live.mappingSha256!==pinned.mappingSha256||live.adjustmentSha256!==pinned.adjustmentSha256){
       throw new AgentError('Mapping atau penyesuaian berubah. Minta hasil baru.',409);
-    const verified=verifyDesktopCostPackage(job.compactPacket,job.resultHash,{
+    }
+    const verified=verifyDesktopCostPackage(job.compactPacket,job.resultHash,signed?.identity??{
       scope:plan.scope,sourceSha256:plan.workbookRevision?.sourceSha256??archive.sha256,...pinned,
     });
+    if(signed&&await verifyTbWorkbook(sourceKey)!==archive.size)
+      throw new AgentError('Ukuran workbook arsip tidak sesuai dengan hasil yang diperiksa.',409);
+    if(signed&&period.activeCalculationRunId&&period.uploads[0]?.storageKey===sourceKey)
+      return {periodId,runId:period.activeCalculationRunId,status:period.status,duplicate:true};
     const data=verified.body;
     const comparison=await compareTbToActive(tx,periodId,data.detail);
     if(comparison.disposition==='PASS_IDENTICAL')
@@ -80,7 +92,7 @@ export async function acceptTbReview(id: string, actorId: number, replace?:{runI
       storageProvider:'TB_SAP_ARCHIVE',storageKey:sourceKey,status:'VALIDATED',uploadedById:actorId,validatedAt:new Date()}});
     const run=await tx.costCalculationRun.create({data:{periodId,runNumber:lastRun+1,uploadId:upload.id,
       status:'SUCCESS',ruleSetVersion:data.engine,sourceSnapshotJson:{sourceMode:'SAP_LIVE',jobId:id,digest:verified.digest,
-        workbookSha256:archive.sha256,evidenceSha256:data.evidenceSha256},mappingSnapshotJson:{...pinned},
+        workbookSha256:archive.sha256,evidenceSha256:data.evidenceSha256,...(signed?{formArtifacts:signed.artifacts}:{})},mappingSnapshotJson:{mappingSha256:(signed?.identity??pinned).mappingSha256,adjustmentSha256:(signed?.identity??pinned).adjustmentSha256},
       startedById:actorId,isActive:true,completedAt:new Date()}});
     // Validate the proposed persisted snapshot using the same independent audit controls as Fluctuation.
     // This does not actually finalize the period; any failure rolls back the whole transaction.

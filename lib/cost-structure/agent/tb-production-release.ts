@@ -33,7 +33,6 @@ function canaryProductionTbScopes(env: Config): TbJobScope[] | null {
     const scope=match&&parseTbJobScope({companyCode:match[1],fiscalYear:Number(match[2]),fiscalPeriod:Number(match[3])});
     if(!scope)return []; // No partial rollout after a configuration typo.
     if(scope.companyCode==='2000'&&env.COST_TB_2000_PRODUCTION_ENABLED!=='true')continue;
-    if(scope.fiscalYear===2026&&scope.fiscalPeriod===11)continue;
     dedup.set(tbScopeKey(scope),scope);
   }
   return [...dedup.values()];
@@ -42,7 +41,7 @@ function canaryProductionTbScopes(env: Config): TbJobScope[] | null {
 function canAdmitAdditionalTbScope(scope:TbJobScope, env:Config, now:Date) {
   if(!isProductionTbMultiPeriodEnabled(env)||!Number.isFinite(now.valueOf()))return false;
   if(scope.companyCode==='2000'&&env.COST_TB_2000_PRODUCTION_ENABLED!=='true')return false;
-  if(scope.fiscalYear===2026&&scope.fiscalPeriod===11)return false;
+  if(!usesTbStagingDatabase(env)&&scope.fiscalYear===2026&&scope.fiscalPeriod===11)return false;
   const wibDate=new Date(now.valueOf()+7*60*60*1000);
   if(scope.fiscalYear*12+scope.fiscalPeriod>wibDate.getUTCFullYear()*12+wibDate.getUTCMonth()+1)return false;
   const canary=canaryProductionTbScopes(env);

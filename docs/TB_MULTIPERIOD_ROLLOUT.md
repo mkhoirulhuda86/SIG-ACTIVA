@@ -10,8 +10,8 @@
   advertises exact `tbSupportedPeriods` as objects with companyCode, fiscalYear
   and fiscalPeriod. Legacy workers omit the field and can only claim November.
 - Check that the intended company/month is present in a recent heartbeat, and
-  that the worker has its approved period-specific SAP adapter and inputs
-  (including DMO/GI where applicable). No fallback to a different period.
+  that the worker has its approved period-aware SAP adapter and inputs.
+  DMO/GI are supplied after the same job captures SAP. No fallback to a different period.
   The browser lists only freshly advertised additional months; future Jakarta
   calendar months are refused. Missing period slots can be created when a
   valid job is queued; if master mapping or queue creation fails the transaction
@@ -38,3 +38,41 @@
 - Confirm the January opening/mutation logic for both adapters and real nonzero CKM3N receipt classification for 7000 before claiming full period coverage; no default zero, no reuse of November values, and no automated GL mapping if an account is genuinely unmapped.
 
 The dedicated Preview acceptance run reuses the original `COST_TB_PREVIEW_DATABASE_URL`, `COST_TB_PREVIEW_DB_CA` and `COST_TB_PREVIEW_AUTH_SECRET`. No sensitive value needs a new key or to be copied out of Vercel. Preview claims only verified scopes for these two companies in the explicitly configured staging canary month and cannot publish a TB. Do not point this Preview at the production database.
+
+## Acceptance: no fixed accounting period
+
+The selected company, fiscal year, and month must flow unchanged from SIG
+Activa through the job, SAP selectors and date ranges, saved capture evidence,
+DMO/GI and adjustment forms, workbook headers/formulas, and the archived
+version. Do not read dates or numeric defaults from the previous month's
+template. A staging allowlist limits **which test may run**, not what the
+worker can calculate. Do not replace the October pilot with a September-only
+worker or require monthly deployment or environment edits after rollout.
+
+Use March, April, June, September, December and leap-year February as offline
+regressions on the same worker build; also test wrong-period evidence rejection
+and January's prior-year opening balance separately. The requested live
+acceptance is one September job for each company, serially on the paired
+Windows runner, then compare the downloadable Excel files with the supplied
+September references (sheet layout, live formulas, control totals, and
+documented period adjustments). January is not part of this live test. A
+working date calculation does not by itself prove January SAP opening
+balances. No production promotion based on offline tests alone.
+
+### Barriers found in the existing code
+
+- Adib TB 2000's SAP pull uses the same fiscal year for the two
+  S_PL0_86000028 ranges: periods 1 to M and periods 1 to M−1. It explicitly
+  rejects M=1; the original script does not define January's comparison
+  baseline. Do not assume prior December totals or force opening balances to
+  zero. This is a business-logic verification requirement, separate from
+  authorization to run a live January trial.
+- The original TB 2000 processor also compares August 2026 live output
+  against fixed historical totals. The historical check belongs in the
+  regression suite only. Keep the existing scale, reconciliation and
+  workbook-safety checks; this does not authorize changing the accounting
+  formulas or rewriting the original Adib package.
+- TB 7000's legacy October scanner/renderer contains fixed dates and special
+  handling for verified October no-GI. Keep it for compatibility only. The
+  new generic path must independently verify native evidence for the selected
+  month; do not assume missing Medium GI or reuse October adjustments.
