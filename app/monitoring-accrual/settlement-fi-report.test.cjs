@@ -27,3 +27,13 @@ test('catatan tidak menebak hasil job lama dan tidak membocorkan rincian lama',(
   assert.doesNotMatch(source,/FiDocumentDetails|verifyFi|Lengkapi dokumen FI/);
   assert.match(render({status:'NO_ORDERS',orders:0}),/Tidak ada order/);
 });
+
+test('status antrean hanya memblokir company dan periode yang sama',()=>{
+ const f=fixture.exports.settlementScopeQueueStatus;
+ const active={id:'one',deviceId:'d-a',company:'2000',year:2026,period:12,status:'RUNNING'};
+ assert.equal(f([active],{company:'2000',year:2026,period:12}),'RUNNING');
+ assert.equal(f([active],{company:'7000',year:2026,period:12}),undefined);
+ assert.equal(f([active],{company:'2000',year:2026,period:11}),undefined);
+ assert.equal(f([active,{...active,id:'two',company:'7000',status:'QUEUED'}],{company:'7000',year:2026,period:12}),'QUEUED');
+ assert.equal(f([{...active,status:'UNVERIFIED'}],{company:'2000',year:2026,period:12}),'UNVERIFIED');
+});
