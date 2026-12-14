@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { AgentError, body, fail, reply, user } from '@/lib/hpp/agent-server';
 import { prisma } from '@/lib/prisma';
-import { actualConfig, enqueueActual, readActual } from '@/lib/settlement/actual-queue';
+import { actualConfig, enqueueActual, readActual, requestFiRecheck } from '@/lib/settlement/actual-queue';
 import { scopeSettlementDevice } from '@/lib/settlement/actual-device-policy';
 
 export const runtime='nodejs';
@@ -35,6 +35,8 @@ export async function GET(req:NextRequest){
 export async function POST(req:NextRequest){
   try {
     const cfg=config(), actor=await user(req,true,true), value=await body(req);
+    if(Object.keys(value).sort().join(',')==='action,jobId'&&value.action==='verifyFi'&&typeof value.jobId==='string')
+      return reply(await requestFiRecheck(cfg,value.jobId),202);
     if(Object.keys(value).sort().join(',')!=='ack,company,deviceId,period,year'||value.ack!=='POST'||
       (value.company!=='2000'&&value.company!=='7000')||typeof value.year!=='number'||typeof value.period!=='number'||
       typeof value.deviceId!=='string')
