@@ -63,16 +63,52 @@ Kandidat membawa hasil KO8G serta semua FI terverifikasi ke `complete` yang sama
 
 The candidate is based on the #70 Settlement/FI runtime. A Windows rollout must
 retain the already-installed production RUNNING/READY heartbeat blocks; do not
-replace the installed worker wholesale. The optional local adapter config
-`captureKo8gDetail: true` is diagnostic only and is disabled by default. Enable
-only for one approved qualifying KO8G run with `captureKo8gDetailJobId` set to
-that exact job UUID; reset the flag immediately afterward. If the captured
-view opens a modal, the worker deliberately does not dismiss it; an operator
-may need to return SAP to Easy Access before another automation. The same-run Basic List fingerprint,
-job and manifest are checked before navigating. Capture is isolated/bounded to
-12 seconds and persists original posting status first. Any output is private on
-the PC and must be inspected before implementing a typed SAP provenance
-producer. No captured field is accepted as verified FI by this candidate.
+replace the installed worker wholesale. The adapter has no diagnostic enabled by default. The old job-ID-based keys
+`captureKo8gDetail` and `captureKo8gDetailJobId` no longer arm it.
+
+### Operator checklist for one sanctioned structural capture
+
+1. Do not install or arm during routine operation. After separate approval for
+   the candidate and an upcoming **genuine** Company 2000 SAP settlement, an
+   operator may set `ko8gDetailCaptureArm` in approved local adapter config.
+   Supply a fresh UUID generated for this authorization (not a settlement job
+   UUID), exact `company`, numeric `year` and `period`, and UTC ISO timestamps
+   `fromUtc` and `untilUtc` of the form `YYYY-MM-DDTHH:MM:SSZ`. Use the shortest
+   practical window, capped at two hours. Do not define a reviewed mapping yet.
+2. Keep only the intended operational job eligible in that business scope and
+   window; **the first qualifying same-scope actual posting wins**, regardless
+   of whether it is manual or scheduled. No generated job UUID lookup, extra
+   posting, rerun, scheduler change, or server/credential edit is part of the
+   capture. Do not arm if a competing same-scope job can run.
+3. On normal completion, the adapter first saves the terminal posting result.
+   Before any diagnostic SAP attachment/navigation, the child revalidates the
+   exact same-job posting permit, attempt, order count and canonical manifest.
+   Permit/attempt/terminal artifacts must all fall in the arm's UTC window.
+   It then claims the arm UUID once using an exclusive marker in the effective
+   Settlement work root. Keep that private marker directory across restarts; do
+   not delete a marker or reuse its UUID. A failed popup or timeout still
+   consumes the arm; it never authorizes another run.
+4. The child compares the current exact Basic List with this job's saved Basic
+   List, then opens only the verified `Detail lists` menu. It has 12 seconds.
+   Remove the arm from configuration after the approved run/window. An unknown
+   modal is not auto-dismissed; an operator may need to return SAP to Easy
+   Access after inspecting it.
+5. `ko8g-current-detail.private.json` is **diagnostic only**. It contains bounded
+   technical screen/program/window/grid codes and technical column IDs; only
+   fixed approved display labels appear. No grid rows, amounts, document/order
+   numbers, GUI Text/DisplayedText trees, or arbitrary titles are captured.
+   Review it for unintended data before any authorized sharing. Other
+   settlement artifacts remain private and are not part of this structural
+   handoff.
+6. If structure alone is insufficient, have an authorized operator observe the
+   actual SAP Detail Lists and Accounting Documents **locally** while the
+   genuine run is attended or while its verified read-only result is available.
+   Confirm the title and technical control identities and that the column is the
+   current run's **sender order → CO document**, not a receiver or generic
+   document. Record only a reviewed schema/mapping, not real cell values.
+   If the result is no longer available, wait for another approved normal run;
+   never replay posting to recover evidence. No diagnostic file is accepted as
+   FI proof or uploaded by the script.
 
 The exact CO producer ships with **no SAP mapping**. A reviewed local
 `ko8gReviewedDetail` envelope must supply a canonical SHA-256-pinned mapping of

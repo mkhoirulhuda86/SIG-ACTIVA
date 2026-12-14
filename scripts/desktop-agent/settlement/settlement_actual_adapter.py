@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import time
 from settlement_current_detail import capture_with_deadline
+from settlement_capture_arm import arm_for_scope
 from settlement_ko8g_exact import reviewed_layout
 from settlement_test_adapter import Sap, Hold, validate, require, extract_orders, write_once, KOC_SHA, classify_basic_list
 
@@ -94,11 +95,11 @@ def run(args):
                 pass  # An optional FI artifact must not change the settlement outcome.
             # Explicit opt-in diagnostic for a legitimate next run. Preserving
             # terminal outcome first ensures capture never creates a replay.
-            diagnostic=config.get("captureKo8gDetail") is True and config.get("captureKo8gDetailJobId") == raw["id"]
-            if diagnostic or exact_detail_layout is not None:
+            diagnostic_arm=arm_for_scope(config.get("ko8gDetailCaptureArm"),request)
+            if diagnostic_arm is not None or exact_detail_layout is not None:
                 write_once(args.work/"result.json", {k: v for k, v in report.items() if k != "artifacts"})
                 report_persisted = True
-                capture_with_deadline(args.work, profile, raw["id"], manifest, exact_detail_layout, diagnostic)
+                capture_with_deadline(args.work, profile, raw["id"], manifest, exact_detail_layout, diagnostic_arm)
             # Evidence is written already. A navigation error must not cause a second Execute.
             try:
                 sap.command("/n")
