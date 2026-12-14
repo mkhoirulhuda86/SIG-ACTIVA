@@ -34,6 +34,9 @@ export default function DesktopAgentUpdates({listing,loading,readFailed,onRefres
  const eligible=(listing?.devices??[]).filter(d=>d.eligible&&!!release&&d.version!==release.version);
  const eligibleIds=new Set(eligible.map(d=>d.id));
  const currentSelection=eligible.filter(d=>selected.includes(d.id));
+ const maxBatch=10;
+ const selectedIds=new Set(currentSelection.map(d=>d.id));
+ const activeAvailable=eligible.filter(d=>d.online&&!selectedIds.has(d.id));
  const stale=loading||readFailed;
  useEffect(()=>{
   const el=dialog.current;
@@ -41,7 +44,7 @@ export default function DesktopAgentUpdates({listing,loading,readFailed,onRefres
   if(!confirm&&el?.open)el.close();
  },[confirm]);
  function begin(){
-  if(stale||busy||!release||!currentSelection.length)return;
+  if(stale||busy||!release||!currentSelection.length||currentSelection.length>maxBatch)return;
   setSubmitError('');setMessage('');
   setConfirm({release,targets:currentSelection.map(({id,name,version})=>({id,name,version}))});
  }
@@ -75,19 +78,23 @@ export default function DesktopAgentUpdates({listing,loading,readFailed,onRefres
       {listing.releases.map(r=><option key={r.id} value={r.id}>{r.version}</option>)}
      </select>
     </label>
-    <button type="button" className={btn} disabled={stale||busy||!eligible.some(d=>d.online)}
-      onClick={()=>setSelected(eligible.filter(d=>d.online).map(d=>d.id))}>Pilih agent aktif</button>
+    <button type="button" className={btn} disabled={stale||busy||!activeAvailable.length||currentSelection.length>=maxBatch}
+      onClick={()=>setSelected([...selectedIds,...activeAvailable.map(d=>d.id)].slice(0,maxBatch))}>Pilih agent aktif</button>
     <button ref={openButton} type="button" className={primary} aria-haspopup="dialog"
       disabled={stale||busy||!release||!currentSelection.length} onClick={begin}>Tinjau update ({currentSelection.length})</button>
    </div>
+   {release&&<p className="text-xs text-muted-foreground">Maksimal {maxBatch} perangkat per pengiriman.</p>}
    <div className="overflow-x-auto" role="region" aria-label="Perangkat yang dapat diperbarui" tabIndex={0}>
     <table className="w-full text-left text-sm"><thead className="bg-muted text-xs"><tr>
      <th scope="col" className="px-3 py-2">Pilih</th><th scope="col" className="px-3 py-2">Perangkat</th>
      <th scope="col" className="px-3 py-2">Versi terpasang</th><th scope="col" className="px-3 py-2">Status</th>
     </tr></thead><tbody className="divide-y">{listing.devices.map(d=><tr key={d.id}>
      <td className="px-3 py-2"><input type="checkbox" aria-label={`Pilih perangkat ${d.name}`}
-      checked={eligibleIds.has(d.id)&&selected.includes(d.id)} disabled={stale||busy||!eligibleIds.has(d.id)}
-      onChange={e=>{const checked=e.target.checked;setSelected(old=>checked?[...new Set([...old,d.id])]:old.filter(id=>id!==d.id));}}/></td>
+      checked={selectedIds.has(d.id)} disabled={stale||busy||!eligibleIds.has(d.id)||(!selectedIds.has(d.id)&&currentSelection.length>=maxBatch)}
+      onChange={e=>{const checked=e.target.checked;setSelected(old=>{
+       const active=old.filter(id=>eligibleIds.has(id));
+       return checked?[...new Set([...active,d.id])].slice(0,maxBatch):active.filter(id=>id!==d.id);
+      });}}/></td>
      <td className="px-3 py-2 font-medium">{d.name}</td><td className="px-3 py-2 tabular-nums">{d.version??'Belum terdeteksi'}</td>
      <td className="px-3 py-2">{!d.eligible?'Belum siap OTA':d.online?'Aktif':'Menunggu online'}</td>
     </tr>)}</tbody></table>

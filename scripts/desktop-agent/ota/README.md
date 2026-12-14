@@ -1,7 +1,8 @@
 # Desktop Agent OTA: isolated staging verifier prototype
 
-This directory verifies/stages the Windows payload only; nothing here starts a
-worker, installs a package, retrieves secrets, contacts a server, or calls SAP.
+This staging prototype includes a Windows package verifier and activation
+controller, plus a separate fixed-origin HTTPS transport. It does not install
+or start an operational worker; the Windows supervisor wiring is not complete.
 The verifier accepts only the staging channel. Existing agents cannot update
 until a trusted local bootstrap is installed once under the existing Windows
 user. No Vercel environment, production credentials, or new Windows privilege
@@ -17,10 +18,10 @@ channel, releaseId, version, sequence, notBefore/expiresAt (UTC), package bytes,
 package SHA-256 and an exact list of file paths, uncompressed sizes and SHA-256
 digests. The expected release, version, sequence and manifest SHA-256 bind the
 result to the selected assignment; the device rejects stale sequences. The
-transport may return a scoped lease and private immutable object URL outside
-the manifest. The future downloader must use an explicit origin/path
-allowlist, no redirects, bounded transfer, an ACL-isolated local directory and
-no device bearer sent to the blob origin.
+transport accepts only the configured staging origin and fixed artifact route
+on that same origin. It does not follow redirects, forwards no bearer to
+storage, and validates signed byte count and digest before passing the package
+to the local verifier.
 
 The prototype stages only hardcoded known code paths, rejects unlisted files,
 link and directory metadata, traversal, casing aliases and file duplicates;
@@ -63,6 +64,14 @@ tokens, profiles, arbitrary URLs or process commands, and updater/trust files.
    running job states. Never make workers depend on OTA endpoint availability.
 
 ## Synthetic tests
+
+    node --test scripts/desktop-agent/ota/staging-transport.test.mjs lib/desktop-agent/ota-integration.test.cjs
+
+The integration test drives two paired test devices through the actual staging
+application routes and disposable Postgres schema, including a verified update
+and a verified rollback. It substitutes fixture bytes for storage and
+synthetic observations for the Windows supervisor. This is not a live Windows
+restart/rollback or a release gate by itself.
 
     pwsh -NoProfile -File ./scripts/desktop-agent/ota/Test-DesktopAgentPackage.ps1
 
