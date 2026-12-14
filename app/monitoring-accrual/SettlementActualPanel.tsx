@@ -1,5 +1,5 @@
 "use client";
-import {useEffect,useState} from 'react';
+import {useEffect,useId,useRef,useState} from 'react';
 import DesktopAgentDevicePicker from '@/components/DesktopAgentDevicePicker';
 import { hasSelectedAgentDevice,type SelectableAgentDevice } from '@/lib/desktop-agent/device-picker';
 import type {SettlementFiEvidence} from '@/lib/settlement/actual-result';
@@ -11,31 +11,55 @@ function when(value?:string){
   const time=value?new Date(value):null;
   return time&&Number.isFinite(time.valueOf())?new Intl.DateTimeFormat('id-ID',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Jakarta'}).format(time):'–';
 }
-export function FiDocumentDetails({result}:{result:NonNullable<Job['result']>}){
+export function FiDocumentDetails({result,company,year,period}:{result:NonNullable<Job['result']>;company?:string;year?:number;period?:number}){
+ const dialog=useRef<HTMLDialogElement>(null);
+ const title=useId();
  const rows=result.fiEvidence?.rows??[];
- const checked=rows.filter(row=>row.status!=='UNVERIFIED').length;
- const total=result.orders??0;
- if(!rows.length)return <p className="text-slate-600">Nomor FI belum terverifikasi.</p>;
- return <details className="mt-1">
-   <summary className="cursor-pointer rounded font-medium text-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">Dokumen FI · {checked}/{total} order diverifikasi</summary>
-   <ul className="mt-2 space-y-2">
-     {rows.map(row=><li key={row.order}>
-       <span className="font-medium">Order {row.order.replace(/^0+/,'')}</span>{': '}
-       {row.status==='FI_LINKED'?row.documents.map(doc=>doc.number).join(', ')
-       :row.status==='CO_ONLY'?'Tidak ada FI tertaut pada dokumen CO':'Belum terverifikasi'}
-       {row.documents.some(doc=>doc.source==='ACCOUNTING_DOCUMENTS')&&<span className="block text-slate-600">Tertaut di Accounting Documents</span>}
-     </li>)}
-   </ul>
-   {rows.length<total&&<p className="mt-2 text-slate-600">{total-rows.length} order lainnya belum terverifikasi.</p>}
- </details>;
+ const linked=rows.filter(row=>row.status==='FI_LINKED').length;
+ const total=result.orders;
+ return <>
+   <button type="button" aria-haspopup="dialog" className="min-h-11 rounded text-left font-semibold text-red-800 underline underline-offset-2"
+     onClick={()=>dialog.current?.showModal()}>Lihat laporan</button>
+   <dialog ref={dialog} aria-labelledby={title} onCancel={e=>e.stopPropagation()}
+     className="m-auto max-h-[85dvh] w-[min(38rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-950 shadow-xl backdrop:bg-slate-900/40">
+     <header className="flex flex-wrap items-start justify-between gap-2">
+       <div><h4 id={title} className="text-base font-semibold">Laporan Settlement</h4>
+         {company&&year&&period&&<p className="text-slate-600">Company {company} · {String(period).padStart(2,'0')}/{year}</p>}
+       </div>
+       <button type="button" className="min-h-11 rounded border border-slate-300 px-3 font-medium" onClick={()=>dialog.current?.close()}>Tutup</button>
+     </header>
+     <p className="my-3">{total===null?'Jumlah order tidak tersedia':`${total} order dari KOC4`}{rows.length>0&&` · ${linked} order dengan FI terverifikasi`}</p>
+     {rows.length===0?<p className="rounded-lg bg-slate-50 p-3 text-slate-700">Rincian dokumen FI belum tersedia untuk job ini.</p>:
+       <div className="overflow-x-auto rounded-lg border border-slate-200">
+         <table className="w-full text-left">
+           <thead className="bg-slate-100"><tr><th scope="col" className="px-3 py-2">No. order</th><th scope="col" className="px-3 py-2">No. dokumen FI</th></tr></thead>
+           <tbody className="divide-y divide-slate-200">{rows.map(row=><tr key={row.order}>
+             <td className="whitespace-nowrap px-3 py-2 align-top tabular-nums">{row.order.replace(/^0+/,'')}</td>
+             <td className="px-3 py-2 align-top tabular-nums">{row.status==='FI_LINKED'
+               ? row.documents.map(doc=><span key={doc.number} className="block whitespace-nowrap">{doc.number}</span>)
+               : row.status==='CO_ONLY'?'Tidak ada FI tertaut':'Belum terverifikasi'}</td>
+           </tr>)}</tbody>
+         </table>
+       </div>}
+     {rows.length>0&&total!==null&&rows.length<total&&<p className="mt-3 text-slate-600">{total-rows.length} order lainnya belum terverifikasi.</p>}
+   </dialog>
+ </>;
 }
-export default function SettlementActualPanel({open,year,period}:{open:boolean;year:string;period:string}){
+export default function SettlementActualPanel({open,year,period,onFiscalChange}:{open:boolean;year:string;period:string;onFiscalChange?:(value:{year:string;period:string})=>void}){
  const [data,setData]=useState<Actual|null>(null);
  const [company,setCompany]=useState('');
  const [deviceId,setDeviceId]=useState<string|null>(null);
  const [review,setReview]=useState<Scope|null>(null);
  const [busy,setBusy]=useState(false);
  const [message,setMessage]=useState('');
+ const reviewDialog=useRef<HTMLDialogElement>(null);
+ const cancelReview=useRef<HTMLButtonElement>(null);
+ useEffect(()=>{
+  const el=reviewDialog.current;
+  if(!el)return;
+  if(open&&review&&!el.open){el.showModal();cancelReview.current?.focus();}
+  else if((!open||!review)&&el.open)el.close();
+ },[open,review]);
  useEffect(()=>{
   if(!open)return;
   const ctrl=new AbortController();
@@ -78,25 +102,35 @@ export default function SettlementActualPanel({open,year,period}:{open:boolean;y
  const selected=hasSelectedAgentDevice(data.devices,selectedId);
  const reviewDevice=data.devices.find(device=>device.id===review?.deviceId&&!device.revokedAt);
  const running=data.jobs.some(j=>['RUNNING','POSTING','UNVERIFIED','QUEUED'].includes(j.status));
- return <section className="space-y-3 rounded-xl border border-red-200 bg-white p-3" aria-label="Production Run">
-  <h3 className="font-semibold">{data.postingEnabled?'Production Run':'Contoh pilihan perangkat Settlement'}</h3>
-  <p className="text-sm text-slate-700">{data.postingEnabled?'KO8G akan menjalankan posting SAP. Hasil yang belum pasti ditahan dan tidak otomatis diulang.':'Ini data contoh. Preview ini tidak memasukkan job dan tidak dapat posting ke SAP.'}</p>
+ return <section className="space-y-3" aria-label={onFiscalChange?'Minta settlement periode tertentu':'Contoh pilihan perangkat Settlement'}>
+  <h3 className="font-semibold">{onFiscalChange?'Minta settlement periode tertentu':'Contoh pilihan perangkat Settlement'}</h3>
+  {!data.postingEnabled&&<p className="text-sm text-slate-700">{onFiscalChange?'Posting SAP belum tersedia. Riwayat tetap dapat dilihat.':'Ini data contoh. Preview ini tidak memasukkan job dan tidak dapat posting ke SAP.'}</p>}
   <div className="flex flex-wrap items-end gap-2">
-    <label className="text-sm">Company code<select className="ml-2 rounded border px-2 py-1" value={company} onChange={e=>setCompany(e.target.value)}>{data.companies.map(c=><option key={c}>{c}</option>)}</select></label>
+    <label className="flex flex-col gap-1 text-sm">Company code<select className="rounded border px-2 py-1" value={company} onChange={e=>setCompany(e.target.value)}>{data.companies.map(c=><option key={c}>{c}</option>)}</select></label>
     <label className="flex flex-col gap-1 text-sm">Perangkat SAP
       <DesktopAgentDevicePicker className="rounded border px-2 py-1" devices={data.devices} value={selectedId}
         onChange={id=>{setDeviceId(id);setReview(null);}} disabled={busy}/>
     </label>
-    <span className="text-sm">Periode {period.padStart(2,'0')}/{year}</span>
-    <button type="button" className="rounded-lg border border-red-600 px-3 py-2 text-sm font-semibold text-red-800 disabled:opacity-50" disabled={busy||running||!selected||!company||!/^20\d{2}$/.test(year)||!Number.isInteger(Number(period))||Number(period)<1||Number(period)>16}
-      onClick={()=>setReview({company,year:Number(year),period:Number(period),deviceId:selectedId})}>{data.postingEnabled?'Siapkan Production Run':'Tinjau perangkat'}</button>
+    {onFiscalChange ? <>
+      <label className="flex flex-col gap-1 text-sm">Periode fiskal<select className="rounded border px-2 py-1" value={Number(period)} onChange={e=>onFiscalChange({year,period:e.target.value})}>{Array.from({length:16},(_,i)=><option key={i+1} value={i+1}>{String(i+1).padStart(2,'0')}</option>)}</select></label>
+      <label className="flex flex-col gap-1 text-sm">Tahun fiskal<input className="w-24 rounded border px-2 py-1" inputMode="numeric" maxLength={4} value={year} onChange={e=>onFiscalChange({year:e.target.value,period})}/></label>
+    </> : <span className="text-sm">Periode {period.padStart(2,'0')}/{year}</span>}
+    <button type="button" aria-haspopup="dialog" className="min-h-11 rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" disabled={busy||running||!selected||!company||!/^20\d{2}$/.test(year)||!Number.isInteger(Number(period))||Number(period)<1||Number(period)>16}
+      onClick={()=>{setMessage('');setReview({company,year:Number(year),period:Number(period),deviceId:selectedId});}}>{data.postingEnabled?'Run Settlement':'Tinjau perangkat'}</button>
   </div>
-  {review && <div className="rounded-lg bg-amber-50 p-3 text-sm">
+  <dialog ref={reviewDialog} aria-labelledby="settlement-posting-review-title" className="m-auto w-[min(28rem,calc(100vw-2rem))] rounded-xl border border-slate-200 bg-white p-5 text-sm shadow-xl backdrop:bg-slate-900/40"
+    onCancel={e=>{e.preventDefault();e.stopPropagation();if(!busy)setReview(null);}}>
+  {review && <>
+    <h4 id="settlement-posting-review-title" className="mb-2 text-base font-semibold">{data.postingEnabled?'Konfirmasi posting SAP':'Tinjau simulasi'}</h4>
     <p>{data.postingEnabled?'Posting SAP':'Simulasi'} untuk company {review.company} periode {String(review.period).padStart(2,'0')}/{review.year}, melalui <strong>{reviewDevice?.name??'perangkat tidak tersedia'}</strong>?</p>
-    <button type="button" className="mt-2 rounded bg-red-700 px-3 py-2 font-semibold text-white" disabled={busy||!data.postingEnabled||!reviewDevice||running} onClick={()=>void post(review)}>Konfirmasi posting</button>
-    <button type="button" className="ml-2 px-3 py-2" disabled={busy} onClick={()=>setReview(null)}>Batal</button>
-  </div>}
-  {message&&<p role="status" className="text-sm">{message}</p>}
+    {message&&<p role="alert" className="mt-2 text-red-800">{message}</p>}
+    <div className="mt-4 flex justify-end gap-2">
+      <button ref={cancelReview} type="button" className="rounded border px-3 py-2" disabled={busy} onClick={()=>setReview(null)}>Batal</button>
+      {data.postingEnabled&&<button type="button" className="rounded bg-red-700 px-3 py-2 font-semibold text-white disabled:opacity-50" disabled={busy||!reviewDevice||running} onClick={()=>void post(review)}>{busy?'Mengirim…':'Konfirmasi posting'}</button>}
+    </div>
+  </>}
+  </dialog>
+  {message&&!review&&<p role="status" className="text-sm">{message}</p>}
   {running&&<p className="text-sm text-slate-700">Selesaikan atau verifikasi job yang masih terbuka lebih dulu.</p>}
   <section className="space-y-2 rounded-lg border border-slate-200" id="settlement-actual-queue" aria-label="Antrean dan histori Settlement">
     <header className="px-3 pt-3"><h4 className="font-semibold">Antrean &amp; histori job</h4>
@@ -115,10 +149,10 @@ export default function SettlementActualPanel({open,year,period}:{open:boolean;y
             <td className="px-3 py-2">{j.source==='SCHEDULE'?'Jadwal':j.source==='MANUAL'?'Manual':'–'}</td>
             <td className="whitespace-nowrap px-3 py-2">{when(j.createdAt)}</td>
             <td className="min-w-40 px-3 py-2">
-              {j.result ? <><p>{label[j.result.status]||j.result.status}{j.result.orders!==null?' · '+j.result.orders+' order':''}</p>
+              {j.result ? <><p>{label[j.result.status]||j.result.status}{j.result.orders!==null?' · '+j.result.orders+' order dari KOC4':''}</p>
                 {!!j.result.exceptionOrders?.length&&<p className="break-words">Order perlu diperiksa: {j.result.exceptionOrders.join(', ')}</p>}
                 {j.result.status==='ACTUAL_EXCEPTION'&&!j.result.exceptionOrders?.length&&<p>Nomor order belum teridentifikasi. Periksa log SAP.</p>}
-                {(j.result.status==='ACTUAL_COMPLETED'||j.result.status==='ACTUAL_EXCEPTION')&&<FiDocumentDetails result={j.result}/>}</> :
+                {(j.result.status==='ACTUAL_COMPLETED'||j.result.status==='ACTUAL_EXCEPTION')&&<FiDocumentDetails result={j.result} company={j.company} year={j.year} period={j.period}/>}</> :
                 j.status==='QUEUED'?'Menunggu Desktop Agent':j.status==='RUNNING'?'Menyiapkan order SAP':j.status==='POSTING'?'Menunggu hasil SAP':j.status==='UNVERIFIED'?'Cek log SAP sebelum melanjutkan':'–'}
             </td>
           </tr>)}

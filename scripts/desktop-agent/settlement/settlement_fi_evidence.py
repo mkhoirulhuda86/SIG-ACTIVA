@@ -11,15 +11,23 @@ def order_key(value):
 def exact_document(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9]{10}", value) is not None
 
-def collect_fi_evidence(transport, orders, *, company, year, period):
+def collect_fi_evidence(transport, orders, *, company, year, period, authorized_co):
     if company != "2000" or type(year) is not int or not 2000 <= year <= 2100 or type(period) is not int or not 1 <= period <= 12:
         raise ValueError("INVALID_FI_SCOPE")
     keys = {order_key(x): x for x in orders}
     if len(keys) != len(orders):
         raise ValueError("AMBIGUOUS_ORDER_SCOPE")
+    if not isinstance(authorized_co, dict):
+        raise ValueError("MISSING_CURRENT_CO_PROOF")
+    for co, proof in authorized_co.items():
+        if (not exact_document(co) or not isinstance(proof, dict)
+            or (proof.get("company"), proof.get("year"), proof.get("period")) != (company, year, period)
+            or not isinstance(proof.get("orders"), frozenset)
+            or not proof["orders"] or not proof["orders"] <= keys.keys()):
+            raise ValueError("INVALID_CURRENT_CO_PROOF")
     rows = {key: {"order": original, "status": "UNVERIFIED", "documents": []} for key, original in keys.items()}
-    if not rows:
-        return {"rows": []}
+    if not authorized_co:
+        return {"rows": list(rows.values())}
     start, end = date(year, period, 1), date(year, period, monthrange(year, period)[1])
     candidates = {key: set() for key in keys}
     # One transport call = one SAP KOB1 execution and one Paste from Clipboard.
@@ -34,7 +42,7 @@ def collect_fi_evidence(transport, orders, *, company, year, period):
             continue
         # CO number must already be canonical, observed by SAP; no padding guessed here.
         co = row.get("coDocument")
-        if key in candidates and exact_document(co):
+        if key in candidates and exact_document(co) and key in authorized_co.get(co, {}).get("orders", ()):
             candidates[key].add(co)
     owners = {}
     for key, references in candidates.items():
@@ -83,11 +91,12 @@ def collect_fi_evidence(transport, orders, *, company, year, period):
             continue
     return {"rows": list(rows.values())}
 
-def attach_without_affecting_outcome(report, transport, orders, *, company, year, period):
+def attach_without_affecting_outcome(report, transport, orders, *, company, year, period, authorized_co):
     if report.get("status") not in {"ACTUAL_COMPLETED", "ACTUAL_EXCEPTION"}:
         return
     try:
-        report["fiEvidence"] = collect_fi_evidence(transport, orders, company=company, year=year, period=period)
+        report["fiEvidence"] = collect_fi_evidence(transport, orders, company=company, year=year, period=period,
+                                                  authorized_co=authorized_co)
     except Exception:
         # Keep pre-existing report untouched, including ACTUAL status and order count.
         return

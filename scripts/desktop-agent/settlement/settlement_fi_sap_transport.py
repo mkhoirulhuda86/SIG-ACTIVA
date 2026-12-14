@@ -3,7 +3,7 @@ import re
 from datetime import datetime
 from time import monotonic
 from settlement_test_adapter import Sap, sap_clipboard
-from settlement_fi_sap_ready import wait_until_ready
+from settlement_fi_sap_ready import wait_for_grid, wait_until_ready
 from settlement_fi_area import continue_kob1_entry
 
 MAIN="wnd[0]/usr/cntlGRID1/shellcont/shell/shellcont[1]/shell"
@@ -29,6 +29,8 @@ class ReadOnlyFI:
         self.can_unwind=False
     def check(self,tx="KOB1",windows=1):
         return wait_until_ready(self.sap,tx,windows,self.deadline)
+    def ready_grid(self, ident=MAIN, windows=1):
+        return wait_for_grid(self.sap,"KOB1",windows,ident,self.deadline)
     def press(self,ident,label):
         b=self.f(ident)
         require(b.Type=="GuiButton" and str(b.Tooltip).startswith(label))
@@ -51,9 +53,8 @@ class ReadOnlyFI:
         self.press("wnd[1]/tbar[0]/btn[8]","Copy")
         self.check()
         self.press("wnd[0]/tbar[1]/btn[8]","Execute")
-        self.check()
+        grid=self.ready_grid()
         self.can_unwind=True
-        grid=self.f(MAIN)
         needed={"BELNR":"Document Number","VRGNG":"Business Transaction","KOKRS":"Controlling Area"}
         missing=set(needed)-set(grid.ColumnOrder)
         if missing:

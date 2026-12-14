@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/prisma';
 import { AgentError, secret, sha } from '@/lib/hpp/agent-server';
-import { actualSummary, normalizeFiEvidence } from './actual-result';
+import { actualSummary, mergeFiEvidence, normalizeFiEvidence } from './actual-result';
 import { productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
 import {hasActiveSapLogin} from '@/lib/desktop-agent/sap-login-server';
 import { tbState } from '@/lib/cost-structure/agent/tb-queue';
@@ -26,6 +26,13 @@ export async function actualDesktopState(tx:Queryable,cfg:ActualConfig) {
       UNION ALL
       SELECT d."createdAt" FROM public."SettlementDailyIntent" d, today t, ready_schedule r
         WHERE d.status='QUEUED' AND d."workDate"=t.date AND r.yes
+      UNION ALL
+      SELECT j."updatedAt"+interval '10 minutes' FROM public."SettlementActualJob" j
+        WHERE j."deviceId"=${cfg.deviceId} AND j.status='DONE'
+        AND j."postingGrantedAt">now()-interval '48 hours' AND j.period BETWEEN 1 AND 12
+        AND j.company IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.companies)}::jsonb))
+        AND j.result->'fiRetryPending'='true'::jsonb AND j.result->>'fiRetryAttempts' IN ('0','1','2')
+        AND j."updatedAt"<=now()-interval '10 minutes'
     ) candidate) END AS oldest`;
   return row??{active:false,oldest:null};
 }
@@ -73,7 +80,7 @@ async function expire(cfg:ActualConfig){
 }
 export async function readActual(cfg:ActualOperatorConfig) {
   await Promise.all(cfg.eligibleDeviceIds.map(deviceId=>expire({...cfg,deviceId})));
-  return prisma.$queryRaw`SELECT id,"deviceId",company,year,period,source,status,result - 'fiReceiptHash' AS result,"createdAt","updatedAt" FROM public."SettlementActualJob"
+  return prisma.$queryRaw`SELECT id,"deviceId",company,year,period,source,status,result - 'fiReceiptHash' - 'fiRetryAttempts' - 'fiRetryPending' AS result,"createdAt","updatedAt" FROM public."SettlementActualJob"
     WHERE "deviceId" IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.eligibleDeviceIds)}::jsonb))
     ORDER BY "createdAt" DESC LIMIT 30`;
 }
@@ -192,22 +199,46 @@ export async function finishActual(cfg:ActualConfig,id:string,lease:string,resul
     const persisted={...out};
     // Document numbers may enter durable history only through the manifest-checked supplement.
     delete persisted.fiEvidence;
-    const stored=receipt?{...persisted,fiReceiptHash:sha(receipt)}:persisted;
+    const stored=receipt?{...persisted,fiReceiptHash:sha(receipt),fiRetryAttempts:0,fiRetryPending:true}:persisted;
     await tx.$executeRaw`UPDATE public."SettlementActualJob" SET status=${status},result=${JSON.stringify(stored)}::jsonb,
       "leaseHash"=NULL,"leaseUntil"=NULL,"updatedAt"=now() WHERE id=${id}::uuid`;
     return receipt?{status,fiReceipt:receipt}:{status};
   });
 }
 
+// No posting lease or permission is returned. Only existing DONE jobs can be rechecked.
+export async function claimFiRecheck(cfg:ActualConfig){
+  const receipt=secret();
+  const [row]=await prisma.$queryRaw<(ActualScope & {id:string;manifest:string;orderCount:number})[]>`
+    WITH ready AS (
+      SELECT id FROM public."SettlementActualJob"
+      WHERE "deviceId"=${cfg.deviceId} AND status='DONE' AND "postingGrantedAt">now()-interval '48 hours'
+      AND EXISTS (SELECT 1 FROM public.desktop_agent_devices WHERE id=${cfg.deviceId} AND "revokedAt" IS NULL)
+      AND "manifestHash" IS NOT NULL AND period BETWEEN 1 AND 12
+      AND company IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.companies)}::jsonb))
+      AND result->>'status' IN ('ACTUAL_COMPLETED','ACTUAL_EXCEPTION')
+      AND result->'fiRetryPending'='true'::jsonb AND result->>'fiRetryAttempts' IN ('0','1','2')
+      AND "updatedAt"<=now()-interval '10 minutes'
+      AND NOT EXISTS (SELECT 1 FROM public."SettlementActualJob" WHERE status IN ('RUNNING','POSTING','UNVERIFIED'))
+      ORDER BY "updatedAt",id FOR UPDATE SKIP LOCKED LIMIT 1
+    )
+    UPDATE public."SettlementActualJob" j
+    SET result=j.result||jsonb_build_object('fiReceiptHash',${sha(receipt)}::text,
+      'fiRetryAttempts',(j.result->>'fiRetryAttempts')::int+1), "updatedAt"=now()
+    FROM ready WHERE j.id=ready.id
+    RETURNING j.id,j.company,j.year,j.period,j."manifestHash" AS manifest,j."preparedOrderCount" AS "orderCount"`;
+  return row?{...row,fiReceipt:receipt}:null;
+}
+
 export async function recordActualFiEvidence(cfg:ActualConfig,id:string,receipt:string,manifest:string,orderIds:unknown,evidence:unknown){
   if(!validId(id)||!validHash(receipt)||!validHash(manifest))throw new AgentError('Bukti dokumen FI tidak valid.',400);
   return prisma.$transaction(async tx=>{
-    const [row]=await tx.$queryRaw<Row[]>`SELECT id,company,year,period,status,"preparedOrderCount","postingGrantedAt"
+    const [row]=await tx.$queryRaw<(Row & {previous:unknown})[]>`SELECT id,company,year,period,status,"preparedOrderCount","postingGrantedAt",result->'fiEvidence' AS previous
       FROM public."SettlementActualJob" WHERE id=${id}::uuid AND "deviceId"=${cfg.deviceId}
       AND status='DONE' AND "manifestHash"=${manifest} AND "postingGrantedAt" IS NOT NULL
       AND result->>'status' IN ('ACTUAL_COMPLETED','ACTUAL_EXCEPTION')
       AND result->>'fiReceiptHash'=${sha(receipt)}
-      AND NOT (result ? 'fiEvidence') AND "updatedAt">now()-interval '10 minutes' FOR UPDATE`;
+      AND "updatedAt">now()-interval '10 minutes' FOR UPDATE`;
     if(!row||!cfg.companies.includes(row.company)||!row.preparedOrderCount)
       throw new AgentError('Akses laporan FI sudah berakhir atau tidak sesuai job.',409);
     if(!Array.isArray(orderIds)||orderIds.length!==row.preparedOrderCount||
@@ -222,8 +253,12 @@ export async function recordActualFiEvidence(cfg:ActualConfig,id:string,receipt:
     const fiEvidence=normalizeFiEvidence(row,evidence,row.preparedOrderCount);
     if(!fiEvidence||!fiEvidence.rows.every(r=>orderSet.has(Number(r.order))))
       throw new AgentError('Data dokumen FI tidak sesuai cakupan job.',400);
+    const previous=row.previous==null?undefined:normalizeFiEvidence(row,row.previous,row.preparedOrderCount);
+    if(row.previous!=null&&(!previous||!previous.rows.every(r=>orderSet.has(Number(r.order)))))
+      throw new AgentError('Riwayat dokumen FI tidak sesuai cakupan job.',409);
+    const merged=mergeFiEvidence(previous,fiEvidence,row.preparedOrderCount);
     await tx.$executeRaw`UPDATE public."SettlementActualJob" SET
-      result=(result - 'fiReceiptHash') || ${JSON.stringify({fiEvidence})}::jsonb,
+      result=(result - 'fiReceiptHash') || ${JSON.stringify({fiEvidence:merged.evidence,fiRetryPending:merged.pending})}::jsonb,
       "updatedAt"=now() WHERE id=${id}::uuid`;
     return {status:'RECORDED',orders:fiEvidence.rows.length};
   });

@@ -31,8 +31,7 @@ class PopupOnlyFI(ReadOnlyFI):
             approved=self.exact_co_scope.get(co_document)
             require(approved=={"company":company,"year":year,"period":period,
                                "orders":frozenset(scope_key(x) for x in orders)})
-        self.check()
-        grid=self.f(MAIN)
+        grid=self.ready_grid()
         index=self.grid_rows[co_document][scope_key(orders[0])]
         require(grid.GetCellValue(index,"VRGNG")=="KOAO" and digits(grid.GetCellValue(index,"BELNR")).zfill(10)==co_document)
         grid.SetCurrentCell(index,"BELNR")
@@ -42,8 +41,7 @@ class PopupOnlyFI(ReadOnlyFI):
         menu=self.f("wnd[0]/mbar/menu[4]/menu[0]")
         require(str(menu.Text).strip().casefold()=="accounting documents")
         menu.Select()
-        self.check(windows=2)
-        popup=self.f(POP)
+        popup=self.ready_grid(POP,windows=2)
         require({"OTEXT","DOCNR"}<=set(popup.ColumnOrder))
         try:
             entries=parse_popup_rows([(popup.GetCellValue(i,"OTEXT"),popup.GetCellValue(i,"DOCNR"))

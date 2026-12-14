@@ -12,6 +12,17 @@ export type SettlementFiDocument =
 export type SettlementFiOrder = {order:string;status:'FI_LINKED'|'CO_ONLY'|'UNVERIFIED';documents:SettlementFiDocument[]};
 export type SettlementFiEvidence = {rows:SettlementFiOrder[]};
 
+export function mergeFiEvidence(previous:SettlementFiEvidence|undefined, next:SettlementFiEvidence, prepared:number) {
+  const rows=new Map((previous?.rows??[]).map(row=>[row.order,row]));
+  for(const row of next.rows){
+    const existing=rows.get(row.order);
+    if(!existing||existing.status==='UNVERIFIED')rows.set(row.order,row);
+  }
+  if(rows.size>prepared) throw Error('FI evidence exceeds posting scope');
+  const evidence={rows:[...rows.values()]};
+  return {evidence,pending:rows.size<prepared||evidence.rows.some(row=>row.status==='UNVERIFIED')};
+}
+
 function record(value:unknown): Record<string,unknown> | null {
   return value!==null&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
 }

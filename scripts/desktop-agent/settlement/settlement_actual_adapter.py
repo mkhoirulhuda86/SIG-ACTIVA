@@ -75,6 +75,16 @@ def run(args):
         sap.set_period(request)
         report["status"]=execute_once(sap,args.work,raw["id"],manifest,len(orders))
         if report["status"] in ("ACTUAL_COMPLETED","ACTUAL_EXCEPTION"):
+            # Keep the exact KOC4 input scope for the same-job FI reader, locally.
+            # Basic List has not yet supplied verified per-order CO document keys.
+            # Never turn a generic number, or a month-matching KOB1 row, into proof.
+            try:
+                write_once(args.work/"fi-scope.private.json",
+                           {"jobId":raw["id"],"manifest":manifest,"company":request["company"],
+                            "year":request["year"],"period":request["period"],"orderIds":orders,
+                            "provenance":"UNVERIFIED","currentCo":[]})
+            except OSError:
+                pass  # An optional FI artifact must not change the settlement outcome.
             # Evidence is written already. A navigation error must not cause a second Execute.
             try:
                 sap.command("/n")

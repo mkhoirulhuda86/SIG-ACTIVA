@@ -27,11 +27,11 @@ function Complete-SigSettlementWithOptionalFi {
    $ids.Add($id)
   }
  }
- if($idsValid -and $ExactReader -and $Result.status -ceq 'ACTUAL_COMPLETED' -and
+ if($idsValid -and $ExactReader -and $Result.status -cin @('ACTUAL_COMPLETED','ACTUAL_EXCEPTION') -and
      $Manifest -cmatch '^[a-f0-9]{64}$' -and $ExactReader['jobId'] -ceq $JobId -and
      $ExactReader['manifest'] -ceq $Manifest -and $ExactReader['company'] -ceq $Result.company -and
      $ExactReader['year'] -eq $Result.year -and $ExactReader['period'] -eq $Result.period -and
-     $ExactReader['provenance'] -cin @('EXACT_KO8G_EXECUTION','SAP_EXCLUSIVE_SCOPE') -and
+     $ExactReader['provenance'] -cin @('EXACT_KO8G_EXECUTION','SAP_EXCLUSIVE_SCOPE','UNVERIFIED') -and
      $ExactReader['report'] -is [scriptblock]){
   $eligible=$true
   $body.requestFiEvidence=$true
@@ -49,7 +49,45 @@ function Complete-SigSettlementWithOptionalFi {
   $evidence=& $ExactReader['report']
   if($null -eq $evidence -or $evidence.rows -isnot [array] -or
      $evidence.rows.Count -gt [int]$Result.orders){return $ack}
+  if($ExactReader['provenance'] -ceq 'UNVERIFIED' -and
+     @($evidence.rows | Where-Object {$_.status -cne 'UNVERIFIED' -or @($_.documents).Count -ne 0}).Count -gt 0){return $ack}
   $null=& $SendActual @{protocol=1;action='fiEvidence';jobId=$JobId;manifest=$Manifest;fiReceipt=$receipt;orderIds=$ids.ToArray();fiEvidence=$evidence}
  }catch{Write-Warning 'Supplemental FI evidence unavailable; actual settlement status is unchanged.'}
  return $ack
+}
+
+function Get-SigSettlementFiReader {
+ param([string]$ScopePath,[string]$JobId,[string]$Manifest,[hashtable]$Result,
+       [string]$PythonExe,[string]$ProfilePath,[string]$WorkerPath)
+ if(-not (Test-Path -LiteralPath $ScopePath -PathType Leaf)){return}
+ $s=Get-Content -LiteralPath $ScopePath -Raw | ConvertFrom-Json -AsHashtable
+ if(-not $s -or $s.jobId -cne $JobId -or $s.manifest -cne $Manifest -or
+    $s.company -cne $Result.company -or $s.year -ne $Result.year -or $s.period -ne $Result.period -or
+    $s.provenance -cnotin @('UNVERIFIED','EXACT_KO8G_EXECUTION') -or $s.currentCo -isnot [array] -or
+    $s.orderIds -isnot [array] -or $s.orderIds.Count -ne $Result.orders){return}
+ $rows=@(foreach($order in $s.orderIds){@{order=$order;status='UNVERIFIED';documents=@()}})
+ $report={@{rows=$rows}}.GetNewClosure()
+ if($s.provenance -ceq 'EXACT_KO8G_EXECUTION' -and $s.currentCo.Count -gt 0){
+  foreach($p in @($PythonExe,$ProfilePath,$WorkerPath)){
+   if(-not [IO.Path]::IsPathFullyQualified($p) -or -not (Test-Path -LiteralPath $p -PathType Leaf)){return}
+  }
+  $report={
+   $start=[Diagnostics.ProcessStartInfo]::new($PythonExe)
+   $start.UseShellExecute=$false
+   $start.CreateNoWindow=$true
+   $start.RedirectStandardOutput=$true
+   $start.RedirectStandardError=$true
+   foreach($arg in @('-B',$WorkerPath,'--scope',$ScopePath,'--profile',$ProfilePath)){$start.ArgumentList.Add($arg)}
+   $worker=[Diagnostics.Process]::Start($start)
+   try {
+    $out=$worker.StandardOutput.ReadToEndAsync()
+    $null=$worker.StandardError.ReadToEndAsync()
+    if(-not $worker.WaitForExit(60000)){$worker.Kill();$null=$worker.WaitForExit(3000);return @{rows=$rows}}
+    if($worker.ExitCode -ne 0){return @{rows=$rows}}
+    return ($out.GetAwaiter().GetResult() | ConvertFrom-Json -AsHashtable)
+   }finally{$worker.Dispose()}
+  }.GetNewClosure()
+ }
+ @{jobId=$s.jobId;manifest=$s.manifest;company=$s.company;year=$s.year;period=$s.period
+   orderIds=$s.orderIds;provenance=$s.provenance;report=$report}
 }

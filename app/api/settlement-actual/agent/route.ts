@@ -1,6 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { AgentError, body, device, fail, reply } from '@/lib/hpp/agent-server';
-import { actualConfig, claimActual, finishActual, heartbeatActual, permitPosting, recordActualFiEvidence } from '@/lib/settlement/actual-queue';
+import { actualConfig, claimActual, claimFiRecheck, finishActual, heartbeatActual, permitPosting, recordActualFiEvidence } from '@/lib/settlement/actual-queue';
 import { scopeSettlementDevice } from '@/lib/settlement/actual-device-policy';
 
 export const runtime='nodejs';
@@ -14,6 +14,7 @@ export async function POST(req:NextRequest){
     if(b.protocol!==1)throw new AgentError('Protokol tidak sah.',400);
     if(b.action==='heartbeat') return reply({ok:true,...await heartbeatActual(cfg)});
     if(b.action==='poll' && b.state==='READY') return reply({job:await claimActual(cfg)});
+    if(b.action==='pollFiRecheck' && b.state==='READY') return reply({verifyFi:await claimFiRecheck(cfg)});
     if(b.action==='fiEvidence' && typeof b.jobId==='string' && typeof b.fiReceipt==='string' && typeof b.manifest==='string')
       return reply(await recordActualFiEvidence(cfg,b.jobId,b.fiReceipt,b.manifest,b.orderIds,b.fiEvidence));
     if(typeof b.jobId!=='string'||typeof b.lease!=='string')throw new AgentError('Job dan lease wajib diisi.',400);

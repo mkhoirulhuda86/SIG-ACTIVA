@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 import unittest
-from settlement_fi_sap_ready import wait_until_ready
+from settlement_fi_sap_ready import wait_for_grid, wait_until_ready
 
 
 class TestSapReady(unittest.TestCase):
@@ -54,4 +54,16 @@ class TestSapReady(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "FI_READ_UNEXPECTED_SAP_DIALOG"):
             self.wait()
         self.assertEqual(self.info_checks, 0)
+        self.assertFalse(self.sleeps)
+
+    def test_ready_window_may_not_have_the_report_grid_yet(self):
+        grid=SimpleNamespace(SubType="GridView")
+        self.session.FindById=lambda ident,required: grid if len(self.sleeps)==2 and ident=="known" else None
+        self.assertIs(wait_for_grid(self.sap,"KOB1",1,"known",5,clock=lambda:self.now,pause=self.pause),grid)
+        self.assertEqual(len(self.sleeps),2)
+
+    def test_grid_timeout_never_accepts_an_unrelated_control(self):
+        self.session.FindById=lambda *_: SimpleNamespace(SubType="Other")
+        with self.assertRaisesRegex(RuntimeError,"FI_READ_UNEXPECTED_GRID"):
+            wait_for_grid(self.sap,"KOB1",1,"known",5,clock=lambda:self.now,pause=self.pause)
         self.assertFalse(self.sleeps)

@@ -28,3 +28,22 @@ def wait_until_ready(sap, transaction, windows, deadline, *, step_timeout=6.0,
         if remaining > 0:
             pause(min(poll_interval, remaining))
     raise RuntimeError("FI_READ_SAP_NOT_READY")
+
+
+def wait_for_grid(sap, transaction, windows, control_id, deadline, *,
+                  step_timeout=8.0, clock=monotonic, pause=sleep):
+    """Do not touch the grid until the expected SAP screen and its control exist."""
+    finish=min(deadline,clock()+step_timeout)
+    while clock()<finish:
+        wait_until_ready(sap,transaction,windows,finish,step_timeout=step_timeout,
+                         clock=clock,pause=pause)
+        if not sap.s.Busy:
+            grid=sap.s.FindById(control_id,False)
+            if grid is not None:
+                if str(grid.SubType)!="GridView":
+                    raise RuntimeError("FI_READ_UNEXPECTED_GRID")
+                return grid
+        remaining=finish-clock()
+        if remaining>0:
+            pause(min(0.15,remaining))
+    raise RuntimeError("FI_READ_GRID_NOT_READY")

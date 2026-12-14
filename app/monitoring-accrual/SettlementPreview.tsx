@@ -130,13 +130,12 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
             pilotStatus === "demo" ? "Preview · Data contoh. Jadwal belum aktif dan tidak ada posting SAP." :
             pilotStatus === "error" ? "Koneksi atau akses pilot belum tersedia. Tidak ada job yang dikirim." : "Memeriksa status antrean pilot…"}
         </p>}
-        {isProduction && <button type="button" className="rounded-lg border px-3 py-2 text-sm font-semibold" onClick={()=>document.getElementById("settlement-actual-queue")?.scrollIntoView({block:"start"})}>Lihat antrean &amp; histori job</button>}
+        {isProduction && <SettlementActualPanel open={open} year={fiscal.year} period={fiscal.period} onFiscalChange={setFiscal}/>}
         <SettlementScheduleControl open={open}/>
-        <form className="space-y-3" onSubmit={event => {
+        {!isProduction && <form className="space-y-3" onSubmit={event => {
           event.preventDefault();
           if (!isValidFiscal(fiscal) || posting) return;
           if (pilotStatus === "live" && !pilotBusy) { void enqueuePilot(); return; }
-          if (isProduction) {setMessage("Periode disiapkan. Lanjutkan dari Production Run di bawah.");return;}
           if (pilotStatus !== "demo" || alreadyQueued) return;
           const next: Job = { id: crypto.randomUUID(), origin: "Permintaan manual · simulasi", fiscal: { ...fiscal }, status: "Antrean" };
           setJobs(previous => [next, ...previous]);
@@ -152,15 +151,15 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
               <input className={input} inputMode="numeric" maxLength={4} value={fiscal.year} onChange={e => setFiscal({ ...fiscal, year:e.target.value })} />
             </label>
                         <div><button type="submit" className={action}
-              disabled={isProduction || !isValidFiscal(fiscal) || posting || (pilotStatus === "live" ? pilotBusy : pilotStatus !== "demo" || alreadyQueued)}>
-              {isProduction ? "Periode untuk Production Run" : pilotStatus === "live" ? "Minta Test Run" : "Minta Settlement · Simulasi"}
+              disabled={!isValidFiscal(fiscal) || posting || (pilotStatus === "live" ? pilotBusy : pilotStatus !== "demo" || alreadyQueued)}>
+              {pilotStatus === "live" ? "Minta Test Run" : "Minta Settlement · Simulasi"}
             </button></div>
           </div>
           {!isProduction && pilotStatus === "demo" && alreadyQueued && <p role="status" className="text-sm text-slate-600">Periode ini sudah masuk antrean simulasi.</p>}
           {pilotStatus === "live" && pilotBusy && <p className="text-sm text-slate-600">Selesaikan job aktif atau verifikasi hasil sebelumnya terlebih dahulu.</p>}
           {message && <p role="status" className="text-sm text-slate-700">{message}</p>}
-        </form>
-        {(isProduction || devicePickerPreview) && <SettlementActualPanel open={open} year={fiscal.year} period={fiscal.period}/>}
+        </form>}
+        {!isProduction && devicePickerPreview && <SettlementActualPanel open={open} year={fiscal.year} period={fiscal.period}/>}
         {!isProduction && pilotStatus === "live" && <div className="space-y-2" aria-live="polite">
           <h3 className="font-semibold">Antrean agen dan hasil Test Run</h3>
           {!pilot?.jobs.length && <p className="text-sm text-slate-600">Belum ada job pilot.</p>}
