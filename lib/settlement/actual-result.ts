@@ -6,6 +6,59 @@ const prePosting = new Set<unknown>(['NO_ORDERS','HELD']);
 const postPosting = new Set<unknown>(['ACTUAL_COMPLETED','ACTUAL_EXCEPTION','ACTUAL_UNVERIFIED']);
 const isId = (value:unknown): value is string => typeof value==='string' && /^[0-9]{1,12}$/.test(value) && /[1-9]/.test(value);
 const isCount = (value:unknown): value is number => typeof value==='number' && Number.isSafeInteger(value) && value>=0;
+export type SettlementFiDocument =
+  | {number:string;fiscalYear:number;company:ActualCompany;source?:'FB03'}
+  | {number:string;fiscalYear:null;company:null;source:'ACCOUNTING_DOCUMENTS'};
+export type SettlementFiOrder = {order:string;status:'FI_LINKED'|'CO_ONLY'|'UNVERIFIED';documents:SettlementFiDocument[]};
+export type SettlementFiEvidence = {rows:SettlementFiOrder[]};
+
+export function mergeFiEvidence(previous:SettlementFiEvidence|undefined, next:SettlementFiEvidence, prepared:number) {
+  const rows=new Map((previous?.rows??[]).map(row=>[row.order,row]));
+  for(const row of next.rows){
+    const existing=rows.get(row.order);
+    if(!existing||existing.status==='UNVERIFIED')rows.set(row.order,row);
+  }
+  if(rows.size>prepared) throw Error('FI evidence exceeds posting scope');
+  const evidence={rows:[...rows.values()]};
+  return {evidence,pending:rows.size<prepared||evidence.rows.some(row=>row.status==='UNVERIFIED')};
+}
+
+function record(value:unknown): Record<string,unknown> | null {
+  return value!==null&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
+}
+
+export function normalizeFiEvidence(scope:ActualScope,value:unknown,prepared:number): SettlementFiEvidence | undefined {
+  const rows=record(value)?.rows;
+  if(!Array.isArray(rows)||rows.length>prepared)return undefined;
+  const seen=new Set<string>();
+  const clean:SettlementFiOrder[]=[];
+  for(const row of rows){
+    const item=record(row);
+    if(!item||!isId(item.order)||!Array.isArray(item.documents))return undefined;
+    const order=item.order.padStart(12,'0');
+    if(seen.has(order))return undefined;
+    seen.add(order);
+    if(item.status!=='FI_LINKED'&&item.status!=='CO_ONLY'&&item.status!=='UNVERIFIED')return undefined;
+    if((item.status==='FI_LINKED')!==(item.documents.length>0))return undefined;
+    const documents=new Map<string,SettlementFiDocument>();
+    for(const rawDoc of item.documents){
+      const doc=record(rawDoc);
+      if(!doc||typeof doc.number!=='string'||!/^\d{10}$/.test(doc.number)||!/[1-9]/.test(doc.number))return undefined;
+      if(doc.source==='ACCOUNTING_DOCUMENTS'){
+        if(doc.fiscalYear!==null||doc.company!==null)return undefined;
+        if(!documents.has(doc.number)){
+          documents.set(doc.number,{number:doc.number,fiscalYear:null,company:null,source:'ACCOUNTING_DOCUMENTS'});
+        }
+      }else{
+        if((doc.source!==undefined&&doc.source!=='FB03')||doc.fiscalYear!==scope.year||doc.company!==scope.company)return undefined;
+        documents.set(doc.number,{number:doc.number,fiscalYear:scope.year,company:scope.company,
+          ...(doc.source==='FB03'?{source:'FB03' as const}:{})});
+      }
+    }
+    clean.push({order,status:item.status,documents:[...documents.values()]});
+  }
+  return {rows:clean};
+}
 export function actualSummary(scope:ActualScope, raw:unknown, prepared:number|null) {
   if(!raw || typeof raw!=='object' || Array.isArray(raw)) throw Error('Invalid actual result');
   const r=raw as Record<string,unknown>;
@@ -19,6 +72,9 @@ export function actualSummary(scope:ActualScope, raw:unknown, prepared:number|nu
       (candidates.length>0 && r.status!=='ACTUAL_EXCEPTION')) throw Error('Invalid exception orders');
   const exceptionOrders=[...new Set<string>(candidates.map(v=>v.padStart(12,'0')))];
   const reason=typeof r.reason==='string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(r.reason)?r.reason:undefined;
+  // Evidence is optional and never determines whether a posting may be repeated.
+  const fiEvidence=prepared!==null&&(r.status==='ACTUAL_COMPLETED'||r.status==='ACTUAL_EXCEPTION')
+    ?normalizeFiEvidence(scope,r.fiEvidence,prepared):undefined;
   return {...scope,status:r.status as ActualStatus,orders:r.orders,exceptionOrders,reason,
-    executed:prepared!==null ? (r.status==='ACTUAL_UNVERIFIED'?null:true) : false};
+    executed:prepared!==null ? (r.status==='ACTUAL_UNVERIFIED'?null:true) : false,...(fiEvidence?{fiEvidence}:{})};
 }

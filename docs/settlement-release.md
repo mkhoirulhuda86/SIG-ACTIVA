@@ -2,7 +2,7 @@
 
 ## Alur dan ruang lingkup
 
-SIG Activa mengirim company dan periode. Agen Windows menjalankan KOC4, menyimpan daftar order dan Excel hanya di PC, lalu menjalankan KO8G. Sebelum Execute, daftar order yang tersimpan di varian dibaca balik tanpa scroll dan dibandingkan secara tepat. Portal hanya menerima ringkasan; file SAP tidak dikirim.
+Pengguna memilih company, periode, tahun, dan perangkat pada satu panel, lalu memilih **Run Settlement**. Dialog mengonfirmasi posting nyata sebelum SIG Activa membuat job. Agen Windows menjalankan KOC4, menyimpan daftar order dan Excel hanya di PC, lalu menjalankan KO8G. Sebelum Execute, daftar order yang tersimpan di varian dibaca balik tanpa scroll dan dibandingkan secara tepat. Portal hanya menerima ringkasan; file SAP tidak dikirim.
 
 Pilot awal Actual Run hanya mendukung company 2000 dan varian PM SI yang terbukti untuk company tersebut. Jangan mengubah filter company/field lain pada varian yang dipakai bersama. Tambahkan company lain setelah varian masing-masing dan jalur ceknya diverifikasi.
 
@@ -36,3 +36,19 @@ SETTLEMENT_SCHEDULE_UI_ENABLED menampilkan panel yang tidak memposting. SETTLEME
 Flag dispatch hanya aktif ketika `SETTLEMENT_SCHEDULE_DISPATCH_ENABLED=1` persis, sesudah filter Production, database, perangkat utama, dan company 2000 lulus. Biarkan flag kosong dan kontrol jadwal tetap Pause saat rilis kode awal. Perangkat tambahan hanya boleh menerima job manual; tidak mengambil jadwal. Tidak ada perubahan SQL atau backfill dalam patch ini.
 
 Sebelum aktivasi: verifikasi bukti KO8G/FI untuk pilot manual, eksekutor dan jam yang disetujui. Lalu verifikasi satu job Cron Supabase dan pemulihan dengan Pause. Jangan gunakan data Production untuk pengujian tulis. Bila cron belum dipasang, Resume saja tidak mengirim job.
+
+### Laporan dokumen FI
+
+Riwayat Production Run menampilkan jumlah order dari KOC4, bukan jumlah order yang terbukti menghasilkan posting. Bukti FI opsional berada pada hasil job yang sama; setiap order menyimpan nomor FI (string 10 digit, termasuk nol awal), company code dan tahun fiskal bila terlihat di SAP, serta status verifikasi. Job lama atau order yang belum diperiksa tidak diklaim gagal posting. Bukti yang tidak valid tidak mengganti status penyelesaian KO8G.
+
+Lokasi laporan: **Antrean & histori job → Catatan → Lihat laporan**. Dialog menampilkan nomor order dan dokumen FI untuk job tersebut. Job lama tanpa rincian menampilkan keterangan bahwa dokumen belum tersedia.
+
+Jika masih ada hasil FI belum terverifikasi, agen yang sama mengambil pekerjaan baca FI susulan saat tidak ada Actual Run untuk diklaim. Maksimal tiga percobaan, dengan jeda minimal sepuluh menit dan batas umur job 48 jam. Bukti lama yang sudah terverifikasi tidak ditimpa. Permintaan susulan hanya memakai manifest asli dan izin laporan FI, bukan izin posting; tidak menjalankan KOC4 atau KO8G lagi. Jika kunci CO dari eksekusi awal tidak tersedia pada PC, agen tidak menebak dari riwayat KOB1.
+
+Desktop Agent menggunakan daftar order dari KOC4 untuk satu tarikan KOB1 (Paste from Clipboard), lalu menyaring transaksi settlement KOAO. Nomor CO dari KOB1 bukan FI. Cocokkan dokumen unik lewat Previous settlements dan Accounting documents dengan company, tahun, periode, serta dokumen CO dari hasil KOB1. Hanya simpan nomor yang SAP identifikasi sebagai dokumen FI; gunakan status CO saja hanya jika SAP mengonfirmasi daftar dokumen tertaut tanpa FI. Kegagalan baca bukan alasan menjalankan ulang KO8G. Jangan unggah laporan SAP mentah atau mengubah jadwal untuk menguji fitur ini.
+
+Jika daftar Accounting Documents langsung menampilkan FI yang benar-benar tertaut, tidak perlu membuka FB03 per baris. Riwayat menandai sumber daftar tersebut; metadata header FI yang tidak terlihat tidak disimpulkan dari order atau job.
+
+Simpan hasil final KO8G sebelum pembacaan FI. Bila agen mempunyai bukti yang mengikat dokumen ke eksekusi tersebut, agen meminta tanda terima laporan FI pada konfirmasi selesai. Tanda terima hanya berlaku satu kali, selama 10 menit, untuk perangkat, job, dan manifest yang sama. Pelaporan FI menambahkan data pada hasil job yang sudah selesai; kegagalan baca atau kirim tidak mengubah status KO8G ataupun membuka kembali izin posting. Penambahan ini tidak memerlukan migrasi.
+
+**Batas validasi kandidat:** adapter meneruskan daftar asli KOC4 ke laporan FI job yang sama. Jalur pembacaan Accounting Documents terhubung tetapi hanya boleh dibuka bila sumber bukti SAP memberikan kunci CO per order dari eksekusi tersebut. Bukti Basic List yang tersimpan belum memuat kunci itu; adapter saat ini mencatat status belum terverifikasi dan tidak membuka KOB1 untuk menebak dokumen. Jangan menyatakan uji run baru lulus tanpa bukti dari eksekusi yang sama. Cocok order dan periode saja tidak cukup; order yang sama dapat memiliki dokumen dari run sebelumnya.
