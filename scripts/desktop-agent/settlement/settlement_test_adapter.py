@@ -2,7 +2,7 @@
 from __future__ import annotations
 import argparse
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -191,19 +191,43 @@ def table_orders(get_table, count_materialized=None):
         get_table().VerticalScrollbar.Position = origin
 
 @contextmanager
-def opened_clipboard(cb, phase):
-    # Retry contention only during acquisition, never a write or a SAP action.
-    for attempt in range(6):
-        try:
-            cb.OpenClipboard()
+def clipboard_window():
+    """A hidden top-level window gives EmptyClipboard a real Windows owner."""
+    import ctypes
+    import win32gui
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_int
+    user32.GetOpenClipboardWindow.argtypes = []
+    user32.GetOpenClipboardWindow.restype = ctypes.c_void_p
+    hwnd = win32gui.CreateWindowEx(0, "STATIC", "", 0, 0, 0, 0, 0, 0, 0, 0, None)
+    try:
+        require(bool(hwnd), "WINDOWS_CLIPBOARD_OWNER_FAILED")
+        yield user32, hwnd, ctypes.set_last_error, ctypes.get_last_error
+    finally:
+        if hwnd:
+            win32gui.DestroyWindow(hwnd)
+
+
+@contextmanager
+def opened_clipboard(cb, phase, owner):
+    user32, hwnd, clear_error, last_error = owner
+    # Retry only local OpenClipboard contention. Never retry a write or SAP action.
+    # Backoff is bounded to about six seconds per acquisition (including restore).
+    for attempt in range(31):
+        clear_error(0)
+        if user32.OpenClipboard(hwnd):
             break
-        except Exception as exc:
-            code = getattr(exc, "winerror", None)
-            if code is None and exc.args and isinstance(exc.args[0], int):
-                code = exc.args[0]
-            if type(exc).__name__.lower() != "error" or code not in (0, 5, 170) or attempt == 5:
-                raise Hold(f"WINDOWS_CLIPBOARD_OPEN_{phase}_FAILED") from exc
-            time.sleep(0.025 * (attempt + 1))
+        code = last_error()
+        occupied = bool(user32.GetOpenClipboardWindow())
+        # A NULL clipboard opener can report no HWND; 5 is ambiguous, never
+        # proof of contention or permission denial. Bound the wait either way.
+        if not (code in (5, 170) or (code == 0 and occupied)) or attempt == 30:
+            print(f"clipboard_open phase={phase} win32={code} attempts={attempt + 1} open_owner={int(occupied)}",
+                  file=sys.stderr)
+            raise Hold(f"WINDOWS_CLIPBOARD_OPEN_{phase}_FAILED")
+        time.sleep(0.05 if attempt < 2 else 0.2)
     try:
         yield
     finally:
@@ -221,8 +245,18 @@ def clipboard_step(phase):
 
 
 @contextmanager
-def sap_clipboard(orders):
-    """Restore plain text even when Windows materializes equivalent clipboard formats."""
+def sap_clipboard(orders, *, before_verify=None):
+    """Use one owner for the native clipboard transaction."""
+    with ExitStack() as stack:
+        with clipboard_step("OWNER"):
+            owner = stack.enter_context(clipboard_window())
+        with _sap_clipboard(orders, owner, before_verify):
+            yield
+
+
+@contextmanager
+def _sap_clipboard(orders, owner, before_verify):
+    """Preserve plain text and do not overwrite content written by another app."""
     import win32clipboard as cb
     import win32con as wc
     import ctypes
@@ -250,8 +284,8 @@ def sap_clipboard(orders):
             cb.SetClipboardText(value, wc.CF_UNICODETEXT)
 
     with clipboard_step("SNAPSHOT"):
-        before = sequence()
-        with opened_clipboard(cb, "SNAPSHOT"):
+        with opened_clipboard(cb, "SNAPSHOT", owner):
+            before = sequence()
             saved_formats = formats()
         extra = saved_formats - plain
         if extra:
@@ -267,30 +301,37 @@ def sap_clipboard(orders):
                 ctypes.windll.ole32.OleUninitialize()
     expected = "\r\n".join(orders)
     previous = None
-    wrote = False
+    owned_sequence = None
     try:
         with clipboard_step("WRITE"):
-            with opened_clipboard(cb, "WRITE"):
+            with opened_clipboard(cb, "WRITE", owner):
                 require(sequence() == before and formats() <= (plain | extra), "WINDOWS_CLIPBOARD_CHANGED")
                 previous = unicode_text()
                 require(not saved_formats or isinstance(previous, str), "WINDOWS_CLIPBOARD_TEXT_UNVERIFIED")
+                cb.EmptyClipboard()
                 try:
-                    write(expected)
+                    cb.SetClipboardText(expected, wc.CF_UNICODETEXT)
                 except Exception:
+                    # Clipboard is still locked. Roll back only our own mutation.
                     write(previous)
+                    require(unicode_text() == previous, "WINDOWS_CLIPBOARD_RESTORE_FAILED")
                     raise
-                wrote = True
+                owned_sequence = sequence()
+        if before_verify is not None:
+            before_verify()  # Read-only SAP readiness, then validate clipboard again.
         with clipboard_step("VERIFY"):
-            with opened_clipboard(cb, "VERIFY"):
-                require(unicode_text() == expected, "WINDOWS_CLIPBOARD_CHANGED")
+            with opened_clipboard(cb, "VERIFY", owner):
+                require(sequence() == owned_sequence and unicode_text() == expected,
+                        "WINDOWS_CLIPBOARD_CHANGED")
         yield
     finally:
-        if wrote:
+        if owned_sequence is not None:
             with clipboard_step("RESTORE"):
-                with opened_clipboard(cb, "RESTORE"):
+                with opened_clipboard(cb, "RESTORE", owner):
                     # Never clear another application's newly copied content.
                     current = unicode_text()
-                    if isinstance(current, str) and current.rstrip("\r\n") == expected and formats() <= (plain | extra):
+                    if (sequence() == owned_sequence and isinstance(current, str)
+                            and current.rstrip("\r\n") == expected and formats() <= (plain | extra)):
                         write(previous)
                         require(unicode_text() == previous, "WINDOWS_CLIPBOARD_RESTORE_FAILED")
 
@@ -390,6 +431,45 @@ class Sap:
         require(sorted(found) == list(range(len(found))), "SAP_ORDER_FIELDS_UNVERIFIED")
         return len(found)
 
+    def wait_order_dialog_ready(self, table_path):
+        # Poll only Busy, up to three seconds. No retries of SAP commands.
+        for attempt in range(31):
+            if not self.s.Busy:
+                break
+            if attempt == 30:
+                raise Hold("SAP_ORDER_DIALOG_READY_TIMEOUT")
+            time.sleep(0.1)
+        return self.checked_order_dialog_upload(table_path)
+
+    def checked_order_dialog_upload(self, table_path):
+        """Check the exact modal immediately; do not wait or retry here."""
+        self.check(2)
+        require(self.f("wnd[1]").Text == "Multiple Selection for Order", "PM_SI_ORDER_DIALOG_UNVERIFIED")
+        require(self.f(table_path).Type == "GuiTableControl", "SAP_ORDER_FIELDS_UNVERIFIED")
+        upload = self.f("wnd[1]/tbar[0]/btn[24]")
+        # SAP may append a keyboard-shortcut hint; the control label is exact.
+        tooltip = upload.Tooltip.strip().split(" (", 1)[0]
+        require(tooltip == "Upload from clipboard", "PM_SI_BULK_BUTTON_UNVERIFIED")
+        return upload
+
+    def paste_orders_from_clipboard(self, expected, table_path):
+        def checked(read):
+            try:
+                return read(table_path)
+            except Hold:
+                raise
+            except Exception as exc:
+                raise Hold("SAP_ORDER_DIALOG_READY_CHECK_FAILED") from exc
+
+        with sap_clipboard(expected, before_verify=lambda: checked(self.wait_order_dialog_ready)):
+            # Clipboard verification may have waited for the local lock.
+            # Recheck SAP and resolve a fresh control without waiting, then press once.
+            upload = checked(self.checked_order_dialog_upload)
+            try:
+                upload.Press()
+            except Exception as exc:
+                raise Hold("PM_SI_CLIPBOARD_UPLOAD_FAILED") from exc
+
     def save_orders(self, company, prior, expected, *, previous_company=None, force_clipboard=False):
         self.main()
         self.f(VAR + "btnVAR_UPDATE").Press()
@@ -425,11 +505,7 @@ class Sap:
                         "SAP_ORDER_CELL_UNVERIFIED")
                 field.Text = order
         else:
-            with sap_clipboard(expected):
-                try:
-                    upload.Press()
-                except Exception as exc:
-                    raise Hold("PM_SI_CLIPBOARD_UPLOAD_FAILED") from exc
+            self.paste_orders_from_clipboard(expected, table_path)
         self.check(2)
         if direct_page:
             # We verified the whole table empty before entry and only edited this page.
