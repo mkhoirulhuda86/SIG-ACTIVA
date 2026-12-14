@@ -11,8 +11,11 @@ const pathFormat = /^(?:2000|7000)\/(?:20[0-9]{2}|2100)\/(?:[1-9]|1[0-2])\/[a-f0
 const response = (data, status = 200) => Response.json(data, {status,headers:{'Cache-Control':'no-store'}});
 const digest = value => createHash('sha256').update(value).digest();
 
-export function makeWorkbookArchiveHandler({ accessDigest, storageKey, partition = 'production', request = globalThis.fetch }) {
+export function makeWorkbookArchiveHandler({ accessDigest, storageKey, partition = 'production', january2000Stage2026 = false, exactJanuaryStageJob = null, request = globalThis.fetch }) {
   const config=partitions.get(partition);
+  if(exactJanuaryStageJob!==null&&(partition!=='staging'||!january2000Stage2026||
+    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(exactJanuaryStageJob)))
+    return async ()=>response({error:'Storage unavailable'},503);
   if(!config)return async ()=>response({error:'Storage unavailable'},503);
   const {origin,bucket}=config;
   const storageApi=origin+'/storage/v1';
@@ -40,6 +43,13 @@ export function makeWorkbookArchiveHandler({ accessDigest, storageKey, partition
       if (raw.length>512) return response({error:'Invalid request'},400);
       const data=JSON.parse(raw), path=data?.path ?? '', match=typeof path==='string'&&pathFormat.exec(path);
       if (!match||!['upload','verify','download'].includes(data.action))return response({error:'Invalid request'},400);
+      if(partition==='staging'){
+        const [company,year,period,id]=path.split('/');
+        if(exactJanuaryStageJob!==null&&(company!=='2000'||year!=='2026'||period!=='1'||id!==exactJanuaryStageJob))
+          return response({error:'Invalid request'},400);
+        if(period==='1'&&(!january2000Stage2026||company!=='2000'||year!=='2026'))
+          return response({error:'Invalid request'},400);
+      }
       const stored=`/object/authenticated/${bucket}/${path}`;
       if (data.action==='upload') {
         const uploaded=await vault(stored,{method:'HEAD'});

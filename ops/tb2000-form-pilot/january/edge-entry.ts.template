@@ -1,0 +1,14 @@
+// Render with the exact one approved job ID and a bounded test expiry.
+// Deploy only as a separate staging function with the vetted handler.mjs.
+import { makeWorkbookArchiveHandler } from './handler.mjs';
+const pinned='__JAN_STAGE_JOB_UUID__';
+const expiry=Date.parse('__JAN_STAGE_EXPIRES_UTC__');
+const staging=Deno.env.get('SUPABASE_URL')==='https://hrphqahroytajufkfkxg.supabase.co';
+const digest=Deno.env.get('COST_TB_STAGING_ARCHIVE_CAPABILITY_SHA256')??'';
+const modern=JSON.parse(Deno.env.get('SUPABASE_SECRET_KEYS')??'{}');
+const key=typeof modern.default==='string'?modern.default:(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')??'');
+const handler=makeWorkbookArchiveHandler({accessDigest:digest,storageKey:key,
+  partition:staging?'staging':'unconfigured',january2000Stage2026:staging,
+  exactJanuaryStageJob:pinned});
+Deno.serve((request:Request)=>!staging||!Number.isFinite(expiry)||Date.now()>=expiry?
+  Response.json({error:'Unavailable'},{status:503,headers:{'Cache-Control':'no-store'}}):handler(request));

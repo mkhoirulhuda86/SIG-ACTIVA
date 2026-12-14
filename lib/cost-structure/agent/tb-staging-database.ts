@@ -31,10 +31,27 @@ export function tbStagingDatabase(env: Env) {
   } catch { return null; }
 }
 
-/** In Preview an operator authorizes an explicit month, never a wildcard or January. */
+export const TB2000_JANUARY_STAGING_PERIOD = '2026-01';
+
+export function isTb2000JanuaryStageArmed(env: Env): boolean {
+  return env.COST_TB2000_JANUARY_STAGING_ENABLED === 'true' &&
+    env.COST_TB_STAGING_PILOT_PERIOD === TB2000_JANUARY_STAGING_PERIOD &&
+    // Existing form-resume contract remains February–December only.
+    env.COST_TB2000_FORM_PILOT_ENABLED !== 'true' && !!tbStagingDatabase(env);
+}
+
+/** In Preview an operator authorizes an explicit month, never a wildcard. */
 export function tbStagingCanaryPeriod(env: Env): {fiscalYear:number;fiscalPeriod:number}|null {
   const raw=env.COST_TB_STAGING_PILOT_PERIOD?.trim();
   if(!raw)return {fiscalYear:2026,fiscalPeriod:10}; // Existing Preview pilot.
+  if(raw===TB2000_JANUARY_STAGING_PERIOD)
+    return isTb2000JanuaryStageArmed(env)?{fiscalYear:2026,fiscalPeriod:1}:null;
   const match=/^(20[0-9]{2}|2100)-(0[2-9]|1[0-2])$/.exec(raw);
   return match?{fiscalYear:Number(match[1]),fiscalPeriod:Number(match[2])}:null;
+}
+
+export function tb2000JanuaryStageJobPin(env: Env): string | null {
+  const id=env.COST_TB2000_JANUARY_STAGING_JOB_ID;
+  return isTb2000JanuaryStageArmed(env) &&
+    typeof id==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) ? id : null;
 }

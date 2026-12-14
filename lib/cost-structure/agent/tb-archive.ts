@@ -1,6 +1,7 @@
 import 'server-only';
 import { AgentError } from '@/lib/hpp/agent-server';
-import { tbRuntimeArchiveConfig } from './tb-production-release';
+import { matchesProductionTbScope, tbRuntimeArchiveConfig } from './tb-production-release';
+import {tb2000JanuaryStageJobPin} from './tb-staging-database';
 import { parseTbJobScope, type TbJobScope } from './tb-protocol';
 
 
@@ -20,7 +21,17 @@ export function tbArchivePath(scope: TbJobScope, id: string, digest: string) {
 async function archive(action: 'upload'|'download'|'verify', path: string) {
   const config = tbRuntimeArchiveConfig(process.env);
   if (!config) throw new AgentError('Arsip TB production belum dikonfigurasi.',503);
-  const res=await fetch(config.origin+'/functions/v1/tb-production-workbooks',{
+  let functionName='tb-production-workbooks';
+  if (process.env.VERCEL_ENV === 'preview') {
+    const [companyCode,year,period,id] = path.split('/');
+    if(period==='1'){
+      const pinned=tb2000JanuaryStageJobPin(process.env);
+      if(!pinned||id!==pinned||!matchesProductionTbScope({companyCode,fiscalYear:Number(year),fiscalPeriod:1}))
+        throw new AgentError('Arsip Januari tidak tersedia untuk job Stage ini.',403);
+      functionName='tb-january-2026-stage-workbooks';
+    }
+  }
+  const res=await fetch(config.origin+'/functions/v1/'+functionName,{
     method:'POST', headers:{'Content-Type':'application/json','x-tb-archive-access':config.access},
     body:JSON.stringify({action,path}),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(12000),
   });

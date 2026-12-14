@@ -13,7 +13,7 @@ import { parseTbSourceMode, parseTbJobScope, TB_EXTRACT_KIND, type TbJobScope } 
 
 import { matchesProductionTbScope, tbRuntimeArchiveConfig, tbScopeKey } from './tb-production-release';
 
-import {usesTbStagingDatabase} from './tb-staging-database';
+import {tb2000JanuaryStageJobPin,usesTbStagingDatabase} from './tb-staging-database';
 import {matchesTb7000ScopedCaptureWindow,tb7000ScopedCaptureWindow,canResumeTb7000Form,tb7000CaptureRecoveryPilot,tb7000FullCaptureRecoveryJob,tb7000FormPilot} from './tb7000-form-pilot';
 import {canResumeTb2000Form,tb2000FormPilot} from './tb2000-form-pilot';
 import { TB7000_SIMULATED_DMO,canReportTb7000Simulation,permitsTb7000Simulation } from './tb7000-simulation';
@@ -131,6 +131,9 @@ export async function enqueueTb(id:string, actor:number, scope:TbJobScope,simula
   if(simulated&&!permitsTb7000Simulation(scope))throw new AgentError('Simulasi DMO tidak tersedia untuk periode ini.',403);
   if(!matchesProductionTbScope(scope)||!tbEnabled())throw new AgentError('Tarikan SAP belum tersedia untuk company dan periode tersebut.',400);
   if(tbRuntimeArchiveConfig(process.env)?.deviceId!==id)throw new AgentError('Desktop Agent belum diizinkan.',403);
+  const january=scope.companyCode==='2000'&&scope.fiscalYear===2026&&scope.fiscalPeriod===1;
+  const stageId=january?tb2000JanuaryStageJobPin(process.env):null;
+  if(january&&!stageId)throw new AgentError('ID satu kali untuk uji Januari belum dikonfigurasi.',409);
   const pilot2000=scope.companyCode==='2000'?tb2000FormPilot():null;
   const needsForm=usesTbStagingDatabase(process.env)&&(scope.companyCode==='7000'||process.env.COST_TB2000_FORM_PILOT_ENABLED==='true');
   const pilot=needsForm?(scope.companyCode==='7000'?tb7000FormPilot():pilot2000):null;
@@ -155,7 +158,7 @@ export async function enqueueTb(id:string, actor:number, scope:TbJobScope,simula
     if(compact&&(!master||Buffer.byteLength(JSON.stringify(master),'utf8')>1_000_000))
       throw new AgentError('Master mapping belum siap untuk company/periode ini.',409);
     const [out]=await tx.$queryRaw<Pending[]>`INSERT INTO public.cost_tb_agent_jobs (id,"deviceId","requestedById","companyCode","fiscalYear","fiscalPeriod","compactPlan")
-      SELECT ${randomUUID()}::uuid,d.id,${actor},${scope.companyCode},${scope.fiscalYear},${scope.fiscalPeriod},${master?JSON.stringify(master):null}::jsonb
+      SELECT ${stageId??randomUUID()}::uuid,d.id,${actor},${scope.companyCode},${scope.fiscalYear},${scope.fiscalPeriod},${master?JSON.stringify(master):null}::jsonb
       FROM public.desktop_agent_devices d JOIN public.cost_companies c ON c."companyCode"=${scope.companyCode} AND c.active
       WHERE d.id=${id} AND d."revokedAt" IS NULL ON CONFLICT DO NOTHING
       RETURNING id,"companyCode","fiscalYear","fiscalPeriod","createdAt"`;

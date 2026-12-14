@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {tbStagingDatabase, usesTbStagingDatabase} from './tb-staging-database';
+import {tb2000JanuaryStageJobPin,tbStagingDatabase, usesTbStagingDatabase} from './tb-staging-database';
 import { advertisedProductionTbCompanies, advertisedProductionTbScopes, availableProductionTbScopes, matchesProductionTbScope, productionTbArchiveConfig, productionTbScopes, tbRuntimeArchiveConfig, TB_PRODUCTION_SCOPE } from './tb-production-release';
 
 const ref = 'qkduwopjxagzcdvzsddf';
@@ -127,4 +127,42 @@ test('staging exposes no November fallback and only a current October capability
  assert.equal(matchesProductionTbScope(TB_PRODUCTION_SCOPE,env,current),false);
  assert.equal(matchesProductionTbScope(december,env,current),false);
  assert.deepEqual(availableProductionTbScopes([oct,TB_PRODUCTION_SCOPE,december],current,current,env),[oct]);
+});
+
+test('January admission is only explicitly armed 2000 Jan 2026 on separately pinned Stage',()=>{
+ const january2026={companyCode:'2000',fiscalYear:2026,fiscalPeriod:1};
+ const env={...launch,VERCEL_ENV:'preview',COST_TB_MULTIPERIOD_STAGING_ENABLED:'true',
+   COST_TB_STAGING_PILOT_PERIOD:'2026-01',COST_TB2000_JANUARY_STAGING_ENABLED:'true',
+   COST_TB_STAGING_DEVICE_ID:'00000000-0000-4000-8000-000000000002',
+   COST_TB_STAGING_ARCHIVE_ACCESS:'b'.repeat(64),
+   COST_TB_STAGING_ARCHIVE_BUCKET:'cost-tb-workbooks-staging',
+   SUPABASE_URL:`https://${stage}.supabase.co`,DATABASE_URL:config.DATABASE_URL.replace(ref,stage)};
+ assert.equal(productionTbArchiveConfig(env),null);
+ assert.equal(matchesProductionTbScope(january2026,env,current),true);
+ assert.deepEqual(advertisedProductionTbScopes({tbSupportedPeriods:[january2026,{...january2026,fiscalYear:2025},{...january2026,companyCode:'7000'},december2000]},env,current),[january2026]);
+ assert.deepEqual(advertisedProductionTbScopes({tbCompanyCodes:['2000']},env,current),[]);
+ assert.deepEqual(availableProductionTbScopes([january2026],current,current,env),[january2026]);
+ assert.deepEqual(availableProductionTbScopes([january2026],new Date(current.valueOf()-180_001),current,env),[]);
+ for(const override of [{VERCEL_ENV:'production'}, {COST_TB2000_JANUARY_STAGING_ENABLED:undefined},
+   {COST_TB_STAGING_PILOT_PERIOD:'2025-01'},{COST_TB_STAGING_PILOT_PERIOD:'2026-10'},
+   {COST_TB2000_FORM_PILOT_ENABLED:'true'},{COST_TB_MULTIPERIOD_STAGING_ENABLED:'false'},
+   {COST_TB_STAGING_ARCHIVE_BUCKET:'cost-tb-workbooks-production'}, {COST_TB_STAGING_ARCHIVE_ACCESS:''},
+   {COST_TB_STAGING_DEVICE_ID:''},{COST_TB_PRODUCTION_ENABLED:'true'},
+   {SUPABASE_URL:config.SUPABASE_URL},{DATABASE_URL:config.DATABASE_URL}])
+   assert.equal(matchesProductionTbScope(january2026,{...env,...override},current),false);
+ assert.equal(matchesProductionTbScope(january2026,{...config,...launch},current),false);
+ assert.deepEqual(productionTbScopes({...config,...launch}),[TB_PRODUCTION_SCOPE,{companyCode:'2000',fiscalYear:2026,fiscalPeriod:11}]);
+});
+
+test('the single January Stage key is never returned in other environments',()=>{
+ const id='00000000-0000-4000-8000-000000000003';
+ const stageEnv={VERCEL_ENV:'preview',COST_TB_MULTIPERIOD_STAGING_ENABLED:'true',
+  COST_TB2000_JANUARY_STAGING_ENABLED:'true',COST_TB2000_JANUARY_STAGING_JOB_ID:id,
+  COST_TB_STAGING_PILOT_PERIOD:'2026-01',SUPABASE_URL:`https://${stage}.supabase.co`,
+  DATABASE_URL:config.DATABASE_URL.replace(ref,stage)};
+ assert.equal(tb2000JanuaryStageJobPin(stageEnv),id);
+ for(const override of [{VERCEL_ENV:'production'},{COST_TB_STAGING_PILOT_PERIOD:'2026-09'},
+  {COST_TB2000_JANUARY_STAGING_JOB_ID:'wrong'},{COST_TB2000_FORM_PILOT_ENABLED:'true'},
+  {DATABASE_URL:config.DATABASE_URL}])
+   assert.equal(tb2000JanuaryStageJobPin({...stageEnv,...override}),null);
 });
