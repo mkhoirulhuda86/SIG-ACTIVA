@@ -21,7 +21,7 @@ export default function TypedText({
   const elRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
-    if (!elRef.current) return;
+    if (!elRef.current || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const typed = new Typed(elRef.current, {
       strings: [text],
       typeSpeed,
@@ -34,5 +34,10 @@ export default function TypedText({
     return () => typed.destroy();
   }, [text, typeSpeed, startDelay, showCursor]);
 
-  return <span className={className} ref={elRef} />;
+  return (
+    <span className={className}>
+      <span className="sr-only motion-reduce:not-sr-only">{text}</span>
+      <span aria-hidden="true" className="motion-reduce:hidden" ref={elRef} />
+    </span>
+  );
 }

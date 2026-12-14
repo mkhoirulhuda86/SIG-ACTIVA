@@ -3,8 +3,11 @@
 import { Monitor, LayoutDashboard, FileText, TrendingUp, Clock, Users, X, ChevronRight, ChevronDown, Calculator, Layers3, ChartNoAxesCombined } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { gsap } from 'gsap';
+import SidebarSearch from './SidebarSearch';
+import SidebarLinkLoading from './SidebarLinkLoading';
+import { menuDestinations } from '@/lib/navigation/search';
 import { isAdmin, getCurrentUserRole, type UserRole } from '../utils/rolePermissions';
 import { cn } from '@/lib/utils';
 import { HPP_ROUTE, canReadHpp, isHppPath } from '@/lib/hpp/access';
@@ -92,6 +95,9 @@ interface SidebarProps {
 
 export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
   const pathname = usePathname();
+  const menuId = useId();
+  const submenuId = (key: string) => `${menuId}-${encodeURIComponent(key)}`;
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [userRole, setUserRole] = useState<UserRole | null>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);
   const logoRef = useRef<HTMLDivElement>(null);
@@ -132,6 +138,7 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
   }, []);
 
   useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const ctx = gsap.context(() => {
       const tl = gsap.timeline({ defaults: { ease: 'power3.out' } });
       tl.from(sidebarRef.current, { x: -280, opacity: 0, duration: 0.55 });
@@ -143,7 +150,7 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
   }, []);
 
   const handleItemHover = (el: HTMLElement | null, entering: boolean) => {
-    if (!el) return;
+    if (!el || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     gsap.to(el, { x: entering ? 4 : 0, duration: 0.2, ease: 'power2.out' });
   };
 
@@ -159,10 +166,15 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
       return order.indexOf(a.label) - order.indexOf(b.label);
     }),
   })).filter(group => group.items.length > 0);
+  const closeMobileNavigation = () => {
+    onClose?.();
+    document.querySelector<HTMLElement>('[data-sig-menu-trigger]')?.focus();
+  };
+
   const handleLinkClick = () => { if (onClose) onClose(); };
 
-  const renderChildren = (children: SubMenuItem[], depth = 0): React.ReactNode => (
-    <ul className={cn('mt-0.5 space-y-0.5 border-l border-sidebar-border', depth === 0 ? 'ml-4 pl-3' : 'ml-3 pl-2')}>
+  const renderChildren = (children: SubMenuItem[], depth = 0, key = '', expanded = true): React.ReactNode => (
+    <ul id={submenuId(key)} hidden={!expanded} className={cn('mt-0.5 space-y-0.5 border-l border-sidebar-border', depth === 0 ? 'ml-4 pl-3' : 'ml-3 pl-2')}>
       {children.map((child) => {
         const key = child.id ?? child.href ?? child.label;
         const childActive = navigationContainsPath(child as CostNavigationItem, pathname);
@@ -170,15 +182,16 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
         const childOpen = openMenus.has(key);
         if (child.children?.length) {
           return <li key={key}>
-            <button type="button" onClick={() => toggleMenu(key)} aria-expanded={childOpen} className={cn('flex w-full min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-semibold transition-colors', descendantActive ? 'text-sidebar-accent-foreground' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>
-              {childOpen ? <ChevronDown size={13} className="shrink-0" /> : <ChevronRight size={13} className="shrink-0" />}
+            <button type="button" onClick={() => toggleMenu(key)} aria-expanded={childOpen} aria-controls={submenuId(key)} className={cn('flex w-full min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-semibold transition-colors', descendantActive ? 'text-sidebar-accent-foreground' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>
+              {childOpen ? <ChevronDown size={13} aria-hidden="true" className="shrink-0" /> : <ChevronRight size={13} aria-hidden="true" className="shrink-0" />}
               <span className="min-w-0 flex-1 whitespace-normal break-words leading-tight">{child.label}</span>
             </button>
-            {childOpen && renderChildren(child.children, depth + 1)}
+            {renderChildren(child.children, depth + 1, key, childOpen)}
           </li>;
         }
         return <li key={key}><Link href={child.href!} onClick={handleLinkClick} aria-current={childActive ? 'page' : undefined} className={cn('group flex min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors relative', childActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>
-          {childActive && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-5 bg-primary rounded-r-full" />}<span className="w-1.5 h-1.5 rounded-full bg-current opacity-50 shrink-0" /><span className="min-w-0 flex-1 whitespace-normal break-words leading-tight">{child.label}</span>{childActive && <ChevronRight size={12} className="text-primary opacity-60 shrink-0" />}
+          {childActive && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-5 bg-primary rounded-r-full" />}<span className="w-1.5 h-1.5 rounded-full bg-current opacity-50 shrink-0" /><span className="min-w-0 flex-1 whitespace-normal break-words leading-tight">{child.label}</span>{childActive && <ChevronRight size={12} aria-hidden="true" className="text-primary opacity-60 shrink-0" />}
+          <SidebarLinkLoading />
         </Link></li>;
       })}
     </ul>
@@ -186,13 +199,24 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
 
   return (
     <TooltipProvider delayDuration={300}>
-      <div ref={sidebarRef} data-state={isOpen ? 'open' : 'closed'} className="w-64 h-screen overflow-x-hidden bg-sidebar border-r border-sidebar-border flex flex-col shadow-sm relative">
-        <button onClick={onClose} className="lg:hidden absolute top-4 right-4 p-1.5 hover:bg-accent rounded-lg z-10 transition-colors"><X size={18} className="text-muted-foreground" /></button>
+      <div ref={sidebarRef} data-sig-sidebar
+        onKeyDown={event => {
+          if (event.key === 'Escape' && closeButtonRef.current?.getClientRects().length) {
+            event.stopPropagation();
+            closeMobileNavigation();
+          }
+        }}
+        data-state={isOpen ? 'open' : 'closed'} className="w-64 h-dvh overflow-x-hidden bg-sidebar border-r border-sidebar-border flex flex-col shadow-sm relative">
+        <button type="button" ref={closeButtonRef} aria-label="Tutup menu utama" onClick={closeMobileNavigation} className="lg:hidden absolute top-4 right-4 grid size-11 place-items-center hover:bg-accent rounded-lg z-10 transition-colors"><X size={18} className="text-muted-foreground" /></button>
         <div ref={logoRef} className="px-5 py-5 border-b border-sidebar-border">
           <div className="flex items-center gap-3">
             <div className="w-14 h-14 flex items-center justify-center drop-shadow-sm shrink-0"><img src="/logo-aplikasi.png" alt="SIG ACTIVA Logo" className="w-14 h-14 object-contain animate-floatUp" /></div>
             <div><h2 className="font-bold text-foreground text-base leading-tight">SIG ACTIVA</h2><p className="text-[11px] text-muted-foreground leading-tight mt-0.5">Sistem Informasi<br />Akuntansi</p></div>
           </div>
+        </div>
+
+        <div className="px-3 pt-3">
+          <SidebarSearch destinations={menuDestinations(menuGroups)} onNavigate={handleLinkClick} />
         </div>
 
         <ScrollArea className="flex-1">
@@ -214,25 +238,27 @@ export default function Sidebar({ isOpen = true, onClose }: SidebarProps) {
                     <div className={cn('group flex items-center rounded-lg transition-colors relative', isParentActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>
                       {isParentActive && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-6 bg-primary rounded-r-full" />}
                       {item.disclosureOnly ? (
-                        <button type="button" aria-expanded={menuOpen} onClick={() => toggleMenu(item.href)} className="flex w-full min-w-0 items-center gap-3 px-3 py-2.5 text-left text-sm font-medium" onMouseEnter={e => handleItemHover(e.currentTarget, true)} onMouseLeave={e => handleItemHover(e.currentTarget, false)}>
+                        <button type="button" aria-expanded={menuOpen} aria-controls={submenuId(item.href)} onClick={() => toggleMenu(item.href)} className="flex w-full min-w-0 items-center gap-3 px-3 py-2.5 text-left text-sm font-medium" onMouseEnter={e => handleItemHover(e.currentTarget, true)} onMouseLeave={e => handleItemHover(e.currentTarget, false)}>
                           <Icon size={17} aria-hidden="true" className={cn('shrink-0 transition-transform group-hover:scale-110', isParentActive ? 'text-primary' : '')} />
                           <span className="min-w-0 flex-1 whitespace-normal break-words leading-tight">{item.label}</span>
                           {menuOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
                         </button>
                       ) : <>
                       <Link href={item.href} onClick={() => { handleLinkClick(); setOpenMenus(prev => new Set([...prev, item.href])); }} onMouseEnter={e => handleItemHover(e.currentTarget as HTMLElement, true)} onMouseLeave={e => handleItemHover(e.currentTarget as HTMLElement, false)} className="flex items-center gap-3 px-3 py-2.5 flex-1 min-w-0 text-sm font-medium">
-                        <Icon size={17} className={cn('shrink-0 transition-transform group-hover:scale-110', isParentActive ? 'text-primary' : '')} />
+                        <Icon size={17} aria-hidden="true" className={cn('shrink-0 transition-transform group-hover:scale-110', isParentActive ? 'text-primary' : '')} />
                         <span className="min-w-0 flex-1 whitespace-normal break-words leading-tight">{item.label}</span>{item.badge && <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4">{item.badge}</Badge>}
+                        <SidebarLinkLoading />
                       </Link>
-                      <button type="button" aria-label={item.label} aria-expanded={menuOpen} onClick={() => toggleMenu(item.href)} className="px-2 py-2.5 shrink-0 opacity-60 hover:opacity-100 transition-opacity">{menuOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
+                      <button type="button" aria-label={`Submenu ${item.label}`} aria-expanded={menuOpen} aria-controls={submenuId(item.href)} onClick={() => toggleMenu(item.href)} className="px-2 py-2.5 shrink-0 opacity-60 hover:opacity-100 transition-opacity">{menuOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
                       </>}
                     </div>
                   ) : (
                     <Tooltip><TooltipTrigger asChild><Link href={item.href} aria-current={isActive ? 'page' : undefined} onClick={handleLinkClick} onMouseEnter={e => handleItemHover(e.currentTarget as HTMLElement, true)} onMouseLeave={e => handleItemHover(e.currentTarget as HTMLElement, false)} className={cn('group flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors relative', isActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')}>
-                      {isActive && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-6 bg-primary rounded-r-full" />}<Icon size={17} className={cn('shrink-0 transition-transform group-hover:scale-110', isActive ? 'text-primary' : '')} /><span className="flex-1 truncate">{item.label}</span>{item.badge && <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4">{item.badge}</Badge>}{isActive && <ChevronRight size={14} className="text-primary opacity-60 shrink-0" />}
+                      {isActive && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-6 bg-primary rounded-r-full" />}<Icon size={17} aria-hidden="true" className={cn('shrink-0 transition-transform group-hover:scale-110', isActive ? 'text-primary' : '')} /><span className="flex-1 truncate">{item.label}</span>{item.badge && <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4">{item.badge}</Badge>}{isActive && <ChevronRight size={14} aria-hidden="true" className="text-primary opacity-60 shrink-0" />}
+                      <SidebarLinkLoading />
                     </Link></TooltipTrigger><TooltipContent side="right" className="text-xs">{item.label}</TooltipContent></Tooltip>
                   )}
-                  {hasChildren && menuOpen && renderChildren(item.children!)}
+                  {hasChildren && renderChildren(item.children!, 0, item.href, menuOpen)}
                 </li>;
               })}
                 </ul>

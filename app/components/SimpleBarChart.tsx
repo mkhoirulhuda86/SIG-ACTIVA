@@ -1,6 +1,5 @@
 'use client';
 
-import { signedChartColor } from '@/lib/ui/financial-chart-palette';
 import { memo, useEffect, useRef } from 'react';
 import { TrendingUp, TrendingDown, Minus } from 'lucide-react';
 import { gsap } from 'gsap';
@@ -20,10 +19,9 @@ interface SimpleBarChartProps {
   maxValue?: number;
   color?: string;
   height?: number;
-  signed?: boolean;
 }
 
-function SimpleBarChart({ data, title, maxValue, signed = false }: SimpleBarChartProps) {
+function SimpleBarChart({ data, title, maxValue }: SimpleBarChartProps) {
   const max = maxValue || Math.max(...data.map(d => Math.abs(d.value)), 1);
 
   const cardRef = useRef<HTMLDivElement>(null);
@@ -32,7 +30,7 @@ function SimpleBarChart({ data, title, maxValue, signed = false }: SimpleBarChar
 
   const COLORS = ['#dc2626', '#059669', '#2563eb', '#7c3aed', '#ea580c'];
   const getColor = (i: number, value: number) =>
-    signed ? signedChartColor(value) : value < 0 ? '#f87171' : COLORS[i % COLORS.length];
+    value < 0 ? '#f87171' : COLORS[i % COLORS.length];
 
   /* ── GSAP: animate bar widths from 0 → actual ─────────────── */
   useEffect(() => {
@@ -85,7 +83,7 @@ function SimpleBarChart({ data, title, maxValue, signed = false }: SimpleBarChar
                   {item.trend && getTrendIcon(item.trend)}
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold text-foreground">{signed && item.value > 0 ? '+' : ''}{Math.round(item.value).toLocaleString('id-ID')}</span>
+                  <span className="text-sm font-semibold text-foreground">{Math.round(item.value).toLocaleString('id-ID')}</span>
                   {item.percentage !== undefined && (
                     <span className="text-xs text-muted-foreground">({item.percentage}%)</span>
                   )}

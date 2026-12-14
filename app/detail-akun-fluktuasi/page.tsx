@@ -2,6 +2,9 @@
 
 import { signedChartColor } from '@/lib/ui/financial-chart-palette';
 import { useState, useMemo, useCallback, useEffect, useRef, useDeferredValue } from 'react';
+import { acceptsSheetRows, readReportJson, readSupplement, type SupplementalSource } from '../overview-fluktuasi/report-read';
+import { ReportFeedback, useOiReportRead } from '../overview-fluktuasi/report-feedback';
+import { WorkspaceFeedback } from '../components/ui/workspace-feedback';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
 import dynamic from 'next/dynamic';
 import { RotateCcw, Search, TrendingUp, Layers, Filter, List, BarChart3 } from 'lucide-react';
@@ -901,7 +904,6 @@ function aggregateSheetRowsByKlasifikasi(
 // --- Main Component ----------------------------------------------------------
 export default function DetailAkunFluktuasiPage() {
   const [records, setRecords]                   = useState<ProcessedRecord[]>([]);
-  const [loading, setLoading]                   = useState(true);
   const [frameAccountsMap, setFrameAccountsMap] = useState<Record<FrameKey, Set<string>>>({
     'beban-bunga': new Set(),
     'pendapatan-lain': new Set(),
@@ -944,27 +946,13 @@ export default function DetailAkunFluktuasiPage() {
   const reasonPanelRef = useRef<HTMLDivElement>(null);
   const reasonListRef = useRef<HTMLDivElement>(null);
 
-  const loadData = useCallback(async () => {
-    try {
-      // Source of truth for dashboard klasifikasi: akun-periode table.
-      const [resAkun, resRekapReasons, resKeywords] = await Promise.all([
-        fetch('/api/fluktuasi/akun-periodes'),
-        fetch('/api/fluktuasi/rekap-amounts').catch(() => null),
-        fetch('/api/fluktuasi/keywords').catch(() => null),
+  const readSnapshot = useCallback(async (signal: AbortSignal, issues: Set<SupplementalSource>) => {
+      const [akunData, dataRekapReasons, dataKeywords] = await Promise.all([
+        readReportJson<AkunPeriodeRecord[]>('/api/fluktuasi/akun-periodes', signal, Array.isArray),
+        readSupplement(() => readReportJson<AkunPeriodeRecord[]>('/api/fluktuasi/rekap-amounts', signal, Array.isArray), 'Rekap dan penjelasan', issues, []),
+        readSupplement(() => readReportJson<KeywordRule[]>('/api/fluktuasi/keywords', signal, Array.isArray), 'Aturan klasifikasi', issues, []),
       ]);
-      const dataAkun = await resAkun.json();
-      const sourceRows: AkunPeriodeRecord[] =
-        dataAkun?.success && Array.isArray(dataAkun.data)
-          ? (dataAkun.data as AkunPeriodeRecord[])
-          : [];
-      const dataRekapReasons =
-        resRekapReasons && 'ok' in resRekapReasons
-          ? await resRekapReasons.json().catch(() => ({ success: false, data: [] }))
-          : { success: false, data: [] as AkunPeriodeRecord[] };
-      const dataKeywords =
-        resKeywords && 'ok' in resKeywords
-          ? await resKeywords.json().catch(() => ({ success: false, data: [] }))
-          : { success: false, data: [] as KeywordRule[] };
+      const sourceRows = akunData.data;
 
       const scope = new Map<string, Set<string>>();
       if (dataKeywords?.success && Array.isArray(dataKeywords.data)) {
@@ -1012,58 +1000,51 @@ export default function DetailAkunFluktuasiPage() {
         else if (code.startsWith('713')) frameAccounts['pendapatan-bunga'].add(code);
         else if (code.startsWith('716')) frameAccounts['selisih-kurs'].add(code);
       }
-      setFrameAccountsMap(frameAccounts);
 
       // Fetch sheet rows for accounts that have them, to get per-klasifikasi amounts
       // Map: accountCode -> Map<"klasifikasi|periode", amount>
       const sheetRowAmounts = new Map<string, Map<string, number>>();
-      // Try all accounts — if no sheet rows exist, fetch returns 404 and we skip
+      // The batch endpoint returns an empty list when no matching sheet rows exist.
       const accountsToFetch = [...new Set(sourceRows.map(r => String(r.accountCode ?? '').trim()).filter(Boolean))];
 
       if (accountsToFetch.length > 0) {
-        try {
-          const res = await fetch(`/api/fluktuasi/sheet-rows?accountCodes=${encodeURIComponent(accountsToFetch.join(','))}`);
-          if (res.ok) {
-            const data = await res.json();
-            if (data?.success && Array.isArray(data.data)) {
-              const sourceByAccount = new Map<string, AkunPeriodeRecord[]>();
-              for (const r of sourceRows) {
-                const code = String(r.accountCode ?? '').trim();
-                if (!code) continue;
-                const arr = sourceByAccount.get(code) ?? [];
-                arr.push(r);
-                sourceByAccount.set(code, arr);
-              }
+        const sheet = await readSupplement(() =>
+          readReportJson<Array<{ accountCode: string; rows: Record<string, unknown>[] }>>(
+            `/api/fluktuasi/sheet-rows?accountCodes=${encodeURIComponent(accountsToFetch.join(','))}`, signal, acceptsSheetRows),
+          'Rincian transaksi', issues, []);
+        const sourceByAccount = new Map<string, AkunPeriodeRecord[]>();
+        for (const r of sourceRows) {
+          const code = String(r.accountCode ?? '').trim();
+          if (!code) continue;
+          const arr = sourceByAccount.get(code) ?? [];
+          arr.push(r);
+          sourceByAccount.set(code, arr);
+        }
 
-              for (const rec of data.data as Array<{ accountCode?: string; rows?: Record<string, unknown>[] }>) {
-                const accountCode = String(rec.accountCode ?? '').trim();
-                if (!accountCode || !Array.isArray(rec.rows)) continue;
+        for (const rec of sheet.data) {
+          const accountCode = String(rec.accountCode ?? '').trim();
+          if (!accountCode || !Array.isArray(rec.rows)) continue;
 
-                // Build fallback klasifikasi map from akun-periodes for unclassified rows
-                const akunRows = sourceByAccount.get(accountCode) ?? [];
-                const periodeKlasiMap = new Map<string, string>();
-                const periodeAmountMap = new Map<string, number>();
-                for (const r of akunRows) {
-                  periodeKlasiMap.set(String(r.periode ?? '').trim(), String(r.klasifikasi ?? '').trim());
-                  // Use rekap-amounts if available, else akun-periodes amount
-                  const rekapAmt = reasonMap.get(`${accountCode}|${String(r.periode ?? '').trim()}`)?.amount;
-                  periodeAmountMap.set(String(r.periode ?? '').trim(), rekapAmt ?? Number(r.amount ?? 0));
-                }
-
-                sheetRowAmounts.set(
-                  accountCode,
-                  aggregateSheetRowsByKlasifikasi(
-                    rec.rows,
-                    periodeKlasiMap,
-                    dataKeywords?.data as KeywordRule[] | undefined,
-                    periodeAmountMap,
-                  ),
-                );
-              }
-            }
+          // Build fallback klasifikasi map from akun-periodes for unclassified rows
+          const akunRows = sourceByAccount.get(accountCode) ?? [];
+          const periodeKlasiMap = new Map<string, string>();
+          const periodeAmountMap = new Map<string, number>();
+          for (const r of akunRows) {
+            periodeKlasiMap.set(String(r.periode ?? '').trim(), String(r.klasifikasi ?? '').trim());
+            // Use rekap-amounts if available, else akun-periodes amount
+            const rekapAmt = reasonMap.get(`${accountCode}|${String(r.periode ?? '').trim()}`)?.amount;
+            periodeAmountMap.set(String(r.periode ?? '').trim(), rekapAmt ?? Number(r.amount ?? 0));
           }
-        } catch {
-          // best-effort: fallback tetap pakai akun-periodes
+
+          sheetRowAmounts.set(
+            accountCode,
+            aggregateSheetRowsByKlasifikasi(
+              rec.rows,
+              periodeKlasiMap,
+              dataKeywords?.data as KeywordRule[] | undefined,
+              periodeAmountMap,
+            ),
+          );
         }
       }
 
@@ -1213,20 +1194,13 @@ export default function DetailAkunFluktuasiPage() {
           }
         }
       }
-      if (extraFromRekap.length > 0) {
-        setFrameAccountsMap({ ...frameAccounts });
-        setRecords([...processed, ...extraFromRekap]);
-      } else {
-        setRecords(processed);
-      }
-    } catch (error) {
-      console.error(error);
-    } finally {
-      setLoading(false);
-    }
+    return () => {
+      setFrameAccountsMap(frameAccounts);
+      setRecords(extraFromRekap.length ? [...processed, ...extraFromRekap] : processed);
+    };
   }, []);
+  const { state: reportState, load: loadData, loading } = useOiReportRead(readSnapshot);
 
-  useEffect(() => { loadData(); }, [loadData]);
   useEffect(() => {
     const onResize = () => setIsCompact(window.innerWidth < 768);
     onResize();
@@ -1234,10 +1208,13 @@ export default function DetailAkunFluktuasiPage() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
   const _fluktuasiDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (_fluktuasiDebounce.current) clearTimeout(_fluktuasiDebounce.current);
+  }, []);
   useRealtimeUpdates(['fluktuasi'], useCallback(() => {
     if (_fluktuasiDebounce.current) clearTimeout(_fluktuasiDebounce.current);
     _fluktuasiDebounce.current = setTimeout(loadData, 400);
-  }, [loadData]));;
+  }, [loadData]));
 
   // ── GSAP page-entry after data loads ────────────────────────────────────
   useEffect(() => {
@@ -1719,28 +1696,24 @@ export default function DetailAkunFluktuasiPage() {
   );
 
   // ── Loading state ────────────────────────────────────────────────────────
-  if (loading) return shell(<PageSkeleton />);
+  if (loading) return shell(<><div role="status" className="sr-only">Memuat laporan OI/EXP</div><PageSkeleton /></>);
 
   // ── Empty state ──────────────────────────────────────────────────────────
-  if (records.length === 0) return shell(
-    <div className="flex-1 flex items-center justify-center p-8">
-      <Card className="max-w-sm w-full text-center shadow-lg border-0 bg-white/80 backdrop-blur">
-        <CardContent className="pt-8 pb-6">
-          <div className="mx-auto w-16 h-16 rounded-2xl bg-blue-50 flex items-center justify-center mb-4">
-            <BarChart3 className="w-8 h-8 text-blue-400" />
-          </div>
-          <p className="text-slate-700 font-semibold text-base">Belum ada data fluktuasi</p>
-          <p className="text-slate-400 text-sm mt-1">
-            Upload data di halaman <strong className="text-blue-600">Fluktuasi OI/EXP</strong>
-          </p>
-        </CardContent>
-      </Card>
-    </div>
+  if (!reportState.hasSnapshot || records.length === 0) return shell(
+    <main className="flex-1 p-3 sm:p-8">
+      {reportState.phase === 'ready'
+            ? <WorkspaceFeedback kind="empty" title="Belum ada data fluktuasi" description="Jika data belum diimpor, buka Fluktuasi OI/EXP."
+                action={{ label: 'Buka Fluktuasi OI/EXP', href: '/fluktuasi-oi' }} />
+            : <ReportFeedback state={reportState} load={() => void loadData()} />}
+    </main>
   );
 
   // ── Main render ──────────────────────────────────────────────────────────
   return shell(
-    <div className="flex-1 overflow-y-auto" data-aos="fade-up" data-aos-delay="80">
+    <div className="min-w-0 flex-1 overflow-y-auto" data-aos="fade-up" data-aos-delay="80">
+      {reportState.phase !== 'ready' && (
+        <div className="px-3 pt-3 sm:px-4"><ReportFeedback state={reportState} load={() => void loadData()} /></div>
+      )}
 
       <div className="px-3 sm:px-4 pt-3 pb-1">
         <Card className="border border-blue-100/80 bg-white/90 backdrop-blur shadow-sm">
@@ -1773,6 +1746,7 @@ export default function DetailAkunFluktuasiPage() {
             <div className="mt-1 flex flex-wrap items-center gap-1.5 sm:gap-2 text-[9px]">
               <span className="text-slate-500 font-semibold uppercase">Periode:</span>
               <select
+                aria-label="Periode fluktuasi"
                 value={compPeriode}
                 onChange={e => setCompPeriodeRaw(e.target.value)}
                 className="text-[9px] font-mono font-semibold border border-blue-200 rounded px-1.5 py-0.5 bg-[#f8fbff] text-slate-700 focus:outline-none focus:border-blue-400"

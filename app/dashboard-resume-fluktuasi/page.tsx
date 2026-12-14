@@ -1,5 +1,7 @@
 'use client';
 
+import { WorkspaceFeedback } from '@/app/components/ui/workspace-feedback';
+
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, BarChart3, FileSpreadsheet, RefreshCw, Search } from 'lucide-react';
@@ -271,17 +273,19 @@ export default function DashboardResumeFluktuasiPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const requestRef = useRef(0);
+  const requestedPeriod = useRef<string | undefined>(undefined);
 
   const loadDashboard = useCallback(async (periode?: string) => {
+    requestedPeriod.current = periode;
     const requestId = ++requestRef.current;
     setLoading(true);
     setError('');
     try {
       const query = periode ? `?periode=${encodeURIComponent(periode)}` : '';
       const response = await fetch(`/api/fluktuasi/dashboard-resume${query}`, { cache: 'no-store' });
-      const payload = await response.json() as DashboardResponse;
-      if (!response.ok || !payload.success || !payload.data) {
-        throw new Error(payload.error || 'Dashboard Resume tidak dapat dimuat');
+      const payload = await response.json().catch(() => null) as DashboardResponse | null;
+      if (!response.ok || !payload?.success || !payload.data) {
+        throw new Error(payload?.error || 'Dashboard Resume tidak dapat dimuat');
       }
       if (requestId !== requestRef.current) return;
       setDashboard(payload.data);
@@ -304,7 +308,7 @@ export default function DashboardResumeFluktuasiPage() {
   }, []);
 
   const reloadFromRealtime = useCallback(() => {
-    void loadDashboard(selectedPeriod || undefined);
+    void loadDashboard(requestedPeriod.current || selectedPeriod || undefined);
   }, [loadDashboard, selectedPeriod]);
   useRealtimeUpdates(['fluktuasi'], reloadFromRealtime);
 
@@ -353,7 +357,7 @@ export default function DashboardResumeFluktuasiPage() {
                 <div className="rounded-xl border border-[#214f72]/20 bg-[#214f72]/10 px-3 py-2 text-[10px] font-black tracking-[0.08em] text-[#214f72]">
                   DASHBOARD RESUME
                 </div>
-                {dashboard?.source && (
+                {dashboard?.period === selectedPeriod && dashboard?.source && (
                   <div className="hidden text-[10px] text-slate-500 xl:block">
                     Rekap valid #{dashboard.source.importId} · {dashboard.source.fileName}
                   </div>
@@ -381,12 +385,14 @@ export default function DashboardResumeFluktuasiPage() {
             </section>
 
             {error && (
-              <div className="rounded-2xl border border-red-200 bg-red-50/90 px-4 py-3 text-sm font-medium text-red-700">
-                {error}
-              </div>
+              <WorkspaceFeedback kind="error" title="Dashboard Resume belum dapat dimuat"
+                description={dashboard?.period === selectedPeriod
+                  ? `${error}. Data terakhir untuk periode ini masih ditampilkan.`
+                  : `${error}. Coba muat kembali periode yang dipilih.`}
+                action={{ label: 'Coba lagi', onClick: () => void loadDashboard(requestedPeriod.current) }} />
             )}
 
-            {loading && !dashboard ? <LoadingState /> : active && dashboard ? (
+            {loading && (!dashboard || dashboard.period !== selectedPeriod) ? <LoadingState /> : active && dashboard?.period === selectedPeriod ? (
               detailActivity ? (() => {
                 const detail = active.activities[detailActivity];
                 const total = detail.kpi;
@@ -599,7 +605,7 @@ export default function DashboardResumeFluktuasiPage() {
                   </div>
                 </section>
               )
-            ) : !loading ? (
+            ) : error ? null : !loading ? (
               <div className="grid min-h-[360px] place-items-center rounded-[24px] border border-slate-200 bg-slate-50/80 text-center">
                 <div>
                   <BarChart3 className="mx-auto h-9 w-9 text-slate-400" />

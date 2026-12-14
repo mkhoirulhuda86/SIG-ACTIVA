@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { MessageSquare, Pencil, Loader2, X } from 'lucide-react';
+import ChartMonthTarget from './ChartMonthTarget';
 import { fmt, months, delta, pct, type HppRow } from './model';
 import { monthRevision, needsReview, type HppExplanation, type PeriodRevision } from '@/lib/hpp/explanations';
 
@@ -74,7 +75,7 @@ export default function CogmExplanationChart({row,year,current,base,enabled,peri
     {loading&&<p role="status" className="flex items-center gap-1 text-[11px] text-muted-foreground"><Loader2 size={12} className="animate-spin"/>Memuat penjelasan…</p>}
     {error&&<div className="flex flex-wrap items-center gap-2 text-xs text-destructive" role="alert">{error}<button className={button} onClick={()=>{setLoading(true);setError('');setRetry(v=>v+1);}}>Coba lagi</button></div>}
     {!enabled&&<p className="text-[11px] text-muted-foreground">Penjelasan tersedia pada data database SIG Activa, bukan snapshot lokal.</p>}
-    {valid.length===0?<p className="py-8 text-center text-xs text-muted-foreground">Tidak ada observasi.</p>:<div className="relative" onMouseLeave={()=>setHover(null)}>
+    {valid.length===0?<p className="py-8 text-center text-xs text-muted-foreground">Tidak ada observasi.</p>:<div className="relative" onPointerLeave={event=>{if(event.pointerType!=='touch')setHover(null);}}>
       <svg viewBox={'0 0 '+W+' '+H} className="h-auto w-full" role="group" aria-label="COGM per bulan, pilih bulan untuk membaca penjelasan">
         {Array.from({length:5},(_,i)=>{const v=min+(max-min)*i/4;return <g key={i}><line x1={L} x2={W-R} y1={y(v)} y2={y(v)} stroke="#e0e8ee"/><text x={L-8} y={y(v)+4} textAnchor="end" fill="#687c8b" fontSize="11">{fmt(v)}</text></g>;})}
         <rect x={x(current)-10} y={T} width="20" height={H-B-T} fill="#dcebf3" opacity=".7"/>
@@ -85,7 +86,7 @@ export default function CogmExplanationChart({row,year,current,base,enabled,peri
           {v!==null&&<>{i>0&&prev!==null&&<line x1={x(i-1)} y1={y(prev)} x2={x(i)} y2={y(v)} stroke={blue} strokeWidth="2.3"/>}<circle cx={x(i)} cy={y(v)} r={i===current||i===hover?5:3.5} fill={blue} stroke="white" strokeWidth="1.4"/>
           {n&&<g transform={'translate('+(x(i)-5)+','+Math.max(2,y(v)-18)+')'}><path d="M0 0h10v7H5l-3 3V7H0z" fill={needsReview(n,periods)?series[3]:blue}/></g>}</>}
         </g>;})}
-        {months.map((m,i)=><rect key={m} x={x(i)-(W-L-R)/22} y={T} width={(W-L-R)/11} height={H-T} fill="transparent" className="cursor-pointer focus-visible:outline focus-visible:outline-2" tabIndex={0} role="button" aria-label={m+' '+year+' COGM '+fmt(values[i],2)+', Delivery quantity '+fmt(row.q[i],3)+(getNote(i)?', '+getNote(i)!.explanation:'')} onPointerEnter={()=>highlight(i)} onFocus={()=>highlight(i)} onBlur={()=>setHover(null)} onClick={e=>{highlight(i);if(e.detail===0||window.matchMedia('(hover: hover) and (pointer: fine)').matches){if(editable&&available(i))openEditor(i);else if(getNote(i))openReader(i);}}} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();highlight(i);if(editable&&available(i))openEditor(i);else if(getNote(i))openReader(i);}if(e.key==='Escape')setHover(null);}}/>)}
+        {months.map((m,i)=><ChartMonthTarget key={m} center={x(i)} top={T} hitWidth={(W-L-R)/11} hitHeight={H-T} labelBaseline={H-10} aria-label={m+' '+year+' COGM '+fmt(values[i],2)+', Delivery quantity '+fmt(row.q[i],3)+(getNote(i)?', '+getNote(i)!.explanation:'')} onPointerEnter={()=>highlight(i)} onFocus={()=>highlight(i)} onBlur={()=>setHover(null)} onClick={e=>{highlight(i);if(e.detail===0||window.matchMedia('(hover: hover) and (pointer: fine)').matches){if(editable&&available(i))openEditor(i);else if(getNote(i))openReader(i);}}} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();highlight(i);if(editable&&available(i))openEditor(i);else if(getNote(i))openReader(i);}if(e.key==='Escape')setHover(null);}}/>)}
       </svg>
       {hover!==null&&<div role="tooltip" className="pointer-events-none absolute z-10 w-[min(18rem,85%)] rounded-md border border-border bg-popover p-3 text-popover-foreground shadow-lg" style={{top:0,left:hover<6?'auto':0,right:hover<6?0:'auto'}}>
         <div className="flex items-center justify-between gap-2 text-xs font-semibold"><span>{months[hover]} {year}</span><span style={{color:hover>0&&(delta(row,hover,hover-1)??0)>0?'#ba4d43':'#167c75'}}>{hover>0?pct(delta(row,hover,hover-1)):'—'}</span></div>

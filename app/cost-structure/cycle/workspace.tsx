@@ -1,6 +1,9 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import { WorkspaceFeedback } from '@/app/components/ui/workspace-feedback';
+import { hasCycleArrays, readCycleJson } from './use-cycle-read';
 
 type Receiver = {
   receiverCc: string;
@@ -90,8 +93,18 @@ export default function CycleWorkspace() {
   const [selectedReferences, setSelectedReferences] = useState<Record<string, string>>({});
   const [preview, setPreview] = useState<Preview | null>(null);
   const [files, setFiles] = useState<GeneratedFile[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
+  const [reading, setReading] = useState<'idle' | 'loading' | 'empty' | 'error'>('idle');
+  const [operation, setOperation] = useState<'upload' | 'preview' | 'generate' | null>(null);
+  const [message, setMessage] = useState<{ text: string; error?: boolean; checkHistory?: boolean } | null>(null);
+  const activeRead = useRef<AbortController | null>(null);
+  const writeLock = useRef(false);
+  const isMounted = useRef(true);
+  const busy = operation !== null || reading === 'loading';
+
+  useEffect(() => {
+    isMounted.current = true;
+    return () => { isMounted.current = false; activeRead.current?.abort(); };
+  }, []);
 
   const changes = useMemo<TargetChange[]>(() => {
     if (!data) return [];
@@ -121,146 +134,180 @@ export default function CycleWorkspace() {
   }, [data, targets, selectedReferences]);
 
   function resetOperationalState() {
+    activeRead.current?.abort();
+    setReading('idle');
     setData(null);
     setTargets({});
     setSelectedReferences({});
     setPreview(null);
     setFiles([]);
-    setMessage('');
+    setMessage(null);
   }
 
-  async function load(notice?: string) {
-    setBusy(true);
-    if (!notice) setMessage('');
-    const response = await fetch(
-      `/api/cost-structure/cycle/baseline?fiscalYear=${year}&fiscalPeriod=${period}`,
-    );
-    const payload = await response.json();
-    setBusy(false);
-
-    if (!response.ok) {
-      setData(null);
-      setTargets({});
-      setSelectedReferences({});
-      setPreview(null);
-      setFiles([]);
-      setMessage(notice ? `${notice} ${payload.error}` : payload.error);
-      return;
-    }
-
-    setData(payload);
-    setTargets(
-      Object.fromEntries(
-        payload.receivers.map((receiver: Receiver) => [
-          receiver.receiverCc,
-          receiver.baselineStatus,
-        ]),
-      ),
-    );
+  async function load(afterUpload = false) {
+    if (writeLock.current && !afterUpload) return;
+    if (!afterUpload) setMessage(null);
+    activeRead.current?.abort();
+    const controller = new AbortController();
+    activeRead.current = controller;
+    setReading('loading');
+    setData(null);
+    setTargets({});
     setSelectedReferences({});
     setPreview(null);
     setFiles([]);
-    setMessage(notice ?? '');
+    try {
+      const response = await fetch(
+        `/api/cost-structure/cycle/baseline?fiscalYear=${year}&fiscalPeriod=${period}`,
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
+      if (response.status === 404) {
+        setReading('empty');
+        return;
+      }
+      const payload = await readCycleJson<Baseline>(response, (value): value is Baseline =>
+        hasCycleArrays<Baseline>(value, 'receivers', 'referenceCandidates')
+        && !!value.upload && typeof value.masterFingerprint === 'string');
+      if (controller.signal.aborted) return;
+      setData(payload);
+      setTargets(Object.fromEntries(payload.receivers.map(receiver => [receiver.receiverCc, receiver.baselineStatus])));
+      setReading('idle');
+    } catch {
+      if (!controller.signal.aborted) setReading('error');
+    } finally {
+      if (activeRead.current === controller) activeRead.current = null;
+    }
+  }
+
+  function beginOperation(next: 'upload' | 'preview' | 'generate') {
+    if (writeLock.current || activeRead.current) return false;
+    writeLock.current = true;
+    setOperation(next);
+    setMessage(null);
+    return true;
+  }
+
+  function endOperation() {
+    writeLock.current = false;
+    if (isMounted.current) setOperation(null);
+  }
+
+  async function rejectOperation(response: Response, fallback: string) {
+    let text = fallback;
+    // Keep actionable validation messages, never expose server error/exception detail.
+    if ([400, 409, 422].includes(response.status)) {
+      const payload = await response.json().catch(() => null);
+      if (typeof payload?.error === 'string') text = payload.error;
+    }
+    if (isMounted.current) setMessage({ text, error: true });
   }
 
   async function upload(file: File) {
-    setBusy(true);
-    setMessage('');
-    const mimeType =
-      file.type || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-    const init = await fetch('/api/cost-structure/cycle/upload/init', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        fiscalYear: year,
-        fiscalPeriod: period,
-        fileName: file.name,
-        mimeType,
-        fileSize: file.size,
-      }),
-    });
-    const signed = await init.json();
-    if (!init.ok) {
-      setBusy(false);
-      setMessage(signed.error);
-      return;
+    if (!beginOperation('upload')) return;
+    let completing = false;
+    try {
+      const mimeType = file.type || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      const init = await fetch('/api/cost-structure/cycle/upload/init', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ fiscalYear: year, fiscalPeriod: period, fileName: file.name, mimeType, fileSize: file.size }),
+      });
+      if (!init.ok) {
+        await rejectOperation(init, 'Upload tidak dapat dimulai. Periksa workbook dan izin akun Anda.');
+        return;
+      }
+      const signed = await init.json();
+      const put = await fetch(signed.signedUrl, { method: 'PUT', headers: { 'content-type': mimeType }, body: file });
+      if (!put.ok) {
+        setMessage({ text: 'File belum tersimpan. Pilih workbook kembali untuk mengulang upload.', error: true });
+        return;
+      }
+      completing = true;
+      const complete = await fetch('/api/cost-structure/cycle/upload/complete', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ uploadContext: signed.uploadContext }),
+      });
+      const output = await complete.json();
+      if (!isMounted.current) return;
+      if (!complete.ok && !output.upload) {
+        setMessage({ text: complete.status < 500 && typeof output.error === 'string' ? output.error : 'Status upload belum dapat dipastikan. Periksa riwayat sebelum memilih ulang workbook.', error: true, checkHistory: complete.status >= 500 });
+        return;
+      }
+      setMessage(complete.ok
+        ? { text: 'Upload valid telah menjadi baseline aktif.' }
+        : { text: `Workbook tidak valid (${output.upload.summary?.errorCount ?? 0} error) dan tidak menggantikan baseline aktif.`, error: true });
+      await load(true);
+    } catch {
+      if (!isMounted.current) return;
+      setMessage({
+        text: completing ? 'Status upload belum dapat dipastikan. Periksa riwayat sebelum mengulang.' : 'Workbook gagal diunggah. Pilih workbook kembali setelah koneksi membaik.',
+        error: true,
+        checkHistory: completing,
+      });
+    } finally {
+      endOperation();
     }
-
-    const put = await fetch(signed.signedUrl, {
-      method: 'PUT',
-      headers: { 'content-type': mimeType },
-      body: file,
-    });
-    if (!put.ok) {
-      setBusy(false);
-      setMessage('Upload durable storage gagal.');
-      return;
-    }
-
-    const complete = await fetch('/api/cost-structure/cycle/upload/complete', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ uploadContext: signed.uploadContext }),
-    });
-    const output = await complete.json();
-    setBusy(false);
-
-    const notice = complete.ok
-      ? 'Upload valid telah menjadi baseline aktif.'
-      : output.error
-        ?? (output.upload
-          ? `Workbook tidak valid (${output.upload.summary?.errorCount ?? 0} error) dan tidak menggantikan baseline aktif.`
-          : 'Workbook tidak valid dan tidak menggantikan baseline aktif.');
-    await load(notice);
   }
 
   async function doPreview() {
-    if (missingManualReference) {
-      setMessage('Pilih Reference CC manual untuk semua Receiver CC dengan status MANUAL_REQUIRED sebelum preview.');
-      return;
+    if (missingManualReference || !beginOperation('preview')) return;
+    setPreview(null);
+    setFiles([]);
+    try {
+      const response = await fetch('/api/cost-structure/cycle/preview', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ fiscalYear: year, fiscalPeriod: period, targets: changes }),
+      });
+      if (!response.ok) {
+        await rejectOperation(response, 'Preview gagal. Pengaturan Receiver CC tetap tersimpan di layar; jalankan preview kembali.');
+        return;
+      }
+      const payload = await readCycleJson<Preview>(response, (value): value is Preview =>
+        hasCycleArrays<Preview>(value, 'changes', 'issues') && !!value.upload
+        && typeof value.masterFingerprint === 'string' && typeof value.generationBlocked === 'boolean'
+        && typeof value.totalChangedCcCount === 'number');
+      if (isMounted.current) setPreview(payload);
+    } catch {
+      if (isMounted.current) setMessage({ text: 'Preview gagal. Pengaturan Receiver CC tetap tersimpan di layar; jalankan preview kembali.', error: true });
+    } finally {
+      endOperation();
     }
-    setBusy(true);
-    setMessage('');
-    const response = await fetch('/api/cost-structure/cycle/preview', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ fiscalYear: year, fiscalPeriod: period, targets: changes }),
-    });
-    const payload = await response.json();
-    setBusy(false);
-    if (!response.ok) {
-      setPreview(null);
-      setMessage(payload.error);
-      return;
-    }
-    setPreview(payload);
   }
 
   async function generate() {
-    if (!preview || !data) return;
-    setBusy(true);
-    setMessage('');
-    const response = await fetch('/api/cost-structure/cycle/generate', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        fiscalYear: year,
-        fiscalPeriod: period,
-        targets: changes,
-        expectedUploadId: preview.upload.id,
-        expectedVersion: preview.upload.version,
-        expectedHash: preview.upload.hash,
-        expectedMasterFingerprint: preview.masterFingerprint,
-      }),
-    });
-    const payload = await response.json();
-    setBusy(false);
-    if (!response.ok) {
-      setMessage(payload.error);
-      return;
+    if (!preview || !data || preview.generationBlocked || preview.totalChangedCcCount === 0 || !beginOperation('generate')) return;
+    setFiles([]);
+    try {
+      const response = await fetch('/api/cost-structure/cycle/generate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          fiscalYear: year, fiscalPeriod: period, targets: changes,
+          expectedUploadId: preview.upload.id, expectedVersion: preview.upload.version,
+          expectedHash: preview.upload.hash, expectedMasterFingerprint: preview.masterFingerprint,
+        }),
+      });
+      if (!response.ok && response.status < 500) {
+        if (response.status === 409) setPreview(null);
+        await rejectOperation(response, 'File tidak dibuat. Periksa validasi atau lakukan preview kembali.');
+        return;
+      }
+      const payload = await readCycleJson<{ files: GeneratedFile[] }>(
+        response, (value): value is { files: GeneratedFile[] } => hasCycleArrays(value, 'files'),
+      );
+      if (!isMounted.current) return;
+      setFiles(payload.files);
+      setMessage({ text: 'File delta SAP berhasil dibuat dan dicatat pada audit history.' });
+    } catch {
+      if (!isMounted.current) return;
+      setPreview(null);
+      setMessage({ text: 'Status pembuatan file belum dapat dipastikan. Periksa riwayat untuk menghindari pembuatan ulang.', error: true, checkHistory: true });
+    } finally {
+      endOperation();
     }
-    setFiles(payload.files);
-    setMessage('File delta SAP berhasil dibuat dan dicatat pada audit history.');
   }
 
   return (
@@ -272,7 +319,9 @@ export default function CycleWorkspace() {
         </p>
         <div className="mt-4 flex flex-wrap gap-3">
           <input
-            className="rounded-lg border px-3 py-2"
+            aria-label="Tahun fiskal Cycle"
+            disabled={operation !== null}
+            className="min-h-11 rounded-lg border px-3 py-2"
             type="number"
             value={year}
             onChange={(event) => {
@@ -281,7 +330,9 @@ export default function CycleWorkspace() {
             }}
           />
           <select
-            className="rounded-lg border px-3 py-2"
+            aria-label="Periode fiskal Cycle"
+            disabled={operation !== null}
+            className="min-h-11 rounded-lg border px-3 py-2"
             value={period}
             onChange={(event) => {
               setPeriod(Number(event.target.value));
@@ -294,22 +345,39 @@ export default function CycleWorkspace() {
           </select>
           <button
             className="rounded-lg bg-primary px-4 py-2 text-primary-foreground"
-            onClick={() => load()}
+            type="button"
+            onClick={() => void load()}
             disabled={busy}
           >
             Muat Baseline
           </button>
-          <label className="cursor-pointer rounded-lg border px-4 py-2">
-            Upload Workbook
+          <label className="flex min-w-0 flex-col gap-1 text-sm font-medium">
+            Pilih workbook Cycle (.xlsx)
             <input
-              className="hidden"
+              className="min-h-11 max-w-full rounded-lg border text-sm file:mr-3 file:min-h-11 file:cursor-pointer file:border-0 file:bg-muted file:px-3 file:text-foreground disabled:opacity-50"
               type="file"
               accept=".xlsx"
-              onChange={(event) => event.target.files?.[0] && upload(event.target.files[0])}
+              disabled={busy}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (file) void upload(file);
+              }}
             />
           </label>
         </div>
-        {message && <p className="mt-3 text-sm">{message}</p>}
+        {operation && <p role="status" className="mt-3 text-sm text-muted-foreground">{
+          { upload: 'Mengunggah dan memvalidasi workbook…', preview: 'Menyiapkan preview…', generate: 'Membuat file delta…' }[operation]
+        }</p>}
+        {message && (
+          <div role={message.error ? 'alert' : 'status'} className="mt-3 text-sm">
+            <p>{message.text}</p>
+            {message.checkHistory && <Link className="mt-1 inline-flex min-h-11 items-center text-primary underline" href="/cost-structure/cycle/history">Buka Riwayat Cycle SAP</Link>}
+          </div>
+        )}
+        {reading === 'loading' && <WorkspaceFeedback kind="loading" title="Memuat baseline Cycle SAP" className="mt-3" />}
+        {reading === 'empty' && <WorkspaceFeedback kind="empty" title="Belum ada baseline aktif" description="Untuk periode yang dipilih, pilih workbook Cycle yang sudah berisi Fixed dan Variable." className="mt-3" />}
+        {reading === 'error' && <WorkspaceFeedback kind="error" title="Baseline belum berhasil dimuat" description="Periksa koneksi dan akses Anda. Belum ada perubahan yang diterapkan." className="mt-3" action={{ label: 'Coba lagi', onClick: () => void load() }} />}
       </section>
 
       {data && (
@@ -367,6 +435,10 @@ export default function CycleWorkspace() {
                         <td className="p-3 font-semibold">{receiver.baselineStatus}</td>
                         <td className="p-3">
                           <button
+                            type="button"
+                            disabled={busy}
+                            aria-pressed={targetStatus === 'ON'}
+                            aria-label={`Target Receiver CC ${receiver.receiverCc}`}
                             onClick={() => {
                               const nextStatus = targetStatus === 'ON' ? 'OFF' : 'ON';
                               setTargets((current) => ({
@@ -383,7 +455,7 @@ export default function CycleWorkspace() {
                               setPreview(null);
                               setFiles([]);
                             }}
-                            className={`rounded-full px-4 py-2 font-semibold ${targetStatus === 'ON' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200'}`}
+                            className={`min-h-11 rounded-full px-4 py-2 font-semibold disabled:opacity-50 ${targetStatus === 'ON' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200'}`}
                           >
                             {targetStatus}
                           </button>
@@ -395,6 +467,8 @@ export default function CycleWorkspace() {
                             <div className="space-y-1">
                               <select
                                 className="max-w-[260px] rounded-md border bg-background px-2 py-1"
+                                aria-label={`Reference untuk Receiver CC ${receiver.receiverCc}`}
+                                disabled={busy}
                                 value={selectedReferences[receiver.receiverCc] ?? ''}
                                 onChange={(event) => {
                                   setSelectedReferences((current) => ({
@@ -431,6 +505,7 @@ export default function CycleWorkspace() {
             </div>
             <div className="border-t p-4">
               <button
+                type="button"
                 onClick={doPreview}
                 disabled={busy || changes.length === 0 || missingManualReference}
                 className="rounded-lg bg-primary px-4 py-2 text-primary-foreground disabled:opacity-40"
@@ -468,6 +543,7 @@ export default function CycleWorkspace() {
             </p>
           ))}
           <button
+            type="button"
             onClick={generate}
             disabled={busy || preview.generationBlocked || preview.totalChangedCcCount === 0}
             className="mt-4 rounded-lg bg-primary px-4 py-2 text-primary-foreground disabled:opacity-40"
@@ -482,7 +558,7 @@ export default function CycleWorkspace() {
           <h2 className="font-bold">Download hasil</h2>
           {files.map((file) => (
             <a
-              className="mt-3 mr-3 inline-block rounded-lg border px-4 py-2"
+              className="mt-3 mr-3 inline-flex min-h-11 items-center rounded-lg border px-4 py-2"
               key={file.id}
               href={file.downloadUrl}
             >
