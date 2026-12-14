@@ -116,15 +116,15 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
   }
 
   return (
-    <dialog ref={dialog} onCancel={onClose} aria-labelledby="settlement-preview-heading" className="m-auto max-h-[90dvh] w-[min(46rem,calc(100vw-2rem))] overflow-auto rounded-xl border border-slate-200 bg-white p-0 text-slate-950 shadow-2xl backdrop:bg-slate-950/50">
-      <header className="flex items-start justify-between gap-4 bg-red-600 p-4 text-white sm:p-5">
+    <dialog ref={dialog} onCancel={onClose} aria-labelledby="settlement-preview-heading" className="m-auto max-h-[94dvh] w-[min(58rem,calc(100vw-1rem))] overflow-y-auto rounded-xl border border-slate-200 bg-white p-0 text-slate-950 shadow-2xl backdrop:bg-slate-950/50">
+      <header className="flex items-start justify-between gap-3 bg-red-600 px-3 py-2.5 text-white sm:px-4">
         <div>
           <h2 id="settlement-preview-heading" className="flex items-center gap-2 text-lg font-semibold"><Activity className="size-5" aria-hidden /> Settlement SAP</h2>
           <p className="mt-1 text-sm text-red-50">Jadwal hari kerja, permintaan periode, dan laporan agen</p>
         </div>
         <button type="button" onClick={onClose} className="rounded-md p-2 hover:bg-red-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white" aria-label="Tutup Settlement"><X className="size-5" aria-hidden /></button>
       </header>
-      <div className="space-y-5 p-4 sm:p-5">
+      <div className="space-y-3 p-3 sm:px-4">
                 {!isProduction && <p className="rounded-lg bg-amber-50 p-3 text-sm font-medium text-amber-900">
           {pilotStatus === "live" ? "Pilot Test Run · company " + pilot?.company + " · Jadwal dan posting SAP tidak aktif." :
             pilotStatus === "demo" ? "Preview · Data contoh. Jadwal belum aktif dan tidak ada posting SAP." :
