@@ -2,6 +2,11 @@
 import {useEffect,useRef,useState} from 'react';
 import DesktopAgentDevicePicker from '@/components/DesktopAgentDevicePicker';
 import { hasSelectedAgentDevice,type SelectableAgentDevice } from '@/lib/desktop-agent/device-picker';
+const historyColumns=['Periode','Company','Perangkat','Status','Sumber','Diminta (WIB)','Catatan'] as const;
+const columnMinimums=[80,88,96,96,81,112,96] as const;
+const maximumColumnWidth=1024;
+const boundWidth=(v:number,index:number)=>Math.min(maximumColumnWidth,Math.max(columnMinimums[index],v));
+
 type Scope={company:string;year:number;period:number;deviceId:string};
 type Outcome={status:string;processedOrders?:number|null};
 type Job=Scope&{id:string;status:string;source?:string;createdAt?:string;result?:Outcome};
@@ -28,6 +33,15 @@ export function SettlementHistoryNote({result}:{result:Outcome}){
  return <span>{label[result.status]||'Periksa status SAP'}</span>;
 }
 export default function SettlementActualPanel({open,year,period,onFiscalChange}:{open:boolean;year:string;period:string;onFiscalChange?:(value:{year:string;period:string})=>void}){
+  const historyTable=useRef<HTMLTableElement>(null);
+  const [columnWidths,setColumnWidths]=useState<number[]|null>(null);
+  const columnDrag=useRef<{id:number;index:number;x:number;widths:number[]}|null>(null);
+  const measureColumns=()=>columnWidths??Array.from(historyTable.current?.tHead?.rows[0]?.cells??[],
+    (cell,index)=>boundWidth(Math.ceil(cell.getBoundingClientRect().width),index));
+  const resizeColumn=(widths:number[],index:number,width:number)=>{
+    if(widths.length!==historyColumns.length)return;
+    setColumnWidths(widths.map((w,i)=>i===index?boundWidth(width,index):w));
+  };
  const [data,setData]=useState<Actual|null>(null);
  const [company,setCompany]=useState('');
  const [deviceId,setDeviceId]=useState<string|null>(null);
@@ -133,13 +147,43 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
     })}
   </div>}
   <section className="rounded-lg border border-slate-200" id="settlement-actual-queue" aria-label="Antrean dan histori Settlement">
-    <header className="px-3 py-2"><h4 id="settlement-history-heading" className="text-sm font-semibold">Antrean &amp; histori job</h4>
-      <p className="text-xs text-slate-600">Diperbarui otomatis setiap 10 detik.</p></header>
+    <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2">
+      <div><h4 id="settlement-history-heading" className="text-sm font-semibold">Antrean &amp; histori job</h4>
+        <p className="text-xs text-slate-600">Diperbarui otomatis setiap 10 detik.</p></div>
+      <button type="button" className={pageButton} aria-disabled={!columnWidths} onClick={()=>setColumnWidths(null)}>Sesuaikan otomatis</button>
+      <span id="settlement-column-help" className="sr-only">Geser batas kolom atau tekan panah kiri dan kanan untuk mengatur lebar. Tekan Enter untuk kembali ke lebar otomatis.</span>
+    </header>
     <div aria-labelledby="settlement-history-heading" role="region" tabIndex={0}
       className="overflow-x-auto focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-red-700">
-      <table className="w-full text-left text-xs">
+      <table ref={historyTable} className={columnWidths?'table-fixed text-left text-xs':'w-full text-left text-xs'}
+        style={columnWidths?{width:columnWidths.reduce((sum,w)=>sum+w,0)}:undefined}>
+        <colgroup>{historyColumns.map((h,index)=><col key={h} style={columnWidths?{width:columnWidths[index]}:undefined}/>)}</colgroup>
         <thead className="bg-slate-100 text-slate-700"><tr>
-          {['Periode','Company','Perangkat','Status','Sumber','Diminta (WIB)','Catatan'].map(h=><th scope="col" className="whitespace-nowrap px-3 py-2" key={h}>{h}</th>)}
+          {historyColumns.map((h,index)=><th scope="col" className="relative whitespace-nowrap py-2 pl-3 pr-7" key={h}>{h}
+            <span role="separator" tabIndex={0} aria-orientation="vertical" aria-label={`Lebar kolom ${h}`} aria-describedby="settlement-column-help"
+              aria-valuemin={columnMinimums[index]} aria-valuemax={maximumColumnWidth}
+              aria-valuenow={columnWidths?.[index]} aria-valuetext={columnWidths?`${columnWidths[index]} piksel`:'Otomatis'}
+              className="absolute inset-y-0 right-0 flex w-6 cursor-col-resize touch-none select-none items-center justify-center rounded-sm hover:bg-slate-200 focus-visible:bg-white focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-red-700"
+              onPointerDown={e=>{
+                if(e.button!==0||!e.isPrimary)return;
+                columnDrag.current={id:e.pointerId,index,x:e.clientX,widths:measureColumns()};
+                e.currentTarget.setPointerCapture(e.pointerId);
+              }}
+              onPointerMove={e=>{
+                const d=columnDrag.current;
+                if(d?.id===e.pointerId&&d.index===index&&e.clientX!==d.x)resizeColumn(d.widths,index,d.widths[index]+e.clientX-d.x);
+                else if(d?.id===e.pointerId&&d.index===index&&d.widths.length===historyColumns.length&&columnWidths)resizeColumn(d.widths,index,d.widths[index]);
+              }}
+              onLostPointerCapture={()=>{columnDrag.current=null;}}
+              onKeyDown={e=>{
+                if(e.key==='Enter'){e.preventDefault();setColumnWidths(null);return;}
+                const step=e.key==='ArrowRight'?16:e.key==='ArrowLeft'?-16:0;
+                if(!step)return;
+                e.preventDefault();
+                const widths=measureColumns();
+                resizeColumn(widths,index,widths[index]+step);
+              }}><span aria-hidden="true" className="h-4 w-px bg-slate-500"/></span>
+          </th>)}
         </tr></thead>
         <tbody className="divide-y divide-slate-100">
           {pageJobs.map(j=>{
@@ -147,11 +191,11 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
             return <tr key={j.id}>
             <td className="whitespace-nowrap px-3 py-2 font-medium">{String(j.period).padStart(2,'0')}/{j.year}</td>
             <td className="px-3 py-2">{j.company}</td>
-            <td className="px-3 py-2">{device?.name??"Tidak aktif"}</td>
-            <td className="whitespace-nowrap px-3 py-2"><span className={'rounded-full px-2 py-1 font-medium '+(j.status==='UNVERIFIED'?'bg-amber-100 text-amber-900':j.status==='DONE'?'bg-emerald-50 text-emerald-900':'bg-slate-100 text-slate-800')}>{label[j.status]||j.status}</span></td>
+            <td className="break-words px-3 py-2">{device?.name??"Tidak aktif"}</td>
+            <td className="px-3 py-2"><span className={'rounded-full px-2 py-1 font-medium '+(j.status==='UNVERIFIED'?'bg-amber-100 text-amber-900':j.status==='DONE'?'bg-emerald-50 text-emerald-900':'bg-slate-100 text-slate-800')}>{label[j.status]||j.status}</span></td>
             <td className="px-3 py-2">{j.source==='SCHEDULE'?'Jadwal':j.source==='MANUAL'?'Manual':'–'}</td>
-            <td className="whitespace-nowrap px-3 py-2">{when(j.createdAt)}</td>
-            <td className="px-3 py-2">
+            <td className="px-3 py-2">{when(j.createdAt)}</td>
+            <td className="break-words px-3 py-2">
               {j.result ? <SettlementHistoryNote result={j.result}/> :
                 j.status==='QUEUED'?'Menunggu Desktop Agent':j.status==='RUNNING'?'Menyiapkan order SAP':j.status==='POSTING'?'Menunggu hasil SAP':j.status==='UNVERIFIED'?'Cek log SAP sebelum melanjutkan':'–'}
             </td>
@@ -170,3 +214,4 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
   </section>
  </section>;
 }
+
