@@ -78,9 +78,34 @@ async function expire(cfg:ActualConfig){
     WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED' AND "workDate"<(now() AT TIME ZONE 'Asia/Jakarta')::date`;
 
 }
+// Keep the operator request on the original completed job. It never enqueues a posting.
+export async function requestFiRecheck(cfg:ActualOperatorConfig,id:string){
+  if(!validId(id))throw new AgentError('Job Settlement tidak valid.',400);
+  const [row]=await prisma.$queryRaw<{id:string}[]>`
+    UPDATE public."SettlementActualJob" j
+    SET result=j.result||jsonb_build_object('fiRetryPending',true,
+      'fiRetryAttempts',COALESCE(j.result->'fiRetryAttempts','0'::jsonb))
+    WHERE j.id=${id}::uuid AND j.status='DONE' AND j."manifestHash" IS NOT NULL
+      AND j."preparedOrderCount">0 AND j.period BETWEEN 1 AND 12
+      AND j."postingGrantedAt">now()-interval '48 hours'
+      AND j.company IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.companies)}::jsonb))
+      AND j."deviceId" IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.eligibleDeviceIds)}::jsonb))
+      AND EXISTS (SELECT 1 FROM public.desktop_agent_devices d WHERE d.id=j."deviceId" AND d."revokedAt" IS NULL)
+      AND j.result->>'status' IN ('ACTUAL_COMPLETED','ACTUAL_EXCEPTION')
+      AND COALESCE(j.result->>'fiRetryAttempts','0') IN ('0','1','2')
+      AND (COALESCE(jsonb_array_length(j.result->'fiEvidence'->'rows'),0)<j."preparedOrderCount"
+        OR jsonb_path_exists(j.result->'fiEvidence','$.rows[*] ? (@.status == "UNVERIFIED")'))
+    RETURNING j.id`;
+  if(!row)throw new AgentError('Verifikasi FI tidak tersedia: cakupan job tidak lengkap, job kedaluwarsa, atau pemeriksaan sudah selesai.',409);
+  return {status:'QUEUED' as const};
+}
 export async function readActual(cfg:ActualOperatorConfig) {
   await Promise.all(cfg.eligibleDeviceIds.map(deviceId=>expire({...cfg,deviceId})));
-  return prisma.$queryRaw`SELECT id,"deviceId",company,year,period,source,status,result - 'fiReceiptHash' - 'fiRetryAttempts' - 'fiRetryPending' AS result,"createdAt","updatedAt" FROM public."SettlementActualJob"
+  return prisma.$queryRaw`SELECT id,"deviceId",company,year,period,source,status,result - 'fiReceiptHash' - 'fiRetryAttempts' - 'fiRetryPending' AS result,"createdAt","updatedAt",
+      COALESCE(status='DONE' AND "manifestHash" IS NOT NULL AND "preparedOrderCount">0
+        AND period BETWEEN 1 AND 12 AND "postingGrantedAt">now()-interval '48 hours'
+        AND COALESCE(result->>'fiRetryAttempts','0') IN ('0','1','2'),false) AS "fiRecheckAvailable"
+    FROM public."SettlementActualJob"
     WHERE "deviceId" IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.eligibleDeviceIds)}::jsonb))
     ORDER BY "createdAt" DESC LIMIT 30`;
 }
@@ -246,7 +271,7 @@ export async function recordActualFiEvidence(cfg:ActualConfig,id:string,receipt:
       throw new AgentError('Daftar order tidak sesuai manifest Settlement.',400);
     const numericOrders=orderIds.map(Number).sort((a,b)=>a-b);
     const orderSet=new Set(numericOrders);
-    // Match the desktop adapter's canonical sorted JSON; retain only evidence rows, not the manifest list.
+    // Match the desktop adapter's canonical sorted JSON before retaining order rows.
     const digest=sha(JSON.stringify({orders:numericOrders,scope:{company:row.company,mode:'ACTUAL_RUN',period:row.period,year:row.year}}));
     if(orderSet.size!==row.preparedOrderCount||digest!==manifest)
       throw new AgentError('Daftar order tidak sesuai manifest Settlement.',400);
@@ -256,7 +281,12 @@ export async function recordActualFiEvidence(cfg:ActualConfig,id:string,receipt:
     const previous=row.previous==null?undefined:normalizeFiEvidence(row,row.previous,row.preparedOrderCount);
     if(row.previous!=null&&(!previous||!previous.rows.every(r=>orderSet.has(Number(r.order)))))
       throw new AgentError('Riwayat dokumen FI tidak sesuai cakupan job.',409);
-    const merged=mergeFiEvidence(previous,fiEvidence,row.preparedOrderCount);
+    const byOrder=new Map(fiEvidence.rows.map(item=>[item.order,item]));
+    const completeOrderList:NonNullable<typeof fiEvidence>={rows:numericOrders.map(value=>{
+      const order=String(value).padStart(12,'0');
+      return byOrder.get(order)??{order,status:'UNVERIFIED',documents:[]};
+    })};
+    const merged=mergeFiEvidence(previous,completeOrderList,row.preparedOrderCount);
     await tx.$executeRaw`UPDATE public."SettlementActualJob" SET
       result=(result - 'fiReceiptHash') || ${JSON.stringify({fiEvidence:merged.evidence,fiRetryPending:merged.pending})}::jsonb,
       "updatedAt"=now() WHERE id=${id}::uuid`;
