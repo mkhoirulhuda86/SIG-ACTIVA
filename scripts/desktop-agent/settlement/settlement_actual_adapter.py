@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import re
 import time
+from settlement_current_detail import capture_with_deadline
+from settlement_ko8g_exact import reviewed_layout
 from settlement_test_adapter import Sap, Hold, validate, require, extract_orders, write_once, KOC_SHA, classify_basic_list
 
 def read(path):
@@ -51,6 +53,10 @@ def run(args):
     request=validate_actual(raw)
     require(args.work.is_absolute() and not args.work.exists() and args.work.parent.is_dir(),"WORK_DIRECTORY_NOT_FRESH")
     config=read(args.config)
+    try:
+        exact_detail_layout=reviewed_layout(config)
+    except (KeyError,ValueError,TypeError):
+        exact_detail_layout=None  # Invalid optional mapping cannot block financial settlement.
     require(config.get("allowActualRun") is True and request["company"]=="2000","ACTUAL_SCOPE_NOT_ARMED")
     source=Path(config["koc4Script"])
     profile=Path(config["sapProfile"])
@@ -59,6 +65,7 @@ def run(args):
     sap=Sap(read(profile));sap.home()
     args.work.mkdir()
     report={**request,"status":"HELD","orders":None,"artifacts":[]}
+    report_persisted = False
     try:
         orders=extract_orders(args,request,source,report)
         if not orders:
@@ -85,6 +92,13 @@ def run(args):
                             "provenance":"UNVERIFIED","currentCo":[]})
             except OSError:
                 pass  # An optional FI artifact must not change the settlement outcome.
+            # Explicit opt-in diagnostic for a legitimate next run. Preserving
+            # terminal outcome first ensures capture never creates a replay.
+            diagnostic=config.get("captureKo8gDetail") is True and config.get("captureKo8gDetailJobId") == raw["id"]
+            if diagnostic or exact_detail_layout is not None:
+                write_once(args.work/"result.json", {k: v for k, v in report.items() if k != "artifacts"})
+                report_persisted = True
+                capture_with_deadline(args.work, profile, raw["id"], manifest, exact_detail_layout, diagnostic)
             # Evidence is written already. A navigation error must not cause a second Execute.
             try:
                 sap.command("/n")
@@ -100,7 +114,8 @@ def run(args):
         if (args.work/"posting-permit.json").exists() and report["status"]=="HELD":
             report["status"]="ACTUAL_UNVERIFIED"
         report.pop("artifacts",None)
-        write_once(args.work/"result.json",report)
+        if not report_persisted:
+            write_once(args.work/"result.json",report)
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)

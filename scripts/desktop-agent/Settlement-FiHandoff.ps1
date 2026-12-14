@@ -31,12 +31,25 @@ function Complete-SigSettlementWithOptionalFi {
      $Manifest -cmatch '^[a-f0-9]{64}$' -and $ExactReader['jobId'] -ceq $JobId -and
      $ExactReader['manifest'] -ceq $Manifest -and $ExactReader['company'] -ceq $Result.company -and
      $ExactReader['year'] -eq $Result.year -and $ExactReader['period'] -eq $Result.period -and
-     $ExactReader['provenance'] -cin @('EXACT_KO8G_EXECUTION','SAP_EXCLUSIVE_SCOPE','UNVERIFIED') -and
+     $ExactReader['provenance'] -cin @('EXACT_KO8G_EXECUTION','UNVERIFIED') -and
      $ExactReader['report'] -is [scriptblock]){
   $eligible=$true
   $body.requestFiEvidence=$true
  }
- # The authoritative result no longer depends on the following supplement.
+ # Prefer one final payload. A bounded, read-only reader must first verify
+ # all input orders. If it cannot, preserve posting and use the same-job supplement.
+ $prefetched=$null
+ if($eligible -and $ExactReader['provenance'] -ceq 'EXACT_KO8G_EXECUTION'){
+  try{
+   $prefetched=& $ExactReader['report']
+   if($prefetched -and $prefetched.rows -is [array] -and
+      $prefetched.rows.Count -eq [int]$Result.orders -and
+      @($prefetched.rows | Where-Object {$_.status -cnotin @('FI_LINKED','CO_ONLY')}).Count -eq 0){
+    $body.combinedReport=@{manifest=$Manifest;orderIds=$ids.ToArray();fiEvidence=$prefetched}
+   }
+  }catch{}
+ }
+ # Persist the posting outcome even when the FI reader could not verify it.
  $ack=& $SendActual $body
  if(-not $eligible -or $null -eq $ack -or $ack.status -cne 'DONE'){return $ack}
  $receipt=$null
@@ -46,7 +59,7 @@ function Complete-SigSettlementWithOptionalFi {
  try{
   # Reader protocol contract: only external read-only process, hard own-process
   # timeout and zero queue/agent/SAP-process changes on timeout.
-  $evidence=& $ExactReader['report']
+  $evidence=if($ExactReader['provenance'] -ceq 'EXACT_KO8G_EXECUTION'){$prefetched}else{& $ExactReader['report']}
   if($null -eq $evidence -or $evidence.rows -isnot [array] -or
      $evidence.rows.Count -gt [int]$Result.orders){return $ack}
   if($ExactReader['provenance'] -ceq 'UNVERIFIED' -and
@@ -58,7 +71,7 @@ function Complete-SigSettlementWithOptionalFi {
 
 function Get-SigSettlementFiReader {
  param([string]$ScopePath,[string]$JobId,[string]$Manifest,[hashtable]$Result,
-       [string]$PythonExe,[string]$ProfilePath,[string]$WorkerPath)
+       [string]$PythonExe,[string]$ProfilePath,[string]$WorkerPath,[scriptblock]$PresencePulse)
  if(-not (Test-Path -LiteralPath $ScopePath -PathType Leaf)){return}
  $s=Get-Content -LiteralPath $ScopePath -Raw | ConvertFrom-Json -AsHashtable
  if(-not $s -or $s.jobId -cne $JobId -or $s.manifest -cne $Manifest -or
@@ -82,7 +95,13 @@ function Get-SigSettlementFiReader {
    try {
     $out=$worker.StandardOutput.ReadToEndAsync()
     $null=$worker.StandardError.ReadToEndAsync()
-    if(-not $worker.WaitForExit(60000)){$worker.Kill();$null=$worker.WaitForExit(3000);return @{rows=$rows}}
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    while(-not $worker.HasExited -and $clock.ElapsedMilliseconds -lt 60000){
+     if($PresencePulse -and $clock.ElapsedMilliseconds -lt 55000){try{$null=& $PresencePulse}catch{}}  # Status only; failure never blocks financial completion.
+     $wait=[Math]::Min(8000,[Math]::Max(0,60000-$clock.ElapsedMilliseconds))
+     if($worker.WaitForExit([int]$wait)){break}
+    }
+    if(-not $worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(3000);return @{rows=$rows}}
     if($worker.ExitCode -ne 0){return @{rows=$rows}}
     return ($out.GetAwaiter().GetResult() | ConvertFrom-Json -AsHashtable)
    }finally{$worker.Dispose()}

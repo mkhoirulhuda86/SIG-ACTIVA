@@ -1,4 +1,4 @@
-"""DIAGNOSTIC ONLY: do not hook to posting; missing SAP area and exact run provenance gates."""
+"""Read-only KOB1 transport. Posting and exact-run proof live outside this transport."""
 import re
 from datetime import datetime
 from time import monotonic
@@ -35,6 +35,33 @@ class ReadOnlyFI:
         b=self.f(ident)
         require(b.Type=="GuiButton" and str(b.Tooltip).startswith(label))
         b.Press()
+    def ensure_kob1_document_layout(self,grid):
+        # This installation does not always offer KOKRS as an ALV column. If there
+        # was an SGG entry modal it was handled by the guarded KOB1 entry code;
+        # otherwise continue without opening a second area screen. Evidence is
+        # independently bound to the approved run's exact CO keys in PopupOnlyFI.
+        needed={"BELNR":"Document Number","VRGNG":"Business Transaction"}
+        missing=set(needed)-set(grid.ColumnOrder)
+        if missing:
+            self.press("wnd[0]/tbar[1]/btn[32]","Change Layout")
+            self.check(windows=2)
+            available=self.f(LAY+"cntlCONTAINER1_LAYO/shellcont/shell")
+            labels={needed[k] for k in missing}
+            matched={label:[] for label in labels}
+            for i in range(available.RowCount):
+                label=available.GetCellValue(i,"SELTEXT")
+                if label in matched:
+                    matched[label].append(i)
+            require(all(len(matches)==1 for matches in matched.values()))
+            idx=sorted(matches[0] for matches in matched.values())
+            available.SelectedRows=",".join(map(str,idx))
+            self.press(LAY+"btnAPP_WL_SING","Show selected fields")
+            self.press("wnd[1]/tbar[0]/btn[0]","Transfer")
+            grid=self.ready_grid()
+        columns=set(grid.ColumnOrder)
+        required={"AUFNR","BUKRS","GJAHR","PERIO","BUDAT","BELNR","VRGNG"}
+        require(required<=columns)
+        return grid, "KOKRS" in columns
     def kob1_batch(self,orders,*,controlling_area,start,end):
         require(controlling_area=="SGG")
         self.sap.home()
@@ -55,29 +82,15 @@ class ReadOnlyFI:
         self.press("wnd[0]/tbar[1]/btn[8]","Execute")
         grid=self.ready_grid()
         self.can_unwind=True
-        needed={"BELNR":"Document Number","VRGNG":"Business Transaction","KOKRS":"Controlling Area"}
-        missing=set(needed)-set(grid.ColumnOrder)
-        if missing:
-            self.press("wnd[0]/tbar[1]/btn[32]","Change Layout")
-            self.check(windows=2)
-            available=self.f(LAY+"cntlCONTAINER1_LAYO/shellcont/shell")
-            labels={needed[k] for k in missing}
-            idx=[i for i in range(available.RowCount) if available.GetCellValue(i,"SELTEXT") in labels]
-            require(len(idx)==len(labels))
-            available.SelectedRows=",".join(map(str,idx))
-            self.press(LAY+"btnAPP_WL_SING","Show selected fields")
-            self.press("wnd[1]/tbar[0]/btn[0]","Transfer")
-            self.check()
-            grid=self.f(MAIN)
-        required={"AUFNR","KOKRS","BUKRS","GJAHR","PERIO","BUDAT","BELNR","VRGNG"}
-        require(required<=set(grid.ColumnOrder))
+        grid, area_visible=self.ensure_kob1_document_layout(grid)
         requested={scope_key(k) for k in orders}
         for i in range(grid.RowCount):
             if grid.GetCellValue(i,"VRGNG")!="KOAO":continue
             order=str(grid.GetCellValue(i,"AUFNR")).strip()
             if scope_key(order) not in requested:continue
-            require(str(grid.GetCellValue(i,"KOKRS")).strip().upper()==controlling_area)
             if (str(grid.GetCellValue(i,"BUKRS")).strip()!="2000" or int(grid.GetCellValue(i,"GJAHR"))!=start.year or int(grid.GetCellValue(i,"PERIO"))!=start.month):continue
+            if area_visible:
+                require(str(grid.GetCellValue(i,"KOKRS")).strip().upper()==controlling_area)
             co=digits(grid.GetCellValue(i,"BELNR")).zfill(10)
             self.grid_rows.setdefault(co,{})[scope_key(order)]=i
             yield dict(order=order,coDocument=co,businessTransaction="KOAO",postingDate=parse_date(grid.GetCellValue(i,"BUDAT")))

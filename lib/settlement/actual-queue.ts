@@ -208,10 +208,25 @@ export async function permitPosting(cfg:ActualConfig,id:string,lease:string,mani
   if(!row) throw new AgentError('Izin eksekusi tidak aktif atau sudah diberikan. Jangan mengulang posting.',409);
   return {id:row.id,authorized:true};
 }
-export async function finishActual(cfg:ActualConfig,id:string,lease:string,result:unknown,requestFiEvidence=false){
+function verifiedCombinedFi(row:Row & {manifestHash?:string|null},packet:unknown,exceptionOrders:readonly string[]) {
+  if(!packet||typeof packet!=='object'||Array.isArray(packet)||!row.preparedOrderCount||!row.manifestHash)return undefined;
+  const {manifest,orderIds,fiEvidence}=packet as Record<string,unknown>;
+  if(manifest!==row.manifestHash||!Array.isArray(orderIds)||orderIds.length!==row.preparedOrderCount||
+    !orderIds.every(v=>typeof v==='string'&&/^\d{1,12}$/.test(v)&&/[1-9]/.test(v)))return undefined;
+  const numericOrders=orderIds.map(Number).sort((a,b)=>a-b);
+  const orderSet=new Set(numericOrders);
+  const digest=sha(JSON.stringify({orders:numericOrders,scope:{company:row.company,mode:'ACTUAL_RUN',period:row.period,year:row.year}}));
+  if(orderSet.size!==row.preparedOrderCount||digest!==manifest||exceptionOrders.some(order=>!orderSet.has(Number(order))))return undefined;
+  const evidence=normalizeFiEvidence(row,fiEvidence,row.preparedOrderCount);
+  if(!evidence||evidence.rows.length!==row.preparedOrderCount||
+     evidence.rows.some(r=>r.status==='UNVERIFIED'||!orderSet.has(Number(r.order))))return undefined;
+  return evidence;
+}
+
+export async function finishActual(cfg:ActualConfig,id:string,lease:string,result:unknown,requestFiEvidence=false,combinedReport?:unknown){
   if(!validId(id)||!validHash(lease))throw new AgentError('Job atau lease tidak valid.',400);
   return prisma.$transaction(async tx=>{
-    const [row]=await tx.$queryRaw<Row[]>`SELECT id,company,year,period,status,"preparedOrderCount","postingGrantedAt"
+    const [row]=await tx.$queryRaw<(Row & {manifestHash:string|null})[]>`SELECT id,company,year,period,status,"preparedOrderCount","postingGrantedAt","manifestHash"
       FROM public."SettlementActualJob" WHERE id=${id}::uuid AND "deviceId"=${cfg.deviceId}
         AND status IN ('RUNNING','POSTING') AND "leaseHash"=${sha(lease)} AND "leaseUntil">now() FOR UPDATE`;
     if(!row)throw new AgentError('Lease tidak aktif. Periksa SAP sebelum tindakan lain.',409);
@@ -219,11 +234,13 @@ export async function finishActual(cfg:ActualConfig,id:string,lease:string,resul
     try {out=actualSummary(row,result,row.status==='POSTING'?row.preparedOrderCount:null);}
     catch {throw new AgentError('Hasil tidak sesuai job atau izin posting.',400);}
     const status=out.status==='ACTUAL_UNVERIFIED'?'UNVERIFIED':'DONE';
-    const receipt=requestFiEvidence&&row.status==='POSTING'&&
-      (out.status==='ACTUAL_COMPLETED'||out.status==='ACTUAL_EXCEPTION')?secret():undefined;
+    const reportable=row.status==='POSTING'&&(out.status==='ACTUAL_COMPLETED'||out.status==='ACTUAL_EXCEPTION');
+    const combined=reportable?verifiedCombinedFi(row,combinedReport,out.exceptionOrders):undefined;
+    const receipt=!combined&&requestFiEvidence&&reportable?secret():undefined;
     const persisted={...out};
-    // Document numbers may enter durable history only through the manifest-checked supplement.
+    // Never trust result.fiEvidence. A complete report must match the stored posting manifest.
     delete persisted.fiEvidence;
+    if(combined)persisted.fiEvidence=combined;
     const stored=receipt?{...persisted,fiReceiptHash:sha(receipt),fiRetryAttempts:0,fiRetryPending:true}:persisted;
     await tx.$executeRaw`UPDATE public."SettlementActualJob" SET status=${status},result=${JSON.stringify(stored)}::jsonb,
       "leaseHash"=NULL,"leaseUntil"=NULL,"updatedAt"=now() WHERE id=${id}::uuid`;

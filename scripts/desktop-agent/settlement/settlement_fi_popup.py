@@ -7,6 +7,9 @@ def parse_popup_rows(raw_rows, expected_co):
     for label,value in raw_rows:
         kind=str(label).strip().casefold()
         if kind not in {"accounting document","controlling document"}:
+            # An unfamiliar real document row makes this snapshot incomplete.
+            # Never conclude CO_ONLY from a localized/unrecognized FI label.
+            require(not str(value).strip())
             continue
         number=digits(value)
         require(len(number)==10)
@@ -17,6 +20,20 @@ def parse_popup_rows(raw_rows, expected_co):
                           "company":None,"fiscalYear":None})
     require(controlling=={expected_co})
     return [{"kind":"CO","number":expected_co}]+typed
+
+def require_current_kob1_row(grid,index,order,co_document,company,year,period):
+    # Grid selection may have changed after the scoped list read. Recheck the
+    # exact sender, fiscal scope and CO document on the current live row.
+    columns=set(grid.ColumnOrder)
+    require({"AUFNR","BUKRS","GJAHR","PERIO","BELNR","VRGNG","BUDAT"}<=columns)
+    require(0<=index<grid.RowCount)
+    cell=lambda key: str(grid.GetCellValue(index,key)).strip()
+    require(cell("VRGNG")=="KOAO" and digits(cell("BELNR")).zfill(10)==co_document and
+            scope_key(cell("AUFNR"))==scope_key(order) and cell("BUKRS")==company and
+            int(cell("GJAHR"))==year and int(cell("PERIO"))==period)
+    if "KOKRS" in columns:
+        require(cell("KOKRS").upper()=="SGG")
+
 
 class PopupOnlyFI(ReadOnlyFI):
     def __init__(self,sap,*,exact_co_scope=None,historical_count_only=False,timeout=45):
@@ -33,13 +50,13 @@ class PopupOnlyFI(ReadOnlyFI):
                                "orders":frozenset(scope_key(x) for x in orders)})
         grid=self.ready_grid()
         index=self.grid_rows[co_document][scope_key(orders[0])]
-        require(grid.GetCellValue(index,"VRGNG")=="KOAO" and digits(grid.GetCellValue(index,"BELNR")).zfill(10)==co_document)
+        require_current_kob1_row(grid,index,orders[0],co_document,company,year,period)
         grid.SetCurrentCell(index,"BELNR")
         grid.SelectedRows=str(index)
         grid.DoubleClickCurrentCell()
         self.check()
         menu=self.f("wnd[0]/mbar/menu[4]/menu[0]")
-        require(str(menu.Text).strip().casefold()=="accounting documents")
+        require(str(menu.Type)=="GuiMenu" and str(menu.Text).strip().casefold()=="accounting documents")
         menu.Select()
         popup=self.ready_grid(POP,windows=2)
         require({"OTEXT","DOCNR"}<=set(popup.ColumnOrder))

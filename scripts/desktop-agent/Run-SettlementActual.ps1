@@ -17,6 +17,25 @@ if(-not(Test-Path -LiteralPath $WorkRoot -PathType Container)){throw 'Create ded
 $profile=Get-Content -LiteralPath $cfg.sapProfile -Raw|ConvertFrom-Json
 $adapter=Join-Path $PSScriptRoot 'settlement\settlement_actual_adapter.py'
 $endpoint=[Uri]::new($BaseUrl,'/api/settlement-actual/agent')
+function Send-SettlementPresence([Uri]$presenceUri,[string]$deviceToken,[string]$presenceFile) {
+ $contact=$null
+ try{
+  $response=Invoke-RestMethod -Method Post -Uri $presenceUri -Headers @{Authorization=('Bearer '+$deviceToken)} -MaximumRedirection 0 -TimeoutSec 4 -ContentType 'application/json' -Body '{"protocol":1,"action":"heartbeat","state":"RUNNING"}'
+  if($response.ok -ne $true){throw 'HEARTBEAT_REJECTED'}
+  $contact=[DateTime]::UtcNow.ToString('o')
+ }catch{}
+ try{
+  $status=Get-Content -LiteralPath $presenceFile -Raw | ConvertFrom-Json -AsHashtable
+  $status['updatedUtc']=[DateTime]::UtcNow.ToString('o')
+  $status['sapLoginNeeded']=$false
+  if($contact){$status['state']='RUNNING';$status['lastContactUtc']=$contact}else{$status['state']='DISCONNECTED'}
+  $swap=$presenceFile+'.settlement.tmp'
+  [IO.File]::WriteAllText($swap,(ConvertTo-Json -InputObject $status -Compress))
+  $statusBackup=$presenceFile+'.settlement.bak'
+  [IO.File]::Replace($swap,$presenceFile,$statusBackup,$false)
+  [IO.File]::Delete($statusBackup)
+ }catch{}
+}
 function Send-Actual([hashtable]$payload) {
  $payload.protocol=1
  Invoke-RestMethod -Method Post -Uri $endpoint -Headers @{Authorization=('Bearer '+$token)} -MaximumRedirection 0 -TimeoutSec 15 -ContentType 'application/json; charset=utf-8' -Body (ConvertTo-Json -InputObject $payload -Depth 7 -Compress)
@@ -40,6 +59,14 @@ try{
  if(-not $owns){throw 'SAP worker already active.'}
  $gate=& (Join-Path $PSScriptRoot 'Ensure-SapSession.ps1') -Connection $profile.connection -System $profile.system -Client $profile.client -SapUser $profile.sapUser -TimeoutSeconds 10
  if($gate -ne 'SAP_READY'){throw 'SAP session not ready.'}
+ # Parent agent holds the shared mutex until this script returns. Standalone runs do not publish its status.
+ $presenceFile=Get-Variable -Name statusPath -Scope 1 -ValueOnly -ErrorAction SilentlyContinue
+ $presenceUri=[Uri]::new($BaseUrl,'/api/desktop-agent')
+ $presencePulse=$null
+ if($presenceFile){
+  $presenceCommand=Get-Command Send-SettlementPresence -CommandType Function -ErrorAction Stop
+  $presencePulse={& $presenceCommand $presenceUri $token $presenceFile}.GetNewClosure()
+ }
  $job=(Send-Actual @{action='poll';state='READY'}).job
  if($null -eq $job){
   # This branch cannot launch the actual adapter or request an SAP posting grant.
@@ -55,8 +82,9 @@ try{
   }
   $oldWork=Join-Path $WorkRoot $verify.id
   $recheckScope=@{company=$verify.company;year=$verify.year;period=$verify.period;orders=$verify.orderCount}
-  $reader=Get-SigSettlementFiReader -ScopePath (Join-Path $oldWork 'fi-scope.private.json') -JobId $verify.id -Manifest $verify.manifest -Result $recheckScope `
-    -PythonExe $cfg.pythonExe -ProfilePath $cfg.sapProfile -WorkerPath (Join-Path $PSScriptRoot 'settlement\settlement_fi_job.py')
+  $exactScope=Join-Path $oldWork 'fi-exact-scope.private.json'
+  $reader=Get-SigSettlementFiReader -ScopePath $exactScope -JobId $verify.id -Manifest $verify.manifest -Result $recheckScope `
+    -PythonExe $cfg.pythonExe -ProfilePath $cfg.sapProfile -WorkerPath (Join-Path $PSScriptRoot 'settlement\settlement_fi_job.py') -PresencePulse $presencePulse
   if($reader -and $reader['provenance'] -ceq 'EXACT_KO8G_EXECUTION'){
    $evidence=& $reader['report']
    if($evidence -and $evidence.rows -is [array]){
@@ -77,10 +105,15 @@ try{
  foreach($arg in @('-B',$adapter,'--request',$reqPath,'--config',$Config,'--work',$dir)){$launch.ArgumentList.Add($arg)}
  $proc=[Diagnostics.Process]::Start($launch)
  $timer=[Diagnostics.Stopwatch]::StartNew()
+ $nextSettlementHeartbeat=0.0
  $attemptedGrant=$false;$grantCount=$null;$grantManifest=$null
  try {
   do {
    if($proc.HasExited){break}
+   if($presenceFile -and $timer.Elapsed.TotalSeconds -ge $nextSettlementHeartbeat){
+    Send-SettlementPresence $presenceUri $token $presenceFile
+    $nextSettlementHeartbeat=$timer.Elapsed.TotalSeconds+12
+   }
    if(-not $attemptedGrant){
     $ready=Join-Path $dir 'posting-ready.json'
     if(Test-Path -LiteralPath $ready) {
@@ -119,8 +152,10 @@ try{
   $reader=$null
   try {
    if($grantManifest -and $result.status -cin @('ACTUAL_COMPLETED','ACTUAL_EXCEPTION')){
-    $reader=Get-SigSettlementFiReader -ScopePath (Join-Path $dir 'fi-scope.private.json') -JobId $job.id -Manifest $grantManifest -Result $result `
-      -PythonExe $cfg.pythonExe -ProfilePath $cfg.sapProfile -WorkerPath (Join-Path $PSScriptRoot 'settlement\settlement_fi_job.py')
+    $scopePath=Join-Path $dir 'fi-exact-scope.private.json'
+    if(-not (Test-Path -LiteralPath $scopePath -PathType Leaf)){$scopePath=Join-Path $dir 'fi-scope.private.json'}
+    $reader=Get-SigSettlementFiReader -ScopePath $scopePath -JobId $job.id -Manifest $grantManifest -Result $result `
+      -PythonExe $cfg.pythonExe -ProfilePath $cfg.sapProfile -WorkerPath (Join-Path $PSScriptRoot 'settlement\settlement_fi_job.py') -PresencePulse $presencePulse
    }
   }catch{Write-Warning 'FI scope unavailable; still saving the settlement result.'}
   $ack=Complete-SigSettlementWithOptionalFi -SendActual {param($body) Send-Actual $body} -JobId $job.id -Lease $job.lease -Result $result -Manifest $grantManifest -ExactReader $reader

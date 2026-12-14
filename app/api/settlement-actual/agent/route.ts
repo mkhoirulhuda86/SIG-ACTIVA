@@ -20,7 +20,7 @@ export async function POST(req:NextRequest){
     if(typeof b.jobId!=='string'||typeof b.lease!=='string')throw new AgentError('Job dan lease wajib diisi.',400);
     if(b.action==='authorize' && typeof b.manifest==='string' && typeof b.orderCount==='number')
       return reply(await permitPosting(cfg,b.jobId,b.lease,b.manifest,b.orderCount));
-    if(b.action==='complete') return reply(await finishActual(cfg,b.jobId,b.lease,b.result,b.requestFiEvidence===true));
+    if(b.action==='complete') return reply(await finishActual(cfg,b.jobId,b.lease,b.result,b.requestFiEvidence===true,b.combinedReport));
     throw new AgentError('Aksi tidak sah.',400);
   }catch(e){return fail(e);}
 }

@@ -176,6 +176,9 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
         <tbody className="divide-y divide-slate-100">
           {data.jobs.map(j=>{
             const reportable=j.result&&(j.result.status==='ACTUAL_COMPLETED'||j.result.status==='ACTUAL_EXCEPTION');
+            const fiPending=!!reportable&&((j.result?.orders??0)>0)&&
+              ((j.result?.fiEvidence?.rows.length??0)!==j.result?.orders||
+              j.result?.fiEvidence?.rows.some(row=>row.status==='UNVERIFIED')===true);
             const device=data.devices.find(candidate=>candidate.id===j.deviceId);
             return <tr key={j.id}>
             <td className="whitespace-nowrap px-3 py-2 font-medium">{String(j.period).padStart(2,'0')}/{j.year}</td>
@@ -187,6 +190,7 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
             <td className="px-3 py-0.5">
               {j.result ? <div className="flex items-center gap-1.5 whitespace-nowrap">
                 <span>{label[j.result.status]||j.result.status}</span>
+                {fiPending&&<span className="text-amber-900">FI belum terverifikasi</span>}
                 {reportable&&j.result?<><span aria-hidden="true">·</span><FiDocumentDetails result={j.result} company={j.company}
                   year={j.year} period={j.period} jobId={j.id} canRecheck={j.fiRecheckAvailable===true&&device?.revokedAt===null}/></>:
                   j.result.orders!==null&&<span>· {j.result.orders} order dari KOC4</span>}</div> :

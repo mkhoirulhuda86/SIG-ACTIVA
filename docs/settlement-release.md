@@ -57,3 +57,35 @@ Simpan hasil final KO8G sebelum pembacaan FI. Bila agen mempunyai bukti yang men
 - Nilai jumlah order di Catatan membuka tabel yang sama tanpa menambah baris histori. Tampilan tetap memakai pola tabel padat dan detail sesuai UI/UX Pro Max 4/3/7 serta palet SIG.
 - `Lengkapi dokumen FI` hanya meminta verifikasi pada job selesai, perangkat asli dan manifest tersimpan; tidak memberi izin posting dan tidak membuat job KO8G baru. Batas waktu 48 jam dan maksimum tiga percobaan otomatis tetap berlaku.
 - Setelah agen mengirim manifest yang cocok, order tanpa FI ditampilkan sebagai belum terverifikasi. Histori lama yang tidak menyimpan daftar order tidak diperkirakan dari jumlahnya. Dokumen FI hanya dicatat apabila ada bukti hubungan dengan eksekusi yang sama.
+
+### Kandidat laporan akhir dalam satu pengiriman
+Kandidat membawa hasil KO8G serta semua FI terverifikasi ke `complete` yang sama. Server memvalidasi daftar order terhadap manifest posting yang tersimpan dan menulis hasil beserta FI secara atomik. Jika verifikasi gagal, status posting tetap tercatat, tanpa posting ulang. Kandidat menangkap Detail Lists dari layar hasil KO8G secara read-only; bentuk detail ECC dan tautan FI dari run aktual belum tervalidasi. Jangan mengaktifkan jalur ini secara produksi hingga ada bukti SAP aktual.
+
+The candidate is based on the #70 Settlement/FI runtime. A Windows rollout must
+retain the already-installed production RUNNING/READY heartbeat blocks; do not
+replace the installed worker wholesale. The optional local adapter config
+`captureKo8gDetail: true` is diagnostic only and is disabled by default. Enable
+only for one approved qualifying KO8G run with `captureKo8gDetailJobId` set to
+that exact job UUID; reset the flag immediately afterward. If the captured
+view opens a modal, the worker deliberately does not dismiss it; an operator
+may need to return SAP to Easy Access before another automation. The same-run Basic List fingerprint,
+job and manifest are checked before navigating. Capture is isolated/bounded to
+12 seconds and persists original posting status first. Any output is private on
+the PC and must be inspected before implementing a typed SAP provenance
+producer. No captured field is accepted as verified FI by this candidate.
+
+The exact CO producer ships with **no SAP mapping**. A reviewed local
+`ko8gReviewedDetail` envelope must supply a canonical SHA-256-pinned mapping of
+the same-run KO8G Detail Lists view: transaction, program, dynpro number, window,
+exact title, unique grid path, technical sender-order column and authoritative
+CO document column, with their exact displayed titles. Review must establish
+that the map is the current run's sender-to-CO-doc relationship, not a generic
+document/key, receiver row, accounting document number, or list of historical
+postings. Do not supply a mapping until a real approved capture shows that
+relationship. A valid layout may return a uniquely typed subset, leaving other
+orders pending; repeated senders or shared CO keys are rejected entirely until
+a real layout establishes rules for those cardinalities. The typed KOB1 popup
+preserves multiple FI documents for one CO. An unknown populated popup document
+type is not evidence that no FI exists. Never use timestamps alone or silently
+replay settlement to fill an incomplete FI report. Synthetic fixtures are not
+SAP layout evidence.
