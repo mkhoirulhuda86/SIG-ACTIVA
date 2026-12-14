@@ -1,0 +1,55 @@
+# Load into the settlement runner. Nothing runs at import time.
+function Complete-SigSettlementWithOptionalFi {
+ [CmdletBinding()]
+ param(
+  [Parameter(Mandatory)][scriptblock]$SendActual,
+  [Parameter(Mandatory)][string]$JobId,
+  [Parameter(Mandatory)][string]$Lease,
+  [Parameter(Mandatory)][hashtable]$Result,
+  [string]$Manifest,
+  [hashtable]$ExactReader
+ )
+ $body=@{action='complete';jobId=$JobId;lease=$Lease;result=$Result}
+ # ExactReader must come from a trusted actual adapter that verified a current
+ # KO8G document key, or an independent exclusive SAP-side scope snapshot.
+ # Current shipping actual adapter does not emit this proof. Do not synthesize.
+ $eligible=$false
+ $ids=[Collections.Generic.List[string]]::new()
+ $idsValid=$false
+ if($ExactReader -and $ExactReader['orderIds'] -is [array] -and
+    $ExactReader['orderIds'].Count -gt 0 -and $ExactReader['orderIds'].Count -eq [int]$Result.orders){
+  $seen=[Collections.Generic.HashSet[string]]::new()
+  $idsValid=$true
+  foreach($id in $ExactReader['orderIds']){
+   if($id -isnot [string] -or $id -cnotmatch '^[0-9]{1,12}$' -or
+      $id -notmatch '[1-9]' -or
+      -not $seen.Add($id.TrimStart('0'))){$idsValid=$false;break}
+   $ids.Add($id)
+  }
+ }
+ if($idsValid -and $ExactReader -and $Result.status -ceq 'ACTUAL_COMPLETED' -and
+     $Manifest -cmatch '^[a-f0-9]{64}$' -and $ExactReader['jobId'] -ceq $JobId -and
+     $ExactReader['manifest'] -ceq $Manifest -and $ExactReader['company'] -ceq $Result.company -and
+     $ExactReader['year'] -eq $Result.year -and $ExactReader['period'] -eq $Result.period -and
+     $ExactReader['provenance'] -cin @('EXACT_KO8G_EXECUTION','SAP_EXCLUSIVE_SCOPE') -and
+     $ExactReader['report'] -is [scriptblock]){
+  $eligible=$true
+  $body.requestFiEvidence=$true
+ }
+ # The authoritative result no longer depends on the following supplement.
+ $ack=& $SendActual $body
+ if(-not $eligible -or $null -eq $ack -or $ack.status -cne 'DONE'){return $ack}
+ $receipt=$null
+ if($ack -is [Collections.IDictionary]){$receipt=$ack['fiReceipt']}
+ elseif($ack.PSObject.Properties['fiReceipt']){$receipt=$ack.fiReceipt}
+ if($receipt -isnot [string] -or $receipt -cnotmatch '^[a-f0-9]{64}$'){return $ack}
+ try{
+  # Reader protocol contract: only external read-only process, hard own-process
+  # timeout and zero queue/agent/SAP-process changes on timeout.
+  $evidence=& $ExactReader['report']
+  if($null -eq $evidence -or $evidence.rows -isnot [array] -or
+     $evidence.rows.Count -gt [int]$Result.orders){return $ack}
+  $null=& $SendActual @{protocol=1;action='fiEvidence';jobId=$JobId;manifest=$Manifest;fiReceipt=$receipt;orderIds=$ids.ToArray();fiEvidence=$evidence}
+ }catch{Write-Warning 'Supplemental FI evidence unavailable; actual settlement status is unchanged.'}
+ return $ack
+}

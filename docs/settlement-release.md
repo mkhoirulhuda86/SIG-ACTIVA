@@ -36,3 +36,13 @@ SETTLEMENT_SCHEDULE_UI_ENABLED menampilkan panel yang tidak memposting. SETTLEME
 Flag dispatch hanya aktif ketika `SETTLEMENT_SCHEDULE_DISPATCH_ENABLED=1` persis, sesudah filter Production, database, perangkat utama, dan company 2000 lulus. Biarkan flag kosong dan kontrol jadwal tetap Pause saat rilis kode awal. Perangkat tambahan hanya boleh menerima job manual; tidak mengambil jadwal. Tidak ada perubahan SQL atau backfill dalam patch ini.
 
 Sebelum aktivasi: verifikasi bukti KO8G/FI untuk pilot manual, eksekutor dan jam yang disetujui. Lalu verifikasi satu job Cron Supabase dan pemulihan dengan Pause. Jangan gunakan data Production untuk pengujian tulis. Bila cron belum dipasang, Resume saja tidak mengirim job.
+
+### Laporan dokumen FI
+
+Riwayat Production Run menampilkan jumlah order dari hasil KO8G. Bukti FI opsional berada pada hasil job yang sama; setiap order menyimpan nomor FI (string 10 digit, termasuk nol awal), company code, tahun fiskal, dan status verifikasi. Job lama atau order yang belum diperiksa tidak diklaim gagal posting. Bukti yang tidak valid tidak mengganti status penyelesaian KO8G.
+
+Desktop Agent menggunakan daftar order dari KOC4 untuk satu tarikan KOB1 (Paste from Clipboard), lalu menyaring transaksi settlement KOAO. Nomor CO dari KOB1 bukan FI. Cocokkan dokumen unik lewat Previous settlements dan Accounting documents dengan company, tahun, periode, serta dokumen CO dari hasil KOB1. Hanya simpan nomor yang SAP identifikasi sebagai dokumen FI; gunakan status CO saja hanya jika SAP mengonfirmasi daftar dokumen tertaut tanpa FI. Kegagalan baca bukan alasan menjalankan ulang KO8G. Jangan unggah laporan SAP mentah atau mengubah jadwal untuk menguji fitur ini.
+
+Jika daftar Accounting Documents langsung menampilkan FI yang benar-benar tertaut, tidak perlu membuka FB03 per baris. Riwayat menandai sumber daftar tersebut; metadata header FI yang tidak terlihat tidak disimpulkan dari order atau job.
+
+Simpan hasil final KO8G sebelum pembacaan FI. Bila agen mempunyai bukti yang mengikat dokumen ke eksekusi tersebut, agen meminta tanda terima laporan FI pada konfirmasi selesai. Tanda terima hanya berlaku satu kali, selama 10 menit, untuk perangkat, job, dan manifest yang sama. Pelaporan FI menambahkan data pada hasil job yang sudah selesai; kegagalan baca atau kirim tidak mengubah status KO8G ataupun membuka kembali izin posting. Penambahan ini tidak memerlukan migrasi.

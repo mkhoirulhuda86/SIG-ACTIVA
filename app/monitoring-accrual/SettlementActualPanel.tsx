@@ -2,13 +2,32 @@
 import {useEffect,useState} from 'react';
 import DesktopAgentDevicePicker from '@/components/DesktopAgentDevicePicker';
 import { hasSelectedAgentDevice,type SelectableAgentDevice } from '@/lib/desktop-agent/device-picker';
+import type {SettlementFiEvidence} from '@/lib/settlement/actual-result';
 type Scope={company:string;year:number;period:number;deviceId:string};
-type Job=Scope&{id:string;status:string;source?:string;createdAt?:string;result?:{status:string;orders:number|null;exceptionOrders:string[];reason?:string}};
+type Job=Scope&{id:string;status:string;source?:string;createdAt?:string;result?:{status:string;orders:number|null;exceptionOrders:string[];reason?:string;fiEvidence?:SettlementFiEvidence}};
 type Actual={postingEnabled:boolean;defaultDeviceId:string;companies:string[];devices:SelectableAgentDevice[];jobs:Job[]};
 const label:Record<string,string>={QUEUED:'Antrean',RUNNING:'Berjalan',POSTING:'Izin posting diberikan',DONE:'Hasil diterima',EXPIRED:'Kedaluwarsa tanpa posting',UNVERIFIED:'Perlu verifikasi SAP',HELD:'Ditahan sebelum posting',NO_ORDERS:'Tidak ada order',ACTUAL_COMPLETED:'KO8G selesai',ACTUAL_EXCEPTION:'Ada exception',ACTUAL_UNVERIFIED:'Posting belum terverifikasi'};
 function when(value?:string){
   const time=value?new Date(value):null;
   return time&&Number.isFinite(time.valueOf())?new Intl.DateTimeFormat('id-ID',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Jakarta'}).format(time):'–';
+}
+export function FiDocumentDetails({result}:{result:NonNullable<Job['result']>}){
+ const rows=result.fiEvidence?.rows??[];
+ const checked=rows.filter(row=>row.status!=='UNVERIFIED').length;
+ const total=result.orders??0;
+ if(!rows.length)return <p className="text-slate-600">Nomor FI belum terverifikasi.</p>;
+ return <details className="mt-1">
+   <summary className="cursor-pointer rounded font-medium text-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">Dokumen FI · {checked}/{total} order diverifikasi</summary>
+   <ul className="mt-2 space-y-2">
+     {rows.map(row=><li key={row.order}>
+       <span className="font-medium">Order {row.order.replace(/^0+/,'')}</span>{': '}
+       {row.status==='FI_LINKED'?row.documents.map(doc=>doc.number).join(', ')
+       :row.status==='CO_ONLY'?'Tidak ada FI tertaut pada dokumen CO':'Belum terverifikasi'}
+       {row.documents.some(doc=>doc.source==='ACCOUNTING_DOCUMENTS')&&<span className="block text-slate-600">Tertaut di Accounting Documents</span>}
+     </li>)}
+   </ul>
+   {rows.length<total&&<p className="mt-2 text-slate-600">{total-rows.length} order lainnya belum terverifikasi.</p>}
+ </details>;
 }
 export default function SettlementActualPanel({open,year,period}:{open:boolean;year:string;period:string}){
  const [data,setData]=useState<Actual|null>(null);
@@ -98,7 +117,8 @@ export default function SettlementActualPanel({open,year,period}:{open:boolean;y
             <td className="min-w-40 px-3 py-2">
               {j.result ? <><p>{label[j.result.status]||j.result.status}{j.result.orders!==null?' · '+j.result.orders+' order':''}</p>
                 {!!j.result.exceptionOrders?.length&&<p className="break-words">Order perlu diperiksa: {j.result.exceptionOrders.join(', ')}</p>}
-                {j.result.status==='ACTUAL_EXCEPTION'&&!j.result.exceptionOrders?.length&&<p>Nomor order belum teridentifikasi. Periksa log SAP.</p>}</> :
+                {j.result.status==='ACTUAL_EXCEPTION'&&!j.result.exceptionOrders?.length&&<p>Nomor order belum teridentifikasi. Periksa log SAP.</p>}
+                {(j.result.status==='ACTUAL_COMPLETED'||j.result.status==='ACTUAL_EXCEPTION')&&<FiDocumentDetails result={j.result}/>}</> :
                 j.status==='QUEUED'?'Menunggu Desktop Agent':j.status==='RUNNING'?'Menyiapkan order SAP':j.status==='POSTING'?'Menunggu hasil SAP':j.status==='UNVERIFIED'?'Cek log SAP sebelum melanjutkan':'–'}
             </td>
           </tr>)}

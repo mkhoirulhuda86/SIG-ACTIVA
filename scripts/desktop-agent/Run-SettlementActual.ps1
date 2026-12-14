@@ -89,6 +89,14 @@ try{
   }
  }
  if($attemptedGrant -and $result.status -in @('HELD','NO_ORDERS')){$result.status='ACTUAL_UNVERIFIED';$result.orders=$grantCount}
- $ack=Send-Actual @{action='complete';jobId=$job.id;lease=$job.lease;result=$result}
+ $fiHandoffPath=Join-Path $PSScriptRoot 'Settlement-FiHandoff.ps1'
+ if(Test-Path -LiteralPath $fiHandoffPath -PathType Leaf){
+  . $fiHandoffPath
+  # Optional reader intentionally unavailable on the current unproven producer.
+  # A later verified adapter may pass ExactReader and current Manifest here.
+  $ack=Complete-SigSettlementWithOptionalFi -SendActual {param($body) Send-Actual $body} -JobId $job.id -Lease $job.lease -Result $result
+ }else{
+  $ack=Send-Actual @{action='complete';jobId=$job.id;lease=$job.lease;result=$result}
+ }
  Write-Output ('Settlement status saved: '+$ack.status)
 }finally{$token=$null;if($owns){$mutex.ReleaseMutex()};$mutex.Dispose()}

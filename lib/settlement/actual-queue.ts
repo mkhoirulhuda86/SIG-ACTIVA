@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/prisma';
 import { AgentError, secret, sha } from '@/lib/hpp/agent-server';
-import { actualSummary } from './actual-result';
+import { actualSummary, normalizeFiEvidence } from './actual-result';
 import { productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
 import {hasActiveSapLogin} from '@/lib/desktop-agent/sap-login-server';
 import { tbState } from '@/lib/cost-structure/agent/tb-queue';
@@ -73,7 +73,7 @@ async function expire(cfg:ActualConfig){
 }
 export async function readActual(cfg:ActualOperatorConfig) {
   await Promise.all(cfg.eligibleDeviceIds.map(deviceId=>expire({...cfg,deviceId})));
-  return prisma.$queryRaw`SELECT id,"deviceId",company,year,period,source,status,result,"createdAt","updatedAt" FROM public."SettlementActualJob"
+  return prisma.$queryRaw`SELECT id,"deviceId",company,year,period,source,status,result - 'fiReceiptHash' AS result,"createdAt","updatedAt" FROM public."SettlementActualJob"
     WHERE "deviceId" IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.eligibleDeviceIds)}::jsonb))
     ORDER BY "createdAt" DESC LIMIT 30`;
 }
@@ -176,7 +176,7 @@ export async function permitPosting(cfg:ActualConfig,id:string,lease:string,mani
   if(!row) throw new AgentError('Izin eksekusi tidak aktif atau sudah diberikan. Jangan mengulang posting.',409);
   return {id:row.id,authorized:true};
 }
-export async function finishActual(cfg:ActualConfig,id:string,lease:string,result:unknown){
+export async function finishActual(cfg:ActualConfig,id:string,lease:string,result:unknown,requestFiEvidence=false){
   if(!validId(id)||!validHash(lease))throw new AgentError('Job atau lease tidak valid.',400);
   return prisma.$transaction(async tx=>{
     const [row]=await tx.$queryRaw<Row[]>`SELECT id,company,year,period,status,"preparedOrderCount","postingGrantedAt"
@@ -187,8 +187,44 @@ export async function finishActual(cfg:ActualConfig,id:string,lease:string,resul
     try {out=actualSummary(row,result,row.status==='POSTING'?row.preparedOrderCount:null);}
     catch {throw new AgentError('Hasil tidak sesuai job atau izin posting.',400);}
     const status=out.status==='ACTUAL_UNVERIFIED'?'UNVERIFIED':'DONE';
-    await tx.$executeRaw`UPDATE public."SettlementActualJob" SET status=${status},result=${JSON.stringify(out)}::jsonb,
+    const receipt=requestFiEvidence&&row.status==='POSTING'&&
+      (out.status==='ACTUAL_COMPLETED'||out.status==='ACTUAL_EXCEPTION')?secret():undefined;
+    const persisted={...out};
+    // Document numbers may enter durable history only through the manifest-checked supplement.
+    delete persisted.fiEvidence;
+    const stored=receipt?{...persisted,fiReceiptHash:sha(receipt)}:persisted;
+    await tx.$executeRaw`UPDATE public."SettlementActualJob" SET status=${status},result=${JSON.stringify(stored)}::jsonb,
       "leaseHash"=NULL,"leaseUntil"=NULL,"updatedAt"=now() WHERE id=${id}::uuid`;
-    return {status};
+    return receipt?{status,fiReceipt:receipt}:{status};
+  });
+}
+
+export async function recordActualFiEvidence(cfg:ActualConfig,id:string,receipt:string,manifest:string,orderIds:unknown,evidence:unknown){
+  if(!validId(id)||!validHash(receipt)||!validHash(manifest))throw new AgentError('Bukti dokumen FI tidak valid.',400);
+  return prisma.$transaction(async tx=>{
+    const [row]=await tx.$queryRaw<Row[]>`SELECT id,company,year,period,status,"preparedOrderCount","postingGrantedAt"
+      FROM public."SettlementActualJob" WHERE id=${id}::uuid AND "deviceId"=${cfg.deviceId}
+      AND status='DONE' AND "manifestHash"=${manifest} AND "postingGrantedAt" IS NOT NULL
+      AND result->>'status' IN ('ACTUAL_COMPLETED','ACTUAL_EXCEPTION')
+      AND result->>'fiReceiptHash'=${sha(receipt)}
+      AND NOT (result ? 'fiEvidence') AND "updatedAt">now()-interval '10 minutes' FOR UPDATE`;
+    if(!row||!cfg.companies.includes(row.company)||!row.preparedOrderCount)
+      throw new AgentError('Akses laporan FI sudah berakhir atau tidak sesuai job.',409);
+    if(!Array.isArray(orderIds)||orderIds.length!==row.preparedOrderCount||
+       !orderIds.every(v=>typeof v==='string'&&/^\d{1,12}$/.test(v)&&/[1-9]/.test(v)))
+      throw new AgentError('Daftar order tidak sesuai manifest Settlement.',400);
+    const numericOrders=orderIds.map(Number).sort((a,b)=>a-b);
+    const orderSet=new Set(numericOrders);
+    // Match the desktop adapter's canonical sorted JSON; retain only evidence rows, not the manifest list.
+    const digest=sha(JSON.stringify({orders:numericOrders,scope:{company:row.company,mode:'ACTUAL_RUN',period:row.period,year:row.year}}));
+    if(orderSet.size!==row.preparedOrderCount||digest!==manifest)
+      throw new AgentError('Daftar order tidak sesuai manifest Settlement.',400);
+    const fiEvidence=normalizeFiEvidence(row,evidence,row.preparedOrderCount);
+    if(!fiEvidence||!fiEvidence.rows.every(r=>orderSet.has(Number(r.order))))
+      throw new AgentError('Data dokumen FI tidak sesuai cakupan job.',400);
+    await tx.$executeRaw`UPDATE public."SettlementActualJob" SET
+      result=(result - 'fiReceiptHash') || ${JSON.stringify({fiEvidence})}::jsonb,
+      "updatedAt"=now() WHERE id=${id}::uuid`;
+    return {status:'RECORDED',orders:fiEvidence.rows.length};
   });
 }
