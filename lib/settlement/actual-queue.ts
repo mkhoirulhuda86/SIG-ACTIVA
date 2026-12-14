@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/prisma';
 import { AgentError, secret, sha } from '@/lib/hpp/agent-server';
-import { actualSummary, mergeFiEvidence, normalizeFiEvidence } from './actual-result';
+import { actualSummary } from './actual-result';
 import { productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
 import {hasActiveSapLogin} from '@/lib/desktop-agent/sap-login-server';
 import { tbState } from '@/lib/cost-structure/agent/tb-queue';
 import { settlementDeviceIds } from './actual-device-policy';
 import type { ActualCompany, ActualScope } from './actual-result';
 
-export type ActualConfig = {deviceId:string; companies:ActualCompany[]; dailyEnabled?:boolean};
+export type ActualConfig = {deviceId:string; companies:ActualCompany[]; dailyEnabled?:boolean; scheduleCompanies?:ActualCompany[]};
 export type ActualOperatorConfig = ActualConfig & {eligibleDeviceIds:string[]};
 type Row = ActualScope & {id:string; status:string; preparedOrderCount:number|null; postingGrantedAt:Date|null};
 type Queryable = Pick<typeof prisma,'$queryRaw'>;
@@ -23,16 +23,10 @@ export async function actualDesktopState(tx:Queryable,cfg:ActualConfig) {
     ELSE (SELECT min(candidate.created) FROM (
       SELECT j."createdAt" AS created FROM public."SettlementActualJob" j, today t, ready_schedule r
         WHERE j."deviceId"=${cfg.deviceId} AND j.status='QUEUED' AND j."workDate"=t.date AND (j.source='MANUAL' OR r.yes)
+          AND j.company IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.companies)}::jsonb))
       UNION ALL
       SELECT d."createdAt" FROM public."SettlementDailyIntent" d, today t, ready_schedule r
         WHERE d.status='QUEUED' AND d."workDate"=t.date AND r.yes
-      UNION ALL
-      SELECT j."updatedAt"+interval '10 minutes' FROM public."SettlementActualJob" j
-        WHERE j."deviceId"=${cfg.deviceId} AND j.status='DONE'
-        AND j."postingGrantedAt">now()-interval '48 hours' AND j.period BETWEEN 1 AND 12
-        AND j.company IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.companies)}::jsonb))
-        AND j.result->'fiRetryPending'='true'::jsonb AND j.result->>'fiRetryAttempts' IN ('0','1','2')
-        AND j."updatedAt"<=now()-interval '10 minutes'
     ) candidate) END AS oldest`;
   return row??{active:false,oldest:null};
 }
@@ -59,12 +53,19 @@ export function actualConfig(env=process.env):ActualOperatorConfig|null {
   const deviceId=env.SETTLEMENT_ACTUAL_DEVICE_ID;
   // Scope must be explicit. A preview can never arm the actual runner.
   const values=env.SETTLEMENT_ACTUAL_COMPANIES?.split(',')??[];
-  if(!deviceId||!values.length||values.some(v=>v!=='2000'))return null;
+  if(!deviceId||!values.length||values.some(v=>v!=='2000'&&v!=='7000'))return null;
+  // Adding a manual company must not silently expand the autonomous schedule.
+  const requestedSchedule=(env.SETTLEMENT_SCHEDULE_COMPANIES??'2000').split(',');
+  const scheduleCompanies=[...new Set(requestedSchedule)]
+    .filter((v):v is ActualCompany=>(v==='2000'||v==='7000')&&values.includes(v));
+  const scheduleConfigValid=env.SETTLEMENT_SCHEDULE_COMPANIES===undefined||
+    requestedSchedule.every(v=>values.includes(v));
   const eligibleDeviceIds=settlementDeviceIds(deviceId,env.SETTLEMENT_ACTUAL_ADDITIONAL_DEVICE_IDS);
   if(!eligibleDeviceIds)return null;
   return {
     deviceId,eligibleDeviceIds,companies:[...new Set(values)] as ActualCompany[],
-    dailyEnabled:env.SETTLEMENT_SCHEDULE_DISPATCH_ENABLED==='1',
+    dailyEnabled:env.SETTLEMENT_SCHEDULE_DISPATCH_ENABLED==='1'&&scheduleConfigValid&&scheduleCompanies.length>0,
+    scheduleCompanies,
   };
 }
 function checkPeriod(cfg:ActualConfig, scope:ActualScope) {
@@ -78,33 +79,9 @@ async function expire(cfg:ActualConfig){
     WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED' AND "workDate"<(now() AT TIME ZONE 'Asia/Jakarta')::date`;
 
 }
-// Keep the operator request on the original completed job. It never enqueues a posting.
-export async function requestFiRecheck(cfg:ActualOperatorConfig,id:string){
-  if(!validId(id))throw new AgentError('Job Settlement tidak valid.',400);
-  const [row]=await prisma.$queryRaw<{id:string}[]>`
-    UPDATE public."SettlementActualJob" j
-    SET result=j.result||jsonb_build_object('fiRetryPending',true,
-      'fiRetryAttempts',COALESCE(j.result->'fiRetryAttempts','0'::jsonb))
-    WHERE j.id=${id}::uuid AND j.status='DONE' AND j."manifestHash" IS NOT NULL
-      AND j."preparedOrderCount">0 AND j.period BETWEEN 1 AND 12
-      AND j."postingGrantedAt">now()-interval '48 hours'
-      AND j.company IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.companies)}::jsonb))
-      AND j."deviceId" IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.eligibleDeviceIds)}::jsonb))
-      AND EXISTS (SELECT 1 FROM public.desktop_agent_devices d WHERE d.id=j."deviceId" AND d."revokedAt" IS NULL)
-      AND j.result->>'status' IN ('ACTUAL_COMPLETED','ACTUAL_EXCEPTION')
-      AND COALESCE(j.result->>'fiRetryAttempts','0') IN ('0','1','2')
-      AND (COALESCE(jsonb_array_length(j.result->'fiEvidence'->'rows'),0)<j."preparedOrderCount"
-        OR jsonb_path_exists(j.result->'fiEvidence','$.rows[*] ? (@.status == "UNVERIFIED")'))
-    RETURNING j.id`;
-  if(!row)throw new AgentError('Verifikasi FI tidak tersedia: cakupan job tidak lengkap, job kedaluwarsa, atau pemeriksaan sudah selesai.',409);
-  return {status:'QUEUED' as const};
-}
 export async function readActual(cfg:ActualOperatorConfig) {
   await Promise.all(cfg.eligibleDeviceIds.map(deviceId=>expire({...cfg,deviceId})));
-  return prisma.$queryRaw`SELECT id,"deviceId",company,year,period,source,status,result - 'fiReceiptHash' - 'fiRetryAttempts' - 'fiRetryPending' AS result,"createdAt","updatedAt",
-      COALESCE(status='DONE' AND "manifestHash" IS NOT NULL AND "preparedOrderCount">0
-        AND period BETWEEN 1 AND 12 AND "postingGrantedAt">now()-interval '48 hours'
-        AND COALESCE(result->>'fiRetryAttempts','0') IN ('0','1','2'),false) AS "fiRecheckAvailable"
+  return prisma.$queryRaw`SELECT id,"deviceId",company,year,period,source,status,result - ARRAY['fiReceiptHash','fiRetryAttempts','fiRetryPending','fiEvidence','exceptionOrders']::text[] AS result,"createdAt","updatedAt"
     FROM public."SettlementActualJob"
     WHERE "deviceId" IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.eligibleDeviceIds)}::jsonb))
     ORDER BY "createdAt" DESC LIMIT 30`;
@@ -116,11 +93,13 @@ export async function enqueueActual(cfg:ActualConfig, actor:number, scope:Actual
     const [target]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices
       WHERE id=${cfg.deviceId} AND "revokedAt" IS NULL FOR UPDATE`;
     if(!target)throw new AgentError('Perangkat Settlement tidak aktif.',409);
+    // Use the same lock order as claimActual; the partial index also guards direct races.
+    await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(2094253100, 1)`;
     const [row]=await tx.$queryRaw<{id:string;status:string}[]>`INSERT INTO public."SettlementActualJob"
       (id,"deviceId","requestedBy",company,year,period,"workDate")
       VALUES (${id}::uuid,${cfg.deviceId},${actor},${scope.company},${scope.year},${scope.period},(now() AT TIME ZONE 'Asia/Jakarta')::date)
       ON CONFLICT DO NOTHING RETURNING id,status`;
-    if(!row) throw new AgentError('Sudah ada permintaan posting untuk company dan periode ini hari ini. Periksa hasilnya, jangan kirim ulang.',409);
+    if(!row) throw new AgentError('Settlement untuk company dan periode ini masih menunggu, berjalan, atau perlu verifikasi. Periksa statusnya sebelum mengirim ulang.',409);
     return row;
   });
 }
@@ -128,6 +107,7 @@ export async function heartbeatActual(cfg:ActualConfig) {
   await expire(cfg);
   const [row]=await prisma.$queryRaw<{pending:boolean}[]>`SELECT EXISTS(
     SELECT 1 FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED'
+      AND company IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.companies)}::jsonb))
       AND (source='MANUAL' OR (${cfg.dailyEnabled===true} AND EXISTS(
         SELECT 1 FROM public."SettlementScheduleControl" WHERE id=true AND NOT paused)))
   ) OR (${cfg.dailyEnabled===true} AND EXISTS(
@@ -163,19 +143,30 @@ export async function claimActual(cfg:ActualConfig){
         (SELECT min("createdAt") FROM public.hpp_sync_jobs WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED') AS oldest`;
       if(hpp?.active||(hpp?.oldest && new Date(hpp.oldest).valueOf()<=new Date(state.oldest).valueOf()))return null;
       let daily=false;
-      if(cfg.dailyEnabled===true) {
+      const scheduled=cfg.scheduleCompanies??cfg.companies.filter(company=>company==='2000');
+      if(cfg.dailyEnabled===true&&scheduled.length) {
         const [plan]=await tx.$queryRaw<{paused:boolean}[]>`SELECT paused FROM public."SettlementScheduleControl" WHERE id=true FOR UPDATE`;
         daily=plan?.paused===false;
         if(daily){
           const [due]=await tx.$queryRaw<{workDate:Date;fiscalYear:number;fiscalPeriod:number;createdBy:number;createdAt:Date}[]>`SELECT "workDate","fiscalYear","fiscalPeriod","createdBy","createdAt"
             FROM public."SettlementDailyIntent" WHERE "workDate"=(now() AT TIME ZONE 'Asia/Jakarta')::date AND status='QUEUED' FOR UPDATE`;
           if(due){
-            for(const company of cfg.companies) {
-              await tx.$executeRaw`INSERT INTO public."SettlementActualJob" (id,"deviceId","requestedBy",company,year,period,"workDate",source,"createdAt")
+            let deferred=false;
+            for(const company of scheduled) {
+              const [created]=await tx.$queryRaw<{id:string}[]>`INSERT INTO public."SettlementActualJob" (id,"deviceId","requestedBy",company,year,period,"workDate",source,"createdAt")
                 VALUES (${randomUUID()}::uuid,${cfg.deviceId},${due.createdBy},${company},${due.fiscalYear},${due.fiscalPeriod},${due.workDate}::date,'SCHEDULE',${due.createdAt})
-                ON CONFLICT DO NOTHING`;
+                ON CONFLICT DO NOTHING RETURNING id`;
+              if(!created) {
+                // An open manual job can block this scope. Keep the daily intent until
+                // today ends or the schedule has a durable job row for every company.
+                const [existing]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public."SettlementActualJob"
+                  WHERE "company"=${company} AND "year"=${due.fiscalYear} AND "period"=${due.fiscalPeriod}
+                    AND "workDate"=${due.workDate}::date AND "source"='SCHEDULE' LIMIT 1`;
+                if(!existing)deferred=true;
+              }
             }
-            await tx.$executeRaw`UPDATE public."SettlementDailyIntent" SET status='DONE' WHERE "workDate"=${due.workDate}::date AND status='QUEUED'`;
+            if(!deferred)await tx.$executeRaw`UPDATE public."SettlementDailyIntent"
+              SET status='DONE' WHERE "workDate"=${due.workDate}::date AND status='QUEUED'`;
           }
         }
       }
@@ -185,7 +176,7 @@ export async function claimActual(cfg:ActualConfig){
         AND "workDate"=(now() AT TIME ZONE 'Asia/Jakarta')::date AND company IN (SELECT jsonb_array_elements_text(${allowed}::jsonb))
         AND (source='MANUAL' OR ${daily})
         AND NOT EXISTS(SELECT 1 FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status IN ('RUNNING','POSTING','UNVERIFIED'))
-        ORDER BY "createdAt" LIMIT 1 FOR UPDATE SKIP LOCKED)
+        ORDER BY "createdAt",company,id LIMIT 1 FOR UPDATE SKIP LOCKED)
       RETURNING id,company,year,period`;
     return row ? {id:row.id,lease,parameters:{mode:'ACTUAL_RUN',company:row.company,year:row.year,period:row.period}} : null;
     });
@@ -208,7 +199,7 @@ export async function permitPosting(cfg:ActualConfig,id:string,lease:string,mani
   if(!row) throw new AgentError('Izin eksekusi tidak aktif atau sudah diberikan. Jangan mengulang posting.',409);
   return {id:row.id,authorized:true};
 }
-export async function finishActual(cfg:ActualConfig,id:string,lease:string,result:unknown,requestFiEvidence=false){
+export async function finishActual(cfg:ActualConfig,id:string,lease:string,result:unknown){
   if(!validId(id)||!validHash(lease))throw new AgentError('Job atau lease tidak valid.',400);
   return prisma.$transaction(async tx=>{
     const [row]=await tx.$queryRaw<Row[]>`SELECT id,company,year,period,status,"preparedOrderCount","postingGrantedAt"
@@ -219,77 +210,8 @@ export async function finishActual(cfg:ActualConfig,id:string,lease:string,resul
     try {out=actualSummary(row,result,row.status==='POSTING'?row.preparedOrderCount:null);}
     catch {throw new AgentError('Hasil tidak sesuai job atau izin posting.',400);}
     const status=out.status==='ACTUAL_UNVERIFIED'?'UNVERIFIED':'DONE';
-    const receipt=requestFiEvidence&&row.status==='POSTING'&&
-      (out.status==='ACTUAL_COMPLETED'||out.status==='ACTUAL_EXCEPTION')?secret():undefined;
-    const persisted={...out};
-    // Document numbers may enter durable history only through the manifest-checked supplement.
-    delete persisted.fiEvidence;
-    const stored=receipt?{...persisted,fiReceiptHash:sha(receipt),fiRetryAttempts:0,fiRetryPending:true}:persisted;
-    await tx.$executeRaw`UPDATE public."SettlementActualJob" SET status=${status},result=${JSON.stringify(stored)}::jsonb,
+    await tx.$executeRaw`UPDATE public."SettlementActualJob" SET status=${status},result=${JSON.stringify(out)}::jsonb,
       "leaseHash"=NULL,"leaseUntil"=NULL,"updatedAt"=now() WHERE id=${id}::uuid`;
-    return receipt?{status,fiReceipt:receipt}:{status};
-  });
-}
-
-// No posting lease or permission is returned. Only existing DONE jobs can be rechecked.
-export async function claimFiRecheck(cfg:ActualConfig){
-  const receipt=secret();
-  const [row]=await prisma.$queryRaw<(ActualScope & {id:string;manifest:string;orderCount:number})[]>`
-    WITH ready AS (
-      SELECT id FROM public."SettlementActualJob"
-      WHERE "deviceId"=${cfg.deviceId} AND status='DONE' AND "postingGrantedAt">now()-interval '48 hours'
-      AND EXISTS (SELECT 1 FROM public.desktop_agent_devices WHERE id=${cfg.deviceId} AND "revokedAt" IS NULL)
-      AND "manifestHash" IS NOT NULL AND period BETWEEN 1 AND 12
-      AND company IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.companies)}::jsonb))
-      AND result->>'status' IN ('ACTUAL_COMPLETED','ACTUAL_EXCEPTION')
-      AND result->'fiRetryPending'='true'::jsonb AND result->>'fiRetryAttempts' IN ('0','1','2')
-      AND "updatedAt"<=now()-interval '10 minutes'
-      AND NOT EXISTS (SELECT 1 FROM public."SettlementActualJob" WHERE status IN ('RUNNING','POSTING','UNVERIFIED'))
-      ORDER BY "updatedAt",id FOR UPDATE SKIP LOCKED LIMIT 1
-    )
-    UPDATE public."SettlementActualJob" j
-    SET result=j.result||jsonb_build_object('fiReceiptHash',${sha(receipt)}::text,
-      'fiRetryAttempts',(j.result->>'fiRetryAttempts')::int+1), "updatedAt"=now()
-    FROM ready WHERE j.id=ready.id
-    RETURNING j.id,j.company,j.year,j.period,j."manifestHash" AS manifest,j."preparedOrderCount" AS "orderCount"`;
-  return row?{...row,fiReceipt:receipt}:null;
-}
-
-export async function recordActualFiEvidence(cfg:ActualConfig,id:string,receipt:string,manifest:string,orderIds:unknown,evidence:unknown){
-  if(!validId(id)||!validHash(receipt)||!validHash(manifest))throw new AgentError('Bukti dokumen FI tidak valid.',400);
-  return prisma.$transaction(async tx=>{
-    const [row]=await tx.$queryRaw<(Row & {previous:unknown})[]>`SELECT id,company,year,period,status,"preparedOrderCount","postingGrantedAt",result->'fiEvidence' AS previous
-      FROM public."SettlementActualJob" WHERE id=${id}::uuid AND "deviceId"=${cfg.deviceId}
-      AND status='DONE' AND "manifestHash"=${manifest} AND "postingGrantedAt" IS NOT NULL
-      AND result->>'status' IN ('ACTUAL_COMPLETED','ACTUAL_EXCEPTION')
-      AND result->>'fiReceiptHash'=${sha(receipt)}
-      AND "updatedAt">now()-interval '10 minutes' FOR UPDATE`;
-    if(!row||!cfg.companies.includes(row.company)||!row.preparedOrderCount)
-      throw new AgentError('Akses laporan FI sudah berakhir atau tidak sesuai job.',409);
-    if(!Array.isArray(orderIds)||orderIds.length!==row.preparedOrderCount||
-       !orderIds.every(v=>typeof v==='string'&&/^\d{1,12}$/.test(v)&&/[1-9]/.test(v)))
-      throw new AgentError('Daftar order tidak sesuai manifest Settlement.',400);
-    const numericOrders=orderIds.map(Number).sort((a,b)=>a-b);
-    const orderSet=new Set(numericOrders);
-    // Match the desktop adapter's canonical sorted JSON before retaining order rows.
-    const digest=sha(JSON.stringify({orders:numericOrders,scope:{company:row.company,mode:'ACTUAL_RUN',period:row.period,year:row.year}}));
-    if(orderSet.size!==row.preparedOrderCount||digest!==manifest)
-      throw new AgentError('Daftar order tidak sesuai manifest Settlement.',400);
-    const fiEvidence=normalizeFiEvidence(row,evidence,row.preparedOrderCount);
-    if(!fiEvidence||!fiEvidence.rows.every(r=>orderSet.has(Number(r.order))))
-      throw new AgentError('Data dokumen FI tidak sesuai cakupan job.',400);
-    const previous=row.previous==null?undefined:normalizeFiEvidence(row,row.previous,row.preparedOrderCount);
-    if(row.previous!=null&&(!previous||!previous.rows.every(r=>orderSet.has(Number(r.order)))))
-      throw new AgentError('Riwayat dokumen FI tidak sesuai cakupan job.',409);
-    const byOrder=new Map(fiEvidence.rows.map(item=>[item.order,item]));
-    const completeOrderList:NonNullable<typeof fiEvidence>={rows:numericOrders.map(value=>{
-      const order=String(value).padStart(12,'0');
-      return byOrder.get(order)??{order,status:'UNVERIFIED',documents:[]};
-    })};
-    const merged=mergeFiEvidence(previous,completeOrderList,row.preparedOrderCount);
-    await tx.$executeRaw`UPDATE public."SettlementActualJob" SET
-      result=(result - 'fiReceiptHash') || ${JSON.stringify({fiEvidence:merged.evidence,fiRetryPending:merged.pending})}::jsonb,
-      "updatedAt"=now() WHERE id=${id}::uuid`;
-    return {status:'RECORDED',orders:fiEvidence.rows.length};
+    return {status};
   });
 }

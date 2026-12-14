@@ -130,8 +130,8 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
             pilotStatus === "demo" ? "Preview · Data contoh. Jadwal belum aktif dan tidak ada posting SAP." :
             pilotStatus === "error" ? "Koneksi atau akses pilot belum tersedia. Tidak ada job yang dikirim." : "Memeriksa status antrean pilot…"}
         </p>}
-        {isProduction && <SettlementActualPanel open={open} year={fiscal.year} period={fiscal.period} onFiscalChange={setFiscal}/>}
         <SettlementScheduleControl open={open}/>
+        {isProduction && <SettlementActualPanel open={open} year={fiscal.year} period={fiscal.period} onFiscalChange={setFiscal}/>}
         {!isProduction && <form className="space-y-3" onSubmit={event => {
           event.preventDefault();
           if (!isValidFiscal(fiscal) || posting) return;
@@ -140,7 +140,7 @@ export default function SettlementPreview({ open, onClose }: { open: boolean; on
           const next: Job = { id: crypto.randomUUID(), origin: "Permintaan manual · simulasi", fiscal: { ...fiscal }, status: "Antrean" };
           setJobs(previous => [next, ...previous]);
         }}>
-          <h3 className="font-semibold">Minta settlement periode tertentu</h3>
+          <h3 className="font-semibold">Settlement Manual</h3>
           <div className="grid items-end gap-3 sm:grid-cols-[minmax(7rem,10rem)_minmax(7rem,10rem)_auto]">
             <label className="text-sm font-medium">Periode fiskal
               <select className={input} value={fiscal.period} onChange={e => setFiscal({ ...fiscal, period: e.target.value })}>

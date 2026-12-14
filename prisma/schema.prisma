@@ -1791,7 +1791,7 @@ model SettlementActualJob {
   createdAt          DateTime  @default(now()) @db.Timestamptz(6)
   updatedAt          DateTime  @default(now()) @db.Timestamptz(6)
 
-  @@unique([company, year, period, workDate])
+  // Partial uniqueness for active scopes and automatic daily runs is defined in SQL.
   @@index([deviceId, createdAt(sort: Desc)], map: "settlement_actual_device_history")
 }
 

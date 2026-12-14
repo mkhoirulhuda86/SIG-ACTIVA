@@ -59,10 +59,16 @@ def fields(rows, name):
     return [r for r in rows if r[1] == name and (r[5] or r[6])]
 
 
-def validate_variant(rows, company):
+def variant_company(rows):
     company_rows = fields(rows, "Company code")
-    require(len(company_rows) == 1 and company_rows[0][3:] == ["I", "EQ", company, ""],
+    require(len(company_rows) == 1 and company_rows[0][3:5] == ["I", "EQ"]
+            and company_rows[0][5] in COMPANIES and not company_rows[0][6],
             "PM_SI_COMPANY_MISMATCH")
+    return company_rows[0][5]
+
+
+def validate_variant(rows, company):
+    require(variant_company(rows) == company, "PM_SI_COMPANY_MISMATCH")
     orders = fields(rows, "Order")
     require(all(
         r[3:5] == ["I", "EQ"] and re.fullmatch(r"[0-9]{1,12}", r[5]) and not r[6] for r in orders),
@@ -70,11 +76,14 @@ def validate_variant(rows, company):
     return [r[5] for r in orders]
 
 
-def verify_saved(before, after, expected, company):
+def verify_saved(before, after, expected, company, *, allow_company_change=False):
+    require(allow_company_change or variant_company(before) == company, "PM_SI_COMPANY_MISMATCH")
     got = validate_variant(after, company)
     require(len(got) == len(expected) and {int(v) for v in got} == {int(v) for v in expected},
             "PM_SI_SAVED_SCOPE_MISMATCH")
-    other = lambda rows: Counter(tuple(r) for r in rows if r[1] != "Order")
+    validate_variant(before, variant_company(before))
+    editable = {"Order", "Company code"} if allow_company_change else {"Order"}
+    other = lambda rows: Counter(tuple(r) for r in rows if r[1] not in editable)
     require(other(before) == other(after), "PM_SI_OTHER_CRITERIA_CHANGED")
 
 
@@ -357,13 +366,20 @@ class Sap:
         require(sorted(found) == list(range(len(found))), "SAP_ORDER_FIELDS_UNVERIFIED")
         return len(found)
 
-    def save_orders(self, company, prior, expected):
+    def save_orders(self, company, prior, expected, *, previous_company=None, force_clipboard=False):
         self.main()
         self.f(VAR + "btnVAR_UPDATE").Press()
         i = self.check()
         require((str(i.Program), int(i.ScreenNumber)) == ("RKOSEL00", 1000), "PM_SI_EDIT_UNVERIFIED")
-        require(self.f("wnd[0]/usr/ctxtBUKRS-LOW").Text.strip() == company
+        previous_company = company if previous_company is None else previous_company
+        company_low = self.f("wnd[0]/usr/ctxtBUKRS-LOW")
+        require(previous_company in COMPANIES and company in COMPANIES
+                and company_low.Text.strip() == previous_company
                 and not self.f("wnd[0]/usr/ctxtBUKRS-HIGH").Text.strip(), "PM_SI_COMPANY_MISMATCH")
+        if previous_company != company:
+            require(company_low.Changeable, "PM_SI_COMPANY_NOT_EDITABLE")
+            company_low.Text = company
+            require(company_low.Text.strip() == company, "PM_SI_COMPANY_NOT_CHANGED")
         self.f("wnd[0]/usr/btn%_AUFNR_%_APP_%-VALU_PUSH").Press()
         self.check(2)
         require(self.f("wnd[1]").Text == "Multiple Selection for Order", "PM_SI_ORDER_DIALOG_UNVERIFIED")
@@ -375,7 +391,8 @@ class Sap:
         upload = self.f("wnd[1]/tbar[0]/btn[24]")
         require("Upload from clipboard" in upload.Tooltip, "PM_SI_BULK_BUTTON_UNVERIFIED")
         current = table()
-        direct_page = len(expected) <= current.VisibleRowCount and self.order_rows_visible(current) >= len(expected)
+        direct_page = (not force_clipboard and len(expected) <= current.VisibleRowCount
+                       and self.order_rows_visible(current) >= len(expected))
         if direct_page:
             require(current.VerticalScrollbar.Position == 0, "SAP_ORDER_FIRST_PAGE_UNVERIFIED")
             for i, order in enumerate(expected):
@@ -418,15 +435,19 @@ class Sap:
         self.f("wnd[0]/tbar[0]/btn[3]").Press()
         self.main()
 
-    def prepare(self, request, orders, work):
+    def prepare(self, request, orders, work, *, allow_company_change=False, force_clipboard=False):
         self.to_ko8g(orders)
         self.set_period(request)
         baseline = self.read_variant()
-        prior = validate_variant(baseline, request["company"])
+        old_company = variant_company(baseline) if allow_company_change else request["company"]
+        prior = validate_variant(baseline, old_company)
         write_once(work / "variant-before.private.json", baseline)
-        if set(map(int, prior)) != set(map(int, orders)):
-            self.save_orders(request["company"], prior, orders)
-        verify_saved(baseline, self.read_variant(), orders, request["company"])
+        if old_company != request["company"] or set(map(int, prior)) != set(map(int, orders)):
+            if allow_company_change or force_clipboard:
+                self.save_orders(request["company"], prior, orders, previous_company=old_company, force_clipboard=force_clipboard)
+            else:
+                self.save_orders(request["company"], prior, orders)
+        verify_saved(baseline, self.read_variant(), orders, request["company"], allow_company_change=allow_company_change)
         self.set_period(request)
         self.f("wnd[0]/usr/chkLKO74-LIST").Selected = True
 
