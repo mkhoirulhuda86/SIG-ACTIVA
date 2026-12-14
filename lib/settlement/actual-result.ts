@@ -66,15 +66,11 @@ export function actualSummary(scope:ActualScope, raw:unknown, prepared:number|nu
   if (!(prepared===null ? prePosting : postPosting).has(r.status)) throw Error('Actual state mismatch');
   if (!(r.orders===null || isCount(r.orders)) || (prepared!==null && r.orders!==prepared) ||
       (r.status==='NO_ORDERS' && r.orders!==0)) throw Error('Invalid order count');
-  if (r.exceptionOrders!==undefined && !Array.isArray(r.exceptionOrders)) throw Error('Invalid exception orders');
-  const candidates=r.exceptionOrders??[];
-  if(!Array.isArray(candidates) || !candidates.every(isId) || candidates.length>(prepared??0) ||
-      (candidates.length>0 && r.status!=='ACTUAL_EXCEPTION')) throw Error('Invalid exception orders');
-  const exceptionOrders=[...new Set<string>(candidates.map(v=>v.padStart(12,'0')))];
+  const processedOrders=r.status==='NO_ORDERS'?0:
+    (r.status==='ACTUAL_COMPLETED'||r.status==='ACTUAL_EXCEPTION')&&prepared!==null&&
+    isCount(r.processedOrders)&&r.processedOrders<=prepared?r.processedOrders:null;
   const reason=typeof r.reason==='string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(r.reason)?r.reason:undefined;
-  // Evidence is optional and never determines whether a posting may be repeated.
-  const fiEvidence=prepared!==null&&(r.status==='ACTUAL_COMPLETED'||r.status==='ACTUAL_EXCEPTION')
-    ?normalizeFiEvidence(scope,r.fiEvidence,prepared):undefined;
-  return {...scope,status:r.status as ActualStatus,orders:r.orders,exceptionOrders,reason,
-    executed:prepared!==null ? (r.status==='ACTUAL_UNVERIFIED'?null:true) : false,...(fiEvidence?{fiEvidence}:{})};
+  // orders is the prepared KOC4 count; only processedOrders is proven KO8G settlement success.
+  return {...scope,status:r.status as ActualStatus,orders:r.orders,processedOrders,reason,
+    executed:prepared!==null ? (r.status==='ACTUAL_UNVERIFIED'?null:true) : false};
 }

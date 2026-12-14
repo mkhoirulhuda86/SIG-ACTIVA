@@ -1,12 +1,13 @@
 """KO8G actual adapter; only a one-time authenticated worker grant permits Execute."""
 from __future__ import annotations
 import argparse
+from collections import defaultdict
 import hashlib
 import json
 from pathlib import Path
 import re
 import time
-from settlement_test_adapter import Sap, Hold, validate, require, extract_orders, write_once, KOC_SHA, classify_basic_list
+from settlement_test_adapter import Sap, Hold, validate, require, extract_orders, write_once, KOC_SHA, classify_basic_list, COMPANIES, verify_saved
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
@@ -26,7 +27,81 @@ def read_permit(work, job_id, digest):
     require(p.is_file(), "ACTUAL_PERMIT_NOT_RECEIVED")
     require(read(p)=={"id":job_id,"manifest":digest,"authorized":True}, "ACTUAL_PERMIT_SCOPE_MISMATCH")
 
-def execute_once(sap, work, job_id, digest, count):
+def allowed_companies(config):
+    values=config.get("actualCompanies",["2000"])
+    require(isinstance(values,list) and values and
+            all(isinstance(v,str) and v in COMPANIES for v in values), "ACTUAL_COMPANY_CONFIG_INVALID")
+    return set(values)
+
+def basic_count(sap, tree, prepared):
+    """Read only the explicit Basic List Processing category / Number result."""
+    found = []
+    cells = defaultdict(list)
+    def normalized(text):
+        return " ".join(str(text or "").lower().split())
+    def as_count(text):
+        txt = str(text or "").strip()
+        if not re.fullmatch(r"\d+|\d{1,3}(?:[.,]\d{3})+",txt):
+            return None
+        return int(txt.replace(".","").replace(",",""))
+    def props(node):
+        if isinstance(node,dict):
+            if "Id" in node:
+                yield node
+            for value in node.values():
+                yield from props(value)
+        elif isinstance(node,list):
+            for item in node:
+                yield from props(item)
+    for p in props(tree):
+        cid=p.get("Id","")
+        if not isinstance(cid,str) or "/wnd[0]/" not in cid:
+            continue
+        classic=re.fullmatch(r"(.+)/(?:lbl|txt|ctxt|btn)[^/\[]*\[(\d+),(\d+)\]", cid)
+        if classic:
+            text=p.get("DisplayedText") or p.get("Text")
+            if normalized(text):
+                cells[(classic[1],int(classic[3]))].append((int(classic[2]),text))
+        if p.get("SubType")=="GridView" or p.get("Type")=="GuiGridView":
+            try:
+                g=sap.f("wnd[0]/"+cid.split("/wnd[0]/",1)[1])
+                if not 0<g.RowCount<=min(g.VisibleRowCount,100):
+                    continue
+                headers={}
+                for col in g.ColumnOrder:
+                    for title in g.GetColumnTitles(col):
+                        key=normalized(title)
+                        if key:
+                            headers.setdefault(key,set()).add(col)
+                category=headers.get("processing category",set())
+                number=headers.get("number",set())
+                if len(category)!=1 or len(number)!=1:
+                    continue
+                for row in range(g.RowCount):
+                    if normalized(g.GetCellValue(row,next(iter(category))))=="settlement executed":
+                        found.append(as_count(g.GetCellValue(row,next(iter(number)))))
+            except (TypeError,ValueError,AttributeError,OSError):
+                continue
+    # Classic lists expose label/number cells on a shared row and known header columns.
+    for (container,y),row in cells.items():
+        category=[x for x,text in row if normalized(text)=="processing category"]
+        number=[x for x,text in row if normalized(text)=="number"]
+        if len(category)!=1 or len(number)!=1:
+            continue
+        for (other,z), values in cells.items():
+            if other!=container or z<=y:
+                continue
+            if any(x==category[0] and normalized(text)=="settlement executed" for x,text in values):
+                numbers=[as_count(text) for x,text in values if x>=number[0] and as_count(text) is not None]
+                if len(numbers)==1:
+                    found.append(numbers[0])
+    distinct=set(found)
+    if len(distinct)!=1:
+        return None
+    value=next(iter(distinct))
+    return value if value is not None and 0<=value<=prepared else None
+
+def execute_once(sap, work, job_id, digest, count, result_out=None):
     # Verify again at the last moment, before changing the checkbox.
     sap.main()
     btn=sap.f("wnd[0]/tbar[1]/btn[8]")
@@ -41,50 +116,51 @@ def execute_once(sap, work, job_id, digest, count):
     info=sap.check()
     require(str(info.Program)=="SAPLOBJ1_PROCESSING_LOG" and "Basic list" in sap.f("wnd[0]").Text,
             "KO8G_ACTUAL_OUTCOME_UNVERIFIED")
-    tree=json.loads(sap.s.GetObjectTree(sap.f("wnd[0]").Id,["Id","Text","DisplayedText"]))
+    tree=json.loads(sap.s.GetObjectTree(sap.f("wnd[0]").Id,["Id","Type","SubType","Text","DisplayedText"]))
     write_once(work/"ko8g-actual-evidence.private.json",tree)
-    return {"TEST_PASSED":"ACTUAL_COMPLETED","TEST_EXCEPTION":"ACTUAL_EXCEPTION"}.get(classify_basic_list(tree),
-                                                                                                "ACTUAL_UNVERIFIED")
+    outcome={"TEST_PASSED":"ACTUAL_COMPLETED","TEST_EXCEPTION":"ACTUAL_EXCEPTION"}.get(
+        classify_basic_list(tree), "ACTUAL_UNVERIFIED")
+    if result_out is not None and outcome in ("ACTUAL_COMPLETED","ACTUAL_EXCEPTION"):
+        try:
+            result_out["processedOrders"]=basic_count(sap,tree,count)
+        except Exception:
+            # A supplementary count failure must not alter the posting outcome or retry Execute.
+            result_out["processedOrders"]=None
+    return outcome
 
 def run(args):
     raw=read(args.request)
     request=validate_actual(raw)
     require(args.work.is_absolute() and not args.work.exists() and args.work.parent.is_dir(),"WORK_DIRECTORY_NOT_FRESH")
     config=read(args.config)
-    require(config.get("allowActualRun") is True and request["company"]=="2000","ACTUAL_SCOPE_NOT_ARMED")
+    require(config.get("allowActualRun") is True and request["company"] in allowed_companies(config),"ACTUAL_SCOPE_NOT_ARMED")
     source=Path(config["koc4Script"])
     profile=Path(config["sapProfile"])
     require(source.is_absolute() and source.is_file() and source.name=="Settlement_Uji_KOC4.vbs" and
             profile.is_absolute() and hashlib.sha256(source.read_bytes()).hexdigest()==KOC_SHA,"KOC4_ENGINE_UNVERIFIED")
     sap=Sap(read(profile));sap.home()
     args.work.mkdir()
-    report={**request,"status":"HELD","orders":None,"artifacts":[]}
+    report={**request,"status":"HELD","orders":None,"processedOrders":None,"artifacts":[]}
     try:
         orders=extract_orders(args,request,source,report)
         if not orders:
             if str(sap.check().Transaction).upper()=="KOC4":
                 sap.command("/n")
                 sap.home()
+            report["processedOrders"]=0
             return 0
-        sap.prepare(request,orders,args.work)
+        sap.prepare(request,orders,args.work,allow_company_change=True,force_clipboard=True)
         # No order numbers leave the PC in the authorization request.
         manifest=hashlib.sha256(json.dumps({"scope":request,"orders":sorted(map(int,orders))},
                                           separators=(",",":"),sort_keys=True).encode()).hexdigest()
         write_once(args.work/"posting-ready.json",{"id":raw["id"],"manifest":manifest,"orderCount":len(orders)})
         read_permit(args.work,raw["id"],manifest)
+        # Re-read the shared variant after waiting for the server grant, just before Execute.
+        verify_saved(read(args.work/"variant-before.private.json"),sap.read_variant(),orders,
+                     request["company"],allow_company_change=True)
         sap.set_period(request)
-        report["status"]=execute_once(sap,args.work,raw["id"],manifest,len(orders))
+        report["status"]=execute_once(sap,args.work,raw["id"],manifest,len(orders),report)
         if report["status"] in ("ACTUAL_COMPLETED","ACTUAL_EXCEPTION"):
-            # Keep the exact KOC4 input scope for the same-job FI reader, locally.
-            # Basic List has not yet supplied verified per-order CO document keys.
-            # Never turn a generic number, or a month-matching KOB1 row, into proof.
-            try:
-                write_once(args.work/"fi-scope.private.json",
-                           {"jobId":raw["id"],"manifest":manifest,"company":request["company"],
-                            "year":request["year"],"period":request["period"],"orderIds":orders,
-                            "provenance":"UNVERIFIED","currentCo":[]})
-            except OSError:
-                pass  # An optional FI artifact must not change the settlement outcome.
             # Evidence is written already. A navigation error must not cause a second Execute.
             try:
                 sap.command("/n")
