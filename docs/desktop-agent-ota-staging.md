@@ -1,0 +1,16 @@
+# Desktop Agent staged package update (candidate; not deployed)
+
+This isolated candidate is default-off and refuses Production. It relies on existing Admin same-origin authorization and paired agent bearer verification. Live storage, Windows integration, deployment throughput and authenticated canary are not yet verified. Do not apply the SQL or enable the feature outside the designated staging project.
+
+Admin GET returns only release/device descriptors and progress. POST `{action:"assign",releaseId,deviceIds}` is atomic across the supplied devices; duplicate eligible assignments are idempotent. A release is pre-admitted independently and its registered manifest/package data is immutable; revocation is one-way.
+
+Paired device posts protocol 1 heartbeat, claim, arm, and finish requests. The short artifact lease binds pair, target and release. Artifacts are read from a fixed private staging key with no redirects. The device must independently verify detached RSA signature over exact manifest bytes and SHA-256 over the archive. Root trust and initial package baseline require explicit installer bootstrap. A locally healthy restarted worker must produce a different process start ID; the launcher challenge and server restart nonce are distinct.
+
+Installation uses the same durable device lock that guards SAP job admission. An unknown install outcome is not an ordinary failure: it keeps the device blocked pending separate recovery and evidence. Automated recovery from unknown and key rotation are not implemented here. Any staging canary must verify local idle guard and all backend ownership/lock checks together; validate successful install, restart/heartbeat, rollback, and unavailable/offline paths. Do not store production secrets or real signing material in this candidate.
+
+Local PGlite integration mocks authentication and uses ephemeral keys; no SAP session, production/staging network, or external database is touched.
+
+## Current milestone and acceptance
+Admin uses a compact Desktop Agent update panel in a deliberately opt-in Preview. Select an approved version and devices, confirm once, track each device separately. No UI or server route accepts packages, commands, or file locations from a browser user. Devices use the existing paired identity. Successful completion is reserved for the replacement runner's fresh, matching health proof. Resume and release recovery remain separate from SAP jobs.
+
+Local evidence: staged server routes and database guards tested using disposable PGlite; Admin TypeScript/lint and rendering tests; Windows package verifier 8 synthetic tests, static AST for both PowerShell implementation scripts. The isolated A/B supervisor is not wired into installed runner or network client. Windows behavior (restart, crash recovery, rollback) in a permitted isolated environment is a blocker before even a staging Windows end-to-end claim. Test two isolated clients on the same staging backend, with per-device idle guards, successful restart, bad signature/file, expired lease, corrupt/unavailable package, restart failure/rollback, device revoked or offline, and no disruption to SAP/Excel/pairing. No production signing material, schema activation, or OTA dispatch is included.
