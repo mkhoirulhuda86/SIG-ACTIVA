@@ -55,7 +55,10 @@ export function actualConfig(env=process.env):ActualOperatorConfig|null {
   if(!deviceId||!values.length||values.some(v=>v!=='2000'))return null;
   const eligibleDeviceIds=settlementDeviceIds(deviceId,env.SETTLEMENT_ACTUAL_ADDITIONAL_DEVICE_IDS);
   if(!eligibleDeviceIds)return null;
-  return {deviceId,eligibleDeviceIds,companies:[...new Set(values)] as ActualCompany[]};
+  return {
+    deviceId,eligibleDeviceIds,companies:[...new Set(values)] as ActualCompany[],
+    dailyEnabled:env.SETTLEMENT_SCHEDULE_DISPATCH_ENABLED==='1',
+  };
 }
 function checkPeriod(cfg:ActualConfig, scope:ActualScope) {
   if(!cfg.companies.includes(scope.company)||!Number.isInteger(scope.year)||scope.year<2000||scope.year>2099||

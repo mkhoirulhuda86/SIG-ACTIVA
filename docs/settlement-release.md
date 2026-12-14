@@ -30,3 +30,9 @@ Buka Monitoring Accrual → Settlement SAP → Jadwal harian.
 ## Pengaman konfigurasi
 
 SETTLEMENT_SCHEDULE_UI_ENABLED menampilkan panel yang tidak memposting. SETTLEMENT_ACTUAL_ENABLED selalu opt-in dan hanya berlaku di Production dengan database Production yang tepat. SETTLEMENT_ACTUAL_DEVICE_ID dan SETTLEMENT_ACTUAL_COMPANIES mengikat perangkat dan company yang ditentukan. SETTLEMENT_SCHEDULE_DISPATCH_ENABLED memerlukan Actual Run dan cron yang telah disiapkan; awalnya jangan diisi 1. Token/password tidak boleh masuk Git.
+
+### Gate dispatch untuk pilot company 2000
+
+Flag dispatch hanya aktif ketika `SETTLEMENT_SCHEDULE_DISPATCH_ENABLED=1` persis, sesudah filter Production, database, perangkat utama, dan company 2000 lulus. Biarkan flag kosong dan kontrol jadwal tetap Pause saat rilis kode awal. Perangkat tambahan hanya boleh menerima job manual; tidak mengambil jadwal. Tidak ada perubahan SQL atau backfill dalam patch ini.
+
+Sebelum aktivasi: verifikasi bukti KO8G/FI untuk pilot manual, eksekutor dan jam yang disetujui. Lalu verifikasi satu job Cron Supabase dan pemulihan dengan Pause. Jangan gunakan data Production untuk pengujian tulis. Bila cron belum dipasang, Resume saja tidak mengirim job.
