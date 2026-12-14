@@ -6,10 +6,16 @@ type Scope={company:string;year:number;period:number;deviceId:string};
 type Outcome={status:string;processedOrders?:number|null};
 type Job=Scope&{id:string;status:string;source?:string;createdAt?:string;result?:Outcome};
 type Actual={postingEnabled:boolean;defaultDeviceId:string;companies:string[];devices:SelectableAgentDevice[];jobs:Job[]};
+const HISTORY_PAGE_SIZE=6;
+const pageButton='min-h-11 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-700 disabled:opacity-50';
 const label:Record<string,string>={QUEUED:'Antrean',RUNNING:'Berjalan',POSTING:'Izin posting diberikan',DONE:'Hasil diterima',EXPIRED:'Kedaluwarsa tanpa posting',UNVERIFIED:'Perlu verifikasi SAP',HELD:'Ditahan sebelum posting',NO_ORDERS:'Tidak ada order',ACTUAL_COMPLETED:'KO8G selesai',ACTUAL_EXCEPTION:'Ada exception',ACTUAL_UNVERIFIED:'Posting belum terverifikasi'};
 function when(value?:string){
   const time=value?new Date(value):null;
   return time&&Number.isFinite(time.valueOf())?new Intl.DateTimeFormat('id-ID',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Jakarta'}).format(time):'–';
+}
+const openPriority=['UNVERIFIED','POSTING','RUNNING','QUEUED'] as const;
+export function settlementScopeQueueStatus(jobs:Job[],scope:Pick<Scope,'company'|'year'|'period'>){
+ return openPriority.find(status=>jobs.some(j=>j.status===status&&j.company===scope.company&&j.year===scope.year&&j.period===scope.period));
 }
 export function SettlementHistoryNote({result}:{result:Outcome}){
  const n=result.processedOrders;
@@ -17,7 +23,7 @@ export function SettlementHistoryNote({result}:{result:Outcome}){
  if(result.status==='NO_ORDERS')return <span>Tidak ada order</span>;
  if(result.status==='ACTUAL_COMPLETED'||result.status==='ACTUAL_EXCEPTION'){
    const status=result.status==='ACTUAL_EXCEPTION'?'Ada exception':'KO8G selesai';
-   return <span className="whitespace-nowrap">{status} · {count===null?'Jumlah berhasil tidak tercatat':`${count} order berhasil diproses`}</span>;
+   return <span>{status} · {count===null?'Jumlah berhasil tidak tercatat':`${count} order berhasil diproses`}</span>;
  }
  return <span>{label[result.status]||'Periksa status SAP'}</span>;
 }
@@ -28,6 +34,7 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
  const [review,setReview]=useState<Scope|null>(null);
  const [busy,setBusy]=useState(false);
  const [message,setMessage]=useState('');
+ const [historyPage,setHistoryPage]=useState(0);
  const reviewDialog=useRef<HTMLDialogElement>(null);
  const cancelReview=useRef<HTMLButtonElement>(null);
  useEffect(()=>{
@@ -62,22 +69,32 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
    setMessage('Perangkat tidak tersedia atau preview tidak dapat posting.');
    return;
   }
+  if(settlementScopeQueueStatus(data.jobs,scope)){
+   setMessage('Company dan periode ini sudah punya job terbuka.');
+   return;
+  }
   setBusy(true);setMessage('');
   try{
    const r=await fetch('/api/settlement-actual',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...scope,ack:'POST'})});
    const out=await r.json() as {error?:string};
    if(!r.ok)throw Error(out.error||'Permintaan tidak diterima.');
-   setReview(null);setMessage('Job Production Run masuk antrean. Jangan kirim ulang.');
+   setReview(null);setHistoryPage(0);setMessage('Job Production Run masuk antrean. Jangan kirim ulang.');
    const refresh=await fetch('/api/settlement-actual',{cache:'no-store'});
    if(refresh.ok)setData(await refresh.json() as Actual);
   }catch(e){setMessage(e instanceof Error?e.message:'Koneksi terputus. Periksa antrean sebelum mengulang.');}
   finally{setBusy(false);}
  }
  if(!data)return <section id="settlement-actual-queue" className="rounded-lg border border-slate-200 p-3" aria-label="Antrean dan histori Settlement"><h3 className="font-semibold">Antrean &amp; histori job</h3><p className="text-sm text-slate-600">{message||"Antrean Production Run belum tersedia."}</p></section>;
+ const pages=Math.max(1,Math.ceil(data.jobs.length/HISTORY_PAGE_SIZE));
+ const page=Math.min(historyPage,pages-1);
+ const first=page*HISTORY_PAGE_SIZE;
+ const pageJobs=data.jobs.slice(first,first+HISTORY_PAGE_SIZE);
  const selectedId=deviceId??(hasSelectedAgentDevice(data.devices,data.defaultDeviceId)?data.defaultDeviceId:'');
  const selected=hasSelectedAgentDevice(data.devices,selectedId);
  const reviewDevice=data.devices.find(device=>device.id===review?.deviceId&&!device.revokedAt);
- const running=data.jobs.some(j=>['RUNNING','POSTING','UNVERIFIED','QUEUED'].includes(j.status));
+ const queueStatusFor=(c:string)=>settlementScopeQueueStatus(data.jobs,{company:c,year:Number(year),period:Number(period)});
+ const selectedScopeBusy=Boolean(queueStatusFor(company));
+ const reviewScopeBusy=Boolean(review&&settlementScopeQueueStatus(data.jobs,review));
  return <section className="space-y-3" aria-label={onFiscalChange?'Settlement Manual':'Contoh pilihan perangkat Settlement'}>
   <h3 className="font-semibold">{onFiscalChange?'Settlement Manual':'Contoh pilihan perangkat Settlement'}</h3>
   {!data.postingEnabled&&<p className="text-sm text-slate-700">{onFiscalChange?'Posting SAP belum tersedia. Riwayat tetap dapat dilihat.':'Ini data contoh. Preview ini tidak memasukkan job dan tidak dapat posting ke SAP.'}</p>}
@@ -91,7 +108,7 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
       <label className="flex flex-col gap-1 text-sm">Periode fiskal<select className="rounded border px-2 py-1" value={Number(period)} onChange={e=>onFiscalChange({year,period:e.target.value})}>{Array.from({length:16},(_,i)=><option key={i+1} value={i+1}>{String(i+1).padStart(2,'0')}</option>)}</select></label>
       <label className="flex flex-col gap-1 text-sm">Tahun fiskal<input className="w-24 rounded border px-2 py-1" inputMode="numeric" maxLength={4} value={year} onChange={e=>onFiscalChange({year:e.target.value,period})}/></label>
     </> : <span className="text-sm">Periode {period.padStart(2,'0')}/{year}</span>}
-    <button type="button" aria-haspopup="dialog" className="min-h-11 rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" disabled={busy||running||!selected||!company||!/^20\d{2}$/.test(year)||!Number.isInteger(Number(period))||Number(period)<1||Number(period)>16}
+    <button type="button" aria-haspopup="dialog" className="min-h-11 rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" disabled={busy||selectedScopeBusy||!selected||!company||!/^20\d{2}$/.test(year)||!Number.isInteger(Number(period))||Number(period)<1||Number(period)>16}
       onClick={()=>{setMessage('');setReview({company,year:Number(year),period:Number(period),deviceId:selectedId});}}>{data.postingEnabled?'Run Settlement':'Tinjau perangkat'}</button>
   </div>
   <dialog ref={reviewDialog} aria-labelledby="settlement-posting-review-title" className="m-auto w-[min(28rem,calc(100vw-2rem))] rounded-xl border border-slate-200 bg-white p-5 text-sm shadow-xl backdrop:bg-slate-900/40"
@@ -102,22 +119,30 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
     {message&&<p role="alert" className="mt-2 text-red-800">{message}</p>}
     <div className="mt-4 flex justify-end gap-2">
       <button ref={cancelReview} type="button" className="rounded border px-3 py-2" disabled={busy} onClick={()=>setReview(null)}>Batal</button>
-      {data.postingEnabled&&<button type="button" className="rounded bg-red-700 px-3 py-2 font-semibold text-white disabled:opacity-50" disabled={busy||!reviewDevice||running} onClick={()=>void post(review)}>{busy?'Mengirim…':'Konfirmasi posting'}</button>}
+      {data.postingEnabled&&<button type="button" className="rounded bg-red-700 px-3 py-2 font-semibold text-white disabled:opacity-50" disabled={busy||!reviewDevice||reviewScopeBusy} onClick={()=>void post(review)}>{busy?'Mengirim…':'Konfirmasi posting'}</button>}
     </div>
   </>}
   </dialog>
   {message&&!review&&<p role="status" className="text-sm">{message}</p>}
-  {running&&<p className="text-sm text-slate-700">Selesaikan atau verifikasi job yang masih terbuka lebih dulu.</p>}
-  <section className="space-y-2 rounded-lg border border-slate-200" id="settlement-actual-queue" aria-label="Antrean dan histori Settlement">
-    <header className="px-3 pt-3"><h4 className="font-semibold">Antrean &amp; histori job</h4>
-      <p className="text-xs text-slate-600">Job Production Run terbaru, diperbarui otomatis setiap 10 detik.</p></header>
-    <div className="max-h-64 overflow-auto">
+  {data.postingEnabled&&<div aria-label="Antrean per company periode terpilih" className="flex flex-wrap gap-2 text-xs">
+    {data.companies.map(c=>{
+      const state=queueStatusFor(c);
+      return <span key={c} className="rounded-full border border-slate-200 px-2 py-1 text-slate-700">
+        <strong>{c}</strong> · {state?(state==='QUEUED'?'Dalam antrean':label[state]):'Belum ada job terbuka'}
+      </span>;
+    })}
+  </div>}
+  <section className="rounded-lg border border-slate-200" id="settlement-actual-queue" aria-label="Antrean dan histori Settlement">
+    <header className="px-3 py-2"><h4 id="settlement-history-heading" className="text-sm font-semibold">Antrean &amp; histori job</h4>
+      <p className="text-xs text-slate-600">Diperbarui otomatis setiap 10 detik.</p></header>
+    <div aria-labelledby="settlement-history-heading" role="region" tabIndex={0}
+      className="overflow-x-auto focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-red-700">
       <table className="w-full text-left text-xs">
-        <thead className="sticky top-0 z-[1] bg-slate-100 text-slate-700"><tr>
+        <thead className="bg-slate-100 text-slate-700"><tr>
           {['Periode','Company','Perangkat','Status','Sumber','Diminta (WIB)','Catatan'].map(h=><th scope="col" className="whitespace-nowrap px-3 py-2" key={h}>{h}</th>)}
         </tr></thead>
         <tbody className="divide-y divide-slate-100">
-          {data.jobs.map(j=>{
+          {pageJobs.map(j=>{
             const device=data.devices.find(candidate=>candidate.id===j.deviceId);
             return <tr key={j.id}>
             <td className="whitespace-nowrap px-3 py-2 font-medium">{String(j.period).padStart(2,'0')}/{j.year}</td>
@@ -135,6 +160,13 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
         </tbody>
       </table>
     </div>
+    {pages>1&&<nav aria-label="Halaman histori Settlement" className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-slate-200 px-3 py-1">
+      <p className="text-xs text-slate-600" aria-live="polite">{first+1}–{first+pageJobs.length} dari {data.jobs.length} job</p>
+      <div className="flex flex-wrap gap-1.5">
+        <button type="button" className={pageButton} disabled={page===0} onClick={()=>setHistoryPage(page-1)}>Sebelumnya</button>
+        <button type="button" className={pageButton} disabled={page>=pages-1} onClick={()=>setHistoryPage(page+1)}>Berikutnya</button>
+      </div>
+    </nav>}
   </section>
  </section>;
 }

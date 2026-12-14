@@ -7,6 +7,7 @@ import type { SchedulePlan } from '@/lib/settlement/schedule-control';
 
 type Response = {plan:SchedulePlan; environment:'preview'|'production'; dispatchReady:boolean};
 const btn = "inline-flex items-center gap-2 min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50";
+const compactBtn = "inline-flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-700 disabled:opacity-50";
 const fmt = (minutes:number) => String(Math.floor(minutes / 60)).padStart(2,'0') + ':' + String(minutes % 60).padStart(2,'0');
 
 export default function SettlementScheduleControl({open}:{open:boolean}) {
@@ -61,21 +62,31 @@ export default function SettlementScheduleControl({open}:{open:boolean}) {
 
   const isPreview=saved.environment==='preview';
   const next=nextScheduleWib(saved.plan,new Date());
-  const configuredDays=WORKDAYS.filter((_,i)=>(saved.plan.daysMask&(1<<i))!==0).join(', ');
-  return <section className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3" aria-label="Pengaturan jadwal Settlement">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="inline-flex items-center gap-2 font-semibold"><CalendarClock size={17}/> Jadwal harian</h3>
-      <span className="rounded-full border bg-white px-3 py-1 text-xs font-semibold">{saved.plan.paused?'Dijeda':isPreview?'Simulasi aktif':'Aktif'}</span>
+  const configuredDays=saved.plan.daysMask===31?'Senin–Jumat':WORKDAYS.filter((_,i)=>(saved.plan.daysMask&(1<<i))!==0).join(', ');
+  const nextLabel=next&&(isPreview||saved.dispatchReady)&&!saved.plan.paused
+    ?new Intl.DateTimeFormat('id-ID',{timeZone:'Asia/Jakarta',dateStyle:'medium',timeStyle:'short'}).format(new Date(next))
+    :null;
+  const status=!isPreview&&!saved.dispatchReady?'Belum aktif':saved.plan.paused?'Dijeda':isPreview?'Simulasi aktif':'Aktif';
+  return <section className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2" aria-label="Pengaturan jadwal Settlement">
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <div className="min-w-0 space-y-0.5">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <h3 className="inline-flex items-center gap-1.5 text-sm font-semibold"><CalendarClock size={16} aria-hidden/> Jadwal harian</h3>
+          <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-xs font-semibold text-slate-700">{status}</span>
+        </div>
+        <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-slate-700">
+          <span>{fmt(saved.plan.minuteOfDay)} WIB · {configuredDays}</span>
+          {nextLabel&&<span>Berikutnya: {nextLabel} WIB</span>}
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button type="button" className={compactBtn} disabled={busy||saved.plan.paused} onClick={()=>void persist({...saved.plan,paused:true},false)}><Pause size={14} aria-hidden/> Pause</button>
+        <button type="button" className={compactBtn} disabled={busy||!saved.plan.paused||(!isPreview&&!saved.dispatchReady)} onClick={()=>void persist({...saved.plan,paused:false},false)}><Play size={14} aria-hidden/> Resume</button>
+        <button ref={settingsButton} type="button" className={compactBtn} aria-haspopup="dialog" disabled={busy}
+          onClick={()=>{loadDraft(saved.plan);setMsg('');settings.current?.showModal();}}>Atur Jadwal</button>
+      </div>
     </div>
-    <p className="text-sm text-slate-700">{fmt(saved.plan.minuteOfDay)} WIB · {configuredDays}</p>
-    {!saved.dispatchReady && <p className="rounded bg-amber-50 p-2 text-xs text-amber-900">{isPreview?'Preview pengaturan. Jadwal tidak mengirim job SAP atau posting.':'Posting terjadwal masih nonaktif. Jam dan hari bisa disiapkan lebih dulu.'}</p>}
-    {next && <p className="text-xs text-slate-700">Waktu berikutnya sesuai pengaturan: {new Intl.DateTimeFormat('id-ID',{timeZone:'Asia/Jakarta',dateStyle:'medium',timeStyle:'short'}).format(new Date(next))} WIB.</p>}
-    <div className="flex flex-wrap items-center gap-2">
-      <button type="button" className={btn} disabled={busy||saved.plan.paused} onClick={()=>void persist({...saved.plan,paused:true},false)}><Pause size={15} aria-hidden/> Pause</button>
-      <button type="button" className={btn} disabled={busy||!saved.plan.paused||(!isPreview&&!saved.dispatchReady)} onClick={()=>void persist({...saved.plan,paused:false},false)}><Play size={15} aria-hidden/> Resume</button>
-      <button ref={settingsButton} type="button" className={btn} aria-haspopup="dialog" disabled={busy}
-        onClick={()=>{loadDraft(saved.plan);setMsg('');settings.current?.showModal();}}>Atur Jadwal</button>
-    </div>
+    {isPreview&&!saved.dispatchReady&&<p className="mt-1 text-xs text-amber-900">Preview pengaturan. Jadwal tidak mengirim job SAP atau posting.</p>}
     <dialog ref={settings} aria-labelledby="settlement-schedule-settings-heading"
       className="m-auto max-h-[85dvh] w-[min(30rem,calc(100vw-2rem))] overflow-auto rounded-xl border border-slate-200 bg-white p-5 text-slate-950 shadow-xl backdrop:bg-slate-900/40"
       onClose={()=>{if(open)settingsButton.current?.focus();}}
@@ -106,6 +117,6 @@ export default function SettlementScheduleControl({open}:{open:boolean}) {
       {msg&&<p role="status" className="text-sm text-slate-700">{msg}</p>}
     </form>
     </dialog>
-    {msg&&<p role="status" className="text-sm text-slate-700">{msg}</p>}
+    {msg&&<p role="status" className="mt-1 text-xs text-slate-700">{msg}</p>}
   </section>;
 }
