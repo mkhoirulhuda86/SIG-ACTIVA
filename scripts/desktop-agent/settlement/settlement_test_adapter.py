@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from zipfile import ZipFile
 
 KOC_SHA = "1576aa06fa8d66bb85238bd27a9a4da7009e7643cd21474b6ef04f998847830f"
@@ -190,6 +191,36 @@ def table_orders(get_table, count_materialized=None):
         get_table().VerticalScrollbar.Position = origin
 
 @contextmanager
+def opened_clipboard(cb, phase):
+    # Retry contention only during acquisition, never a write or a SAP action.
+    for attempt in range(6):
+        try:
+            cb.OpenClipboard()
+            break
+        except Exception as exc:
+            code = getattr(exc, "winerror", None)
+            if code is None and exc.args and isinstance(exc.args[0], int):
+                code = exc.args[0]
+            if type(exc).__name__.lower() != "error" or code not in (0, 5, 170) or attempt == 5:
+                raise Hold(f"WINDOWS_CLIPBOARD_OPEN_{phase}_FAILED") from exc
+            time.sleep(0.025 * (attempt + 1))
+    try:
+        yield
+    finally:
+        cb.CloseClipboard()
+
+
+@contextmanager
+def clipboard_step(phase):
+    try:
+        yield
+    except Hold:
+        raise
+    except Exception as exc:
+        raise Hold(f"WINDOWS_CLIPBOARD_{phase}_FAILED") from exc
+
+
+@contextmanager
 def sap_clipboard(orders):
     """Restore plain text even when Windows materializes equivalent clipboard formats."""
     import win32clipboard as cb
@@ -218,57 +249,50 @@ def sap_clipboard(orders):
         if value is not None:
             cb.SetClipboardText(value, wc.CF_UNICODETEXT)
 
-    before = sequence()
-    cb.OpenClipboard()
-    try:
-        saved_formats = formats()
-    finally:
-        cb.CloseClipboard()
-    extra = saved_formats - plain
-    if extra:
-        require(all(f >= 49152 and cb.GetClipboardFormatName(f) in ole_metadata for f in extra),
-                "WINDOWS_CLIPBOARD_HAS_NON_TEXT_CONTENT")
-        import pythoncom
-        pythoncom.OleInitialize()
-        try:
-            data = pythoncom.OleGetClipboard()
-            offered = {row[0] for row in data.EnumFormatEtc(1).Next(64)}
-            require({13} <= offered <= plain, "WINDOWS_CLIPBOARD_HAS_NON_TEXT_CONTENT")
-        finally:
-            # pythoncom exposes OleInitialize but not OleUninitialize on some builds.
-            ctypes.windll.ole32.OleUninitialize()
-
+    with clipboard_step("SNAPSHOT"):
+        before = sequence()
+        with opened_clipboard(cb, "SNAPSHOT"):
+            saved_formats = formats()
+        extra = saved_formats - plain
+        if extra:
+            require(all(f >= 49152 and cb.GetClipboardFormatName(f) in ole_metadata for f in extra),
+                    "WINDOWS_CLIPBOARD_HAS_NON_TEXT_CONTENT")
+            import pythoncom
+            pythoncom.OleInitialize()
+            try:
+                data = pythoncom.OleGetClipboard()
+                offered = {row[0] for row in data.EnumFormatEtc(1).Next(64)}
+                require({13} <= offered <= plain, "WINDOWS_CLIPBOARD_HAS_NON_TEXT_CONTENT")
+            finally:
+                ctypes.windll.ole32.OleUninitialize()
     expected = "\r\n".join(orders)
-    cb.OpenClipboard()
+    previous = None
+    wrote = False
     try:
-        require(sequence() == before and formats() <= (plain | extra), "WINDOWS_CLIPBOARD_CHANGED")
-        previous = unicode_text()
-        require(not saved_formats or isinstance(previous, str), "WINDOWS_CLIPBOARD_TEXT_UNVERIFIED")
-        try:
-            write(expected)
-        except Exception:
-            write(previous)
-            raise
-    finally:
-        cb.CloseClipboard()
-    try:
-        cb.OpenClipboard()
-        try:
-            require(unicode_text() == expected, "WINDOWS_CLIPBOARD_CHANGED")
-        finally:
-            cb.CloseClipboard()
+        with clipboard_step("WRITE"):
+            with opened_clipboard(cb, "WRITE"):
+                require(sequence() == before and formats() <= (plain | extra), "WINDOWS_CLIPBOARD_CHANGED")
+                previous = unicode_text()
+                require(not saved_formats or isinstance(previous, str), "WINDOWS_CLIPBOARD_TEXT_UNVERIFIED")
+                try:
+                    write(expected)
+                except Exception:
+                    write(previous)
+                    raise
+                wrote = True
+        with clipboard_step("VERIFY"):
+            with opened_clipboard(cb, "VERIFY"):
+                require(unicode_text() == expected, "WINDOWS_CLIPBOARD_CHANGED")
         yield
     finally:
-        cb.OpenClipboard()
-        try:
-            # Some Windows services modify the sequence without changing the text.
-            # Do not clear another application's newly copied content.
-            current = unicode_text()
-            if isinstance(current, str) and current.rstrip("\r\n") == expected and formats() <= (plain | extra):
-                write(previous)
-                require(unicode_text() == previous, "WINDOWS_CLIPBOARD_RESTORE_FAILED")
-        finally:
-            cb.CloseClipboard()
+        if wrote:
+            with clipboard_step("RESTORE"):
+                with opened_clipboard(cb, "RESTORE"):
+                    # Never clear another application's newly copied content.
+                    current = unicode_text()
+                    if isinstance(current, str) and current.rstrip("\r\n") == expected and formats() <= (plain | extra):
+                        write(previous)
+                        require(unicode_text() == previous, "WINDOWS_CLIPBOARD_RESTORE_FAILED")
 
 
 class Sap:
@@ -402,7 +426,10 @@ class Sap:
                 field.Text = order
         else:
             with sap_clipboard(expected):
-                upload.Press()
+                try:
+                    upload.Press()
+                except Exception as exc:
+                    raise Hold("PM_SI_CLIPBOARD_UPLOAD_FAILED") from exc
         self.check(2)
         if direct_page:
             # We verified the whole table empty before entry and only edited this page.
