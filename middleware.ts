@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { otaPreviewRouteStatus } from '@/lib/desktop-agent/ota-preview-route-policy.mjs';
 import { getSessionCookieName, verifySessionToken } from '@/lib/session';
 import { canReadHpp, isHppPath, canManageHpp, HPP_MANAGE_ROUTE } from '@/lib/hpp/access';
 
@@ -97,6 +98,25 @@ export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const isApi = pathname.startsWith('/api/');
   const method = request.method.toUpperCase();
+  const previewStatus = otaPreviewRouteStatus({
+    NODE_ENV: process.env.NODE_ENV,
+    VERCEL: process.env.VERCEL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    VERCEL_GIT_COMMIT_REF: process.env.VERCEL_GIT_COMMIT_REF,
+    VERCEL_URL: process.env.VERCEL_URL,
+    DESKTOP_AGENT_OTA_STAGING_REF: process.env.DESKTOP_AGENT_OTA_STAGING_REF,
+    DESKTOP_AGENT_OTA_ENABLED: process.env.DESKTOP_AGENT_OTA_ENABLED,
+    DESKTOP_AGENT_OTA_PROBE_ONLY: process.env.DESKTOP_AGENT_OTA_PROBE_ONLY,
+    DESKTOP_AGENT_OTA_KEY_ID: process.env.DESKTOP_AGENT_OTA_KEY_ID,
+    DESKTOP_AGENT_OTA_OWNER_LINK_ENABLED: process.env.DESKTOP_AGENT_OTA_OWNER_LINK_ENABLED,
+  }, request.nextUrl.origin, pathname, method);
+
+  if (previewStatus === 200) return applySecurityHeaders(NextResponse.next());
+  if (previewStatus !== null) {
+    return applySecurityHeaders(NextResponse.json({ error: 'Preview unavailable' }, {
+      status: previewStatus, headers: { 'Cache-Control': 'private, no-store' },
+    }));
+  }
 
   // Upload-only release: agent routes are opt-in, independent of HPP Excel import.
   if (process.env.NEXT_PUBLIC_HPP_AGENT_ENABLED !== 'true') {

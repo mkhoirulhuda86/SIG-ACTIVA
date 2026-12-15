@@ -1,4 +1,5 @@
 'use client';
+import dynamic from 'next/dynamic';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {Activity,ListChecks,Monitor,RefreshCw,LogIn,Plus} from 'lucide-react';
 import {WorkspaceFeedback} from '@/app/components/ui/workspace-feedback';
@@ -11,6 +12,8 @@ type Job={id:string;deviceId:string;kind:'HPP'|'TB'|'SETTLEMENT';companyCode:str
 type Login={deviceId:string;capable:boolean;state:string|null;outcome:string|null;createdAt:string|null}|null;
 type Listing={devices:Device[];jobs:Job[];login:Login;registrationEnabled:boolean};
 const endpoint='/api/admin/desktop-agents';
+const DesktopAgentOtaPreview=dynamic(()=>import('./DesktopAgentOtaPreview'));
+const otaPreviewEnabled=process.env.NEXT_PUBLIC_DESKTOP_AGENT_OTA_PREVIEW==='1';
 const labels:Record<State,string>={queued:'Dalam antrean',working:'Sedang berjalan',review:'Perlu review',complete:'Selesai',failed:'Gagal / ditutup'};
 const tones:Record<string,string>={online:'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',waiting:'bg-amber-500/10 text-amber-800 dark:text-amber-300',offline:'bg-red-500/10 text-red-700 dark:text-red-300',muted:'bg-muted text-muted-foreground'};
 const panel='rounded-2xl border border-border bg-card p-4 shadow-sm md:p-5';
@@ -119,6 +122,7 @@ export default function DesktopAgentAdmin(){
     {!outdated&&devices.length===0&&<WorkspaceFeedback className="mt-3" kind="empty" title="Belum ada perangkat." description="Perangkat yang sudah terdaftar akan muncul di sini."/>}
    </div>
   </section>
+  {otaPreviewEnabled&&<DesktopAgentOtaPreview/>}
   <section className={panel}>
    <div className="flex flex-wrap items-end justify-between gap-3">
     <div><h2 className="text-lg font-semibold">Antrean gabungan</h2><p className="text-sm text-muted-foreground">HPP, Trial Balance, dan Settlement. Menampilkan sampai 100 pekerjaan.</p></div>
@@ -142,3 +146,4 @@ export default function DesktopAgentAdmin(){
   </dialog>
  </div>;
 }
+
