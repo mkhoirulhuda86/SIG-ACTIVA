@@ -95,7 +95,7 @@ async function expire(cfg:ActualConfig){
 }
 export async function readActual(cfg:ActualOperatorConfig) {
   await Promise.all(cfg.eligibleDeviceIds.map(deviceId=>expire({...cfg,deviceId})));
-  return prisma.$queryRaw`SELECT id,"deviceId",company,year,period,source,status,result - ARRAY['fiReceiptHash','fiRetryAttempts','fiRetryPending','fiEvidence','exceptionOrders']::text[] AS result,"createdAt","updatedAt"
+  return prisma.$queryRaw`SELECT id,"deviceId",company,year,period,source,status,"preparedOrderCount",result - ARRAY['fiReceiptHash','fiRetryAttempts','fiRetryPending','fiEvidence','exceptionOrders']::text[] AS result,"createdAt","updatedAt"
     FROM public."SettlementActualJob"
     WHERE "deviceId" IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.eligibleDeviceIds)}::jsonb))
     ORDER BY "createdAt" DESC LIMIT 30`;

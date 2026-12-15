@@ -6,6 +6,17 @@ const prePosting = new Set<unknown>(['NO_ORDERS','HELD']);
 const postPosting = new Set<unknown>(['ACTUAL_COMPLETED','ACTUAL_EXCEPTION','ACTUAL_UNVERIFIED']);
 const isId = (value:unknown): value is string => typeof value==='string' && /^[0-9]{1,12}$/.test(value) && /[1-9]/.test(value);
 const isCount = (value:unknown): value is number => typeof value==='number' && Number.isSafeInteger(value) && value>=0;
+export type SuccessfulCountInput = {status:unknown;orders?:unknown;processedOrders?:unknown;executed?:unknown};
+
+// Verified SAP count is preferred. When KO8G completed without errors,
+// the operator's reporting rule counts the orders admitted by the posting permit.
+export function settlementSuccessCount(result:SuccessfulCountInput, prepared?:number|null):number|null {
+  if(result.status==='NO_ORDERS')return 0;
+  if(result.status!=='ACTUAL_COMPLETED'&&result.status!=='ACTUAL_EXCEPTION')return null;
+  if(isCount(result.processedOrders)&&(!isCount(prepared)||result.processedOrders<=prepared))return result.processedOrders;
+  if(result.status==='ACTUAL_COMPLETED'&&result.executed===true&&isCount(prepared)&&prepared>0&&result.orders===prepared)return prepared;
+  return null;
+}
 export type SettlementFiDocument =
   | {number:string;fiscalYear:number;company:ActualCompany;source?:'FB03'}
   | {number:string;fiscalYear:null;company:null;source:'ACCOUNTING_DOCUMENTS'};
@@ -66,11 +77,11 @@ export function actualSummary(scope:ActualScope, raw:unknown, prepared:number|nu
   if (!(prepared===null ? prePosting : postPosting).has(r.status)) throw Error('Actual state mismatch');
   if (!(r.orders===null || isCount(r.orders)) || (prepared!==null && r.orders!==prepared) ||
       (r.status==='NO_ORDERS' && r.orders!==0)) throw Error('Invalid order count');
-  const processedOrders=r.status==='NO_ORDERS'?0:
-    (r.status==='ACTUAL_COMPLETED'||r.status==='ACTUAL_EXCEPTION')&&prepared!==null&&
-    isCount(r.processedOrders)&&r.processedOrders<=prepared?r.processedOrders:null;
+  const processedOrders=settlementSuccessCount({
+    status:r.status,orders:r.orders,processedOrders:r.processedOrders,executed:prepared!==null,
+  },prepared);
   const reason=typeof r.reason==='string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(r.reason)?r.reason:undefined;
-  // orders is the prepared KOC4 count; only processedOrders is proven KO8G settlement success.
+  // orders is the prepared count; processedOrders follows the no-error result rule above.
   return {...scope,status:r.status as ActualStatus,orders:r.orders,processedOrders,reason,
     executed:prepared!==null ? (r.status==='ACTUAL_UNVERIFIED'?null:true) : false};
 }
