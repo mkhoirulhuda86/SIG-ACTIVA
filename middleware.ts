@@ -96,6 +96,7 @@ function hasValidSameOrigin(request: NextRequest): boolean {
 
 export async function middleware(request: NextRequest) {
   if (isOtaPreviewLocked({
+    NODE_ENV: process.env.NODE_ENV,
     VERCEL: process.env.VERCEL,
     VERCEL_ENV: process.env.VERCEL_ENV,
     VERCEL_GIT_COMMIT_REF: process.env.VERCEL_GIT_COMMIT_REF,
