@@ -476,9 +476,9 @@ def extract_orders(args, request, source, report):
     shutil.copyfile(source, engine)
     require(hashlib.sha256(engine.read_bytes()).hexdigest() == KOC_SHA, "KOC4_ENGINE_HASH_MISMATCH")
     host = Path(os.environ["SystemRoot"]) / "System32" / "cscript.exe"
-    proc = subprocess.run([str(host), "//nologo", "//T:900", str(engine)],
+    proc = subprocess.run([str(host), "//nologo", "//T:3600", str(engine)],
                           input=f'{request["company"]}\n{request["period"]}\n{request["year"]}\n1\n',
-                          capture_output=True, text=True, errors="replace", timeout=920,
+                          capture_output=True, text=True, errors="replace", timeout=3620,
                           creationflags=subprocess.CREATE_NO_WINDOW)
     (args.work / "koc4.private.log").write_text(proc.stdout + "\n" + proc.stderr, encoding="utf-8")
     require(proc.returncode == 0, "KOC4_SCRIPT_FAILED")

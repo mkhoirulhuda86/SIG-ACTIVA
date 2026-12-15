@@ -193,7 +193,7 @@ export async function claimActual(cfg:ActualConfig){
         }
       }
     const [row]=await tx.$queryRaw<Row[]>`UPDATE public."SettlementActualJob" SET status='RUNNING',
-      "leaseHash"=${sha(lease)},"leaseUntil"=now()+interval '30 minutes',"updatedAt"=now()
+      "leaseHash"=${sha(lease)},"leaseUntil"=now()+interval '75 minutes',"updatedAt"=now()
       WHERE id=(SELECT id FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED'
         AND "workDate"=(now() AT TIME ZONE 'Asia/Jakarta')::date AND company IN (SELECT jsonb_array_elements_text(${allowed}::jsonb))
         AND (source='MANUAL' OR ${daily})
