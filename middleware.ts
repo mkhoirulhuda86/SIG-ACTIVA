@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isOtaPreviewLocked } from '@/lib/desktop-agent/ota-stage-safety.mjs';
 import { getSessionCookieName, verifySessionToken } from '@/lib/session';
 import { canReadHpp, isHppPath, canManageHpp, HPP_MANAGE_ROUTE } from '@/lib/hpp/access';
 
@@ -94,6 +95,19 @@ function hasValidSameOrigin(request: NextRequest): boolean {
 }
 
 export async function middleware(request: NextRequest) {
+  if (isOtaPreviewLocked({
+    VERCEL: process.env.VERCEL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    VERCEL_GIT_COMMIT_REF: process.env.VERCEL_GIT_COMMIT_REF,
+    DESKTOP_AGENT_OTA_STAGING_REF: process.env.DESKTOP_AGENT_OTA_STAGING_REF,
+    DESKTOP_AGENT_OTA_ENABLED: process.env.DESKTOP_AGENT_OTA_ENABLED,
+    DESKTOP_AGENT_OTA_PROBE_ONLY: process.env.DESKTOP_AGENT_OTA_PROBE_ONLY,
+    DESKTOP_AGENT_OTA_KEY_ID: process.env.DESKTOP_AGENT_OTA_KEY_ID,
+  })) {
+    return applySecurityHeaders(NextResponse.json({ error: 'Preview unavailable' }, {
+      status: 503, headers: { 'Cache-Control': 'private, no-store' },
+    }));
+  }
   const { pathname } = request.nextUrl;
   const isApi = pathname.startsWith('/api/');
   const method = request.method.toUpperCase();

@@ -2,6 +2,7 @@ require('dotenv').config();
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import pg from 'pg';
+import { guardOtaPreviewDatabaseUrl } from './desktop-agent/ota-stage-safety.mjs';
 
 const { Pool } = pg;
 
@@ -10,7 +11,8 @@ const toPositiveInt = (value: string | undefined, fallback: number): number => {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 };
 
-if (!process.env.DATABASE_URL) {
+const databaseUrl = guardOtaPreviewDatabaseUrl(process.env);
+if (!databaseUrl) {
   throw new Error('DATABASE_URL env variable is not set');
 }
 
@@ -25,7 +27,7 @@ const poolIdleTimeout = toPositiveInt(process.env.DB_POOL_IDLE_TIMEOUT_MS, 30_00
 const poolConnectionTimeout = toPositiveInt(process.env.DB_POOL_CONNECTION_TIMEOUT_MS, 5_000);
 
 const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
+  connectionString: databaseUrl,
   max: poolMax,
   idleTimeoutMillis: poolIdleTimeout,
   connectionTimeoutMillis: poolConnectionTimeout,
