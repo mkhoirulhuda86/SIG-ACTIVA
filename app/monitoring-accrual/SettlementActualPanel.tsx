@@ -1,5 +1,6 @@
 "use client";
 import {useEffect,useRef,useState} from 'react';
+import {settlementSuccessCount} from '@/lib/settlement/actual-result';
 import DesktopAgentDevicePicker from '@/components/DesktopAgentDevicePicker';
 import { hasSelectedAgentDevice,type SelectableAgentDevice } from '@/lib/desktop-agent/device-picker';
 const historyColumns=['Periode','Company','Perangkat','Status','Sumber','Diminta (WIB)','Catatan'] as const;
@@ -8,12 +9,15 @@ const maximumColumnWidth=1024;
 const boundWidth=(v:number,index:number)=>Math.min(maximumColumnWidth,Math.max(columnMinimums[index],v));
 
 type Scope={company:string;year:number;period:number;deviceId:string};
-type Outcome={status:string;processedOrders?:number|null};
-type Job=Scope&{id:string;status:string;source?:string;createdAt?:string;result?:Outcome};
+type Outcome={status:string;processedOrders?:number|null;orders?:number|null;executed?:boolean|null};
+type Job=Scope&{id:string;status:string;source?:string;createdAt?:string;result?:Outcome;preparedOrderCount?:number|null};
 type Actual={postingEnabled:boolean;defaultDeviceId:string;companies:string[];devices:SelectableAgentDevice[];jobs:Job[]};
 const HISTORY_PAGE_SIZE=6;
 const pageButton='min-h-11 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-700 disabled:opacity-50';
 const label:Record<string,string>={QUEUED:'Antrean',RUNNING:'Berjalan',POSTING:'Izin posting diberikan',DONE:'Hasil diterima',EXPIRED:'Kedaluwarsa tanpa posting',UNVERIFIED:'Perlu verifikasi SAP',HELD:'Ditahan sebelum posting',NO_ORDERS:'Tidak ada order',ACTUAL_COMPLETED:'KO8G selesai',ACTUAL_EXCEPTION:'Ada exception',ACTUAL_UNVERIFIED:'Posting belum terverifikasi'};
+function outcomeInStatus(result?:Outcome){
+ return result?.status==='ACTUAL_COMPLETED'||result?.status==='ACTUAL_EXCEPTION'||result?.status==='NO_ORDERS';
+}
 function when(value?:string){
   const time=value?new Date(value):null;
   return time&&Number.isFinite(time.valueOf())?new Intl.DateTimeFormat('id-ID',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Jakarta'}).format(time):'–';
@@ -22,13 +26,12 @@ const openPriority=['POSTING','RUNNING','QUEUED'] as const;
 export function settlementScopeQueueStatus(jobs:Job[],scope:Pick<Scope,'company'|'year'|'period'>){
  return openPriority.find(status=>jobs.some(j=>j.status===status&&j.company===scope.company&&j.year===scope.year&&j.period===scope.period));
 }
-export function SettlementHistoryNote({result}:{result:Outcome}){
- const n=result.processedOrders;
- const count=typeof n==='number'&&Number.isSafeInteger(n)&&n>=0?n:null;
- if(result.status==='NO_ORDERS')return <span>Tidak ada order</span>;
+export function SettlementHistoryNote({result,preparedOrderCount}:{result:Outcome;preparedOrderCount?:number|null}){
+ const count=settlementSuccessCount(result,preparedOrderCount);
+ if(result.status==='NO_ORDERS')return <span>Tidak ada order · 0 order</span>;
  if(result.status==='ACTUAL_COMPLETED'||result.status==='ACTUAL_EXCEPTION'){
    const status=result.status==='ACTUAL_EXCEPTION'?'Ada exception':'KO8G selesai';
-   return <span>{status} · {count===null?'Jumlah berhasil tidak tercatat':`${count} order berhasil diproses`}</span>;
+   return <span>{status} · {count===null?'Jumlah berhasil belum terbaca':`${count} order berhasil diproses`}</span>;
  }
  return <span>{label[result.status]||'Periksa status SAP'}</span>;
 }
@@ -190,11 +193,15 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
             <td className="whitespace-nowrap px-3 py-2 font-medium">{String(j.period).padStart(2,'0')}/{j.year}</td>
             <td className="px-3 py-2">{j.company}</td>
             <td className="break-words px-3 py-2">{device?.name??"Tidak aktif"}</td>
-            <td className="px-3 py-2"><span className={'rounded-full px-2 py-1 font-medium '+(j.status==='UNVERIFIED'?'bg-amber-100 text-amber-900':j.status==='DONE'?'bg-emerald-50 text-emerald-900':'bg-slate-100 text-slate-800')}>{label[j.status]||j.status}</span></td>
+            <td className="break-words px-3 py-2">
+              {j.result&&outcomeInStatus(j.result)
+                ? <span className={'inline-block rounded-lg px-2 py-1 font-medium '+(j.result.status==='ACTUAL_EXCEPTION'?'bg-amber-100 text-amber-900':'bg-emerald-50 text-emerald-900')}><SettlementHistoryNote result={j.result} preparedOrderCount={j.preparedOrderCount}/></span>
+                : <span className={'rounded-full px-2 py-1 font-medium '+(j.status==='UNVERIFIED'?'bg-amber-100 text-amber-900':j.status==='DONE'?'bg-emerald-50 text-emerald-900':'bg-slate-100 text-slate-800')}>{label[j.status]||j.status}</span>}
+            </td>
             <td className="px-3 py-2">{j.source==='SCHEDULE'?'Jadwal':j.source==='MANUAL'?'Manual':'–'}</td>
             <td className="px-3 py-2">{when(j.createdAt)}</td>
             <td className="break-words px-3 py-2">
-              {j.result ? <SettlementHistoryNote result={j.result}/> :
+              {j.result ? (outcomeInStatus(j.result)?'–':<SettlementHistoryNote result={j.result}/>) :
                 j.status==='QUEUED'?'Menunggu Desktop Agent':j.status==='RUNNING'?'Menyiapkan order SAP':j.status==='POSTING'?'Menunggu hasil SAP':j.status==='UNVERIFIED'?'Cek log SAP sebelum melanjutkan':'–'}
             </td>
           </tr>})}
