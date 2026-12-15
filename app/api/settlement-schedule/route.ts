@@ -6,6 +6,7 @@ import { actualConfig } from '@/lib/settlement/actual-queue';
 import type { SchedulePlan } from '@/lib/settlement/schedule-control';
 
 export const runtime = 'nodejs';
+// Settlement shares the finance operator policy: Admin System and Staff Accounting.
 
 function environment() {
   const env = scheduleAvailability(process.env);
@@ -16,7 +17,7 @@ function environment() {
 export async function GET(req: NextRequest) {
   try {
     const env = environment();
-    await user(req, false, true);
+    await user(req);
     const [plan] = await prisma.$queryRaw<SchedulePlan[]>`SELECT "revision","paused","minuteOfDay","daysMask","excludedDates" FROM public."SettlementScheduleControl" WHERE "id"=true`;
     if (!plan) throw new AgentError('Konfigurasi jadwal belum disiapkan.',503);
     return reply({ plan, environment: env, dispatchReady: env==='production' && actualConfig()?.dailyEnabled===true });
@@ -26,7 +27,7 @@ export async function GET(req: NextRequest) {
 export async function PUT(req: NextRequest) {
   try {
     const env = environment();
-    const actor = await user(req, true, true);
+    const actor = await user(req, true);
     let plan: SchedulePlan;
     try { plan = validateScheduleRequest(await body(req)); }
     catch (error) {
