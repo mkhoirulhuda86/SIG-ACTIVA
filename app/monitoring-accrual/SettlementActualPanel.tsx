@@ -48,6 +48,7 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
  const [review,setReview]=useState<Scope|null>(null);
  const [busy,setBusy]=useState(false);
  const [message,setMessage]=useState('');
+ const [readFailed,setReadFailed]=useState(false);
  const [historyPage,setHistoryPage]=useState(0);
  const reviewDialog=useRef<HTMLDialogElement>(null);
  const cancelReview=useRef<HTMLButtonElement>(null);
@@ -71,8 +72,9 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
     const value=await r.json() as Actual;
     if(ctrl.signal.aborted)return;
     setData(value);
+    setReadFailed(false);
     setCompany(c=>value.companies.includes(c)?c:value.companies[0]||'');
-   }catch{if(!ctrl.signal.aborted)setMessage('Status Production Run belum dapat dibaca.');}
+   }catch{if(!ctrl.signal.aborted)setReadFailed(true);}
    finally{loading=false;}
   }
   const timer=setInterval(()=>{void refresh();},10000);void refresh();
@@ -94,11 +96,11 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
    if(!r.ok)throw Error(out.error||'Permintaan tidak diterima.');
    setReview(null);setHistoryPage(0);setMessage('Job Production Run masuk antrean. Jangan kirim ulang.');
    const refresh=await fetch('/api/settlement-actual',{cache:'no-store'});
-   if(refresh.ok)setData(await refresh.json() as Actual);
+   if(refresh.ok){setData(await refresh.json() as Actual);setReadFailed(false);}
   }catch(e){setMessage(e instanceof Error?e.message:'Koneksi terputus. Periksa antrean sebelum mengulang.');}
   finally{setBusy(false);}
  }
- if(!data)return <section id="settlement-actual-queue" className="rounded-lg border border-slate-200 p-3" aria-label="Antrean dan histori Settlement"><h3 className="font-semibold">Antrean &amp; histori job</h3><p className="text-sm text-slate-600">{message||"Antrean Production Run belum tersedia."}</p></section>;
+ if(!data)return <section id="settlement-actual-queue" className="rounded-lg border border-slate-200 p-3" aria-label="Antrean dan histori Settlement"><h3 className="font-semibold">Antrean &amp; histori job</h3><p className="text-sm text-slate-600">{message||(readFailed?'Antrean tidak dapat dimuat. Sistem akan mencoba lagi.':'Antrean Production Run belum tersedia.')}</p></section>;
  const pages=Math.max(1,Math.ceil(data.jobs.length/HISTORY_PAGE_SIZE));
  const page=Math.min(historyPage,pages-1);
  const first=page*HISTORY_PAGE_SIZE;
@@ -106,8 +108,8 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
  const selectedId=deviceId??(hasSelectedAgentDevice(data.devices,data.defaultDeviceId)?data.defaultDeviceId:'');
  const selected=hasSelectedAgentDevice(data.devices,selectedId);
  const reviewDevice=data.devices.find(device=>device.id===review?.deviceId&&!device.revokedAt);
- const queueStatusFor=(c:string)=>settlementScopeQueueStatus(data.jobs,{company:c,year:Number(year),period:Number(period)});
- const selectedScopeBusy=Boolean(queueStatusFor(company));
+ const selectedStatus=settlementScopeQueueStatus(data.jobs,{company,year:Number(year),period:Number(period)});
+ const selectedScopeBusy=Boolean(selectedStatus);
  const reviewScopeBusy=Boolean(review&&settlementScopeQueueStatus(data.jobs,review));
  return <section className="space-y-3" aria-label={onFiscalChange?'Settlement Manual':'Contoh pilihan perangkat Settlement'}>
   <h3 className="font-semibold">{onFiscalChange?'Settlement Manual':'Contoh pilihan perangkat Settlement'}</h3>
@@ -138,14 +140,11 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
   </>}
   </dialog>
   {message&&!review&&<p role="status" className="text-sm">{message}</p>}
-  {data.postingEnabled&&<div aria-label="Antrean per company periode terpilih" className="flex flex-wrap gap-2 text-xs">
-    {data.companies.map(c=>{
-      const state=queueStatusFor(c);
-      return <span key={c} className="rounded-full border border-slate-200 px-2 py-1 text-slate-700">
-        <strong>{c}</strong> · {state?(state==='QUEUED'?'Dalam antrean':label[state]):'Belum ada job terbuka'}
-      </span>;
-    })}
-  </div>}
+  {!message&&!review&&selectedStatus&&<p role="status" className="text-sm text-slate-700">
+    {selectedStatus==='UNVERIFIED'?'Hasil posting sebelumnya perlu diverifikasi di SAP.':
+      'Job untuk company dan periode ini masih aktif. Tunggu sampai selesai untuk menjalankan lagi.'}
+  </p>}
+  {readFailed&&<p role="status" className="text-sm text-slate-600">Antrean belum bisa diperbarui. Sistem akan mencoba lagi.</p>}
   <section className="rounded-lg border border-slate-200" id="settlement-actual-queue" aria-label="Antrean dan histori Settlement">
     <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2">
       <div><h4 id="settlement-history-heading" className="text-sm font-semibold">Antrean &amp; histori job</h4>

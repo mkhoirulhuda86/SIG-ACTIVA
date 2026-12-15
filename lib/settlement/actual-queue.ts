@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { AgentError, secret, sha } from '@/lib/hpp/agent-server';
 import { actualSummary } from './actual-result';
@@ -13,12 +14,18 @@ export type ActualOperatorConfig = ActualConfig & {eligibleDeviceIds:string[]};
 type Row = ActualScope & {id:string; status:string; preparedOrderCount:number|null; postingGrantedAt:Date|null};
 type Queryable = Pick<typeof prisma,'$queryRaw'>;
 
+// permitPosting persists these fields atomically before the agent can Execute.
+const noPostingEvidence=Prisma.sql`"postingGrantedAt" IS NULL AND "manifestHash" IS NULL
+  AND "preparedOrderCount" IS NULL AND result IS NULL`;
+const closedWithoutPosting=Prisma.sql`status='UNVERIFIED' AND "leaseHash" IS NULL
+  AND "leaseUntil" IS NULL AND ${noPostingEvidence}`;
+
 export async function actualDesktopState(tx:Queryable,cfg:ActualConfig) {
   const [row]=await tx.$queryRaw<{active:boolean;oldest:Date|null}[]>`WITH today AS (SELECT (now() AT TIME ZONE 'Asia/Jakarta')::date AS date),
   ready_schedule AS (SELECT ${cfg.dailyEnabled===true} AND EXISTS (SELECT 1 FROM public."SettlementScheduleControl" WHERE id=true AND NOT paused) AS yes)
   SELECT EXISTS(SELECT 1 FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status IN ('RUNNING','POSTING') AND "leaseUntil">now()) AS active,
     CASE WHEN EXISTS(SELECT 1 FROM public."SettlementActualJob"
-      WHERE status='UNVERIFIED' OR (status IN ('RUNNING','POSTING')
+      WHERE (status='UNVERIFIED' AND NOT (${closedWithoutPosting})) OR (status IN ('RUNNING','POSTING')
         AND ("deviceId"<>${cfg.deviceId} OR "leaseUntil"<=now()))) THEN NULL
     ELSE (SELECT min(candidate.created) FROM (
       SELECT j."createdAt" AS created FROM public."SettlementActualJob" j, today t, ready_schedule r
@@ -73,8 +80,12 @@ function checkPeriod(cfg:ActualConfig, scope:ActualScope) {
     !Number.isInteger(scope.period)||scope.period<1||scope.period>16)throw new AgentError('Cakupan posting belum diizinkan.',400);
 }
 async function expire(cfg:ActualConfig){
-  await prisma.$executeRaw`UPDATE public."SettlementActualJob" SET status='UNVERIFIED',"leaseHash"=NULL,"leaseUntil"=NULL,"updatedAt"=now()
-    WHERE "deviceId"=${cfg.deviceId} AND status IN ('RUNNING','POSTING') AND "leaseUntil"<=now()`;
+  await prisma.$executeRaw`UPDATE public."SettlementActualJob" SET
+    status=CASE WHEN (status='RUNNING' AND ${noPostingEvidence}) OR (${closedWithoutPosting})
+      THEN 'EXPIRED' ELSE 'UNVERIFIED' END,
+    "leaseHash"=NULL,"leaseUntil"=NULL,"updatedAt"=now()
+    WHERE "deviceId"=${cfg.deviceId} AND
+      ((status IN ('RUNNING','POSTING') AND "leaseUntil"<=now()) OR (${closedWithoutPosting}))`;
   await prisma.$executeRaw`UPDATE public."SettlementActualJob" SET status='EXPIRED',"updatedAt"=now()
     WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED' AND "workDate"<(now() AT TIME ZONE 'Asia/Jakarta')::date`;
 
@@ -95,6 +106,9 @@ export async function enqueueActual(cfg:ActualConfig, actor:number, scope:Actual
     if(!target)throw new AgentError('Perangkat Settlement tidak aktif.',409);
     // Use the same lock order as claimActual; the partial index also guards direct races.
     await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(2094253100, 1)`;
+    // Close legacy no-permit jobs even if the operator selects a different device.
+    await tx.$executeRaw`UPDATE public."SettlementActualJob" SET status='EXPIRED',"updatedAt"=now()
+      WHERE company=${scope.company} AND year=${scope.year} AND period=${scope.period} AND ${closedWithoutPosting}`;
     const [row]=await tx.$queryRaw<{id:string;status:string}[]>`INSERT INTO public."SettlementActualJob"
       (id,"deviceId","requestedBy",company,year,period,"workDate")
       VALUES (${id}::uuid,${cfg.deviceId},${actor},${scope.company},${scope.year},${scope.period},(now() AT TIME ZONE 'Asia/Jakarta')::date)
@@ -130,7 +144,8 @@ export async function claimActual(cfg:ActualConfig){
       await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(2094253100, 1)`;
       const [other]=await tx.$queryRaw<{active:boolean}[]>`SELECT EXISTS(
         SELECT 1 FROM public."SettlementActualJob"
-        WHERE "deviceId"<>${cfg.deviceId} AND status IN ('RUNNING','POSTING','UNVERIFIED')
+        WHERE "deviceId"<>${cfg.deviceId} AND (status IN ('RUNNING','POSTING')
+           OR (status='UNVERIFIED' AND NOT (${closedWithoutPosting})))
       ) AS active`;
       if(other?.active)return null;
       const state=await actualDesktopState(tx,cfg);
