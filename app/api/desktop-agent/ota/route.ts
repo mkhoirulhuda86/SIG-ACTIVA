@@ -1,6 +1,6 @@
 import type {NextRequest} from 'next/server';
 import {AgentError,body,device,fail,reply} from '@/lib/hpp/agent-server';
-import {armUpdate,claimUpdate,finishUpdate,isId,isToken,observation,requireConfig,updateHeartbeat} from '@/lib/desktop-agent/ota-server';
+import {armUpdate,claimUpdate,finishUpdate,isId,isToken,observation,requireConfig,updateHeartbeat,verifyCanaryHealth} from '@/lib/desktop-agent/ota-server';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 export async function POST(req:NextRequest){
@@ -8,6 +8,7 @@ export async function POST(req:NextRequest){
   const cfg=requireConfig(),id=await device(req),b=await body(req),keys=Object.keys(b).sort().join(',');
   if(b.protocol!==1)throw new AgentError('Protokol tidak sah.',400);
   if(b.action==='heartbeat'&&keys==='action,healthy,packageSha256,protocol,sequence,startId,version')return reply(await updateHeartbeat(cfg,id,b));
+  if(b.action==='canaryHealth'&&keys==='action,healthy,packageSha256,protocol,sequence,startId,version')return reply(await verifyCanaryHealth(cfg,id,b));
   if(b.action==='claim'&&keys==='action,claimToken,protocol'&&isToken(b.claimToken))return reply(await claimUpdate(cfg,id,b.claimToken));
   if(b.action==='arm'&&keys==='action,claimToken,protocol,restartNonce,targetId'&&isId(b.targetId)&&isToken(b.claimToken)&&isToken(b.restartNonce))
    return reply(await armUpdate(cfg,id,b.targetId,b.claimToken,b.restartNonce));

@@ -1,8 +1,8 @@
 'use client';
 import {useEffect,useId,useRef,useState} from 'react';
 
-export type OtaAdminRelease={id:string;version:string};
-export type OtaAdminDevice={id:string;name:string;version:string|null;eligible:boolean;online:boolean};
+export type OtaAdminRelease={id:string;version:string;sequence:number};
+export type OtaAdminDevice={id:string;name:string;version:string|null;highestSequence:number|null;eligible:boolean;online:boolean};
 export type OtaAdminProgress={deviceId:string;releaseId:string;deviceName:string;releaseVersion:string;state:'QUEUED'|'DEFERRED'|'DOWNLOADING'|'VERIFYING'|'RESTARTING'|'VERIFIED'|'ROLLED_BACK'|'FAILED'|'EXPIRED'|'UNKNOWN'};
 export type OtaAdminListing={releases:OtaAdminRelease[];devices:OtaAdminDevice[];progress:OtaAdminProgress[]};
 type Target={id:string;name:string;version:string|null};
@@ -21,17 +21,19 @@ export default function DesktopAgentUpdates({listing,loading,readFailed,onRefres
  onRefresh:()=>void;onQueue:(releaseId:string,deviceIds:string[])=>Promise<void>;
 }){
  const headingId=useId(),dialogId=useId();
- const [releaseId,setReleaseId]=useState('');
+ const [releaseId,setReleaseId]=useState<string|null>(null);
  const [selected,setSelected]=useState<string[]>([]);
  const [confirm,setConfirm]=useState<Confirm|null>(null);
  const [busy,setBusy]=useState(false);
  const [message,setMessage]=useState('');
  const [submitError,setSubmitError]=useState('');
  const dialog=useRef<HTMLDialogElement>(null);
- const openButton=useRef<HTMLButtonElement>(null);
+ const openButton=useRef<HTMLButtonElement|null>(null);
  const cancelButton=useRef<HTMLButtonElement>(null);
- const release=listing?.releases.find(r=>r.id===releaseId);
- const eligible=(listing?.devices??[]).filter(d=>d.eligible&&!!release&&d.version!==release.version);
+ const release=listing?.releases.find(r=>r.id===(releaseId??listing?.releases[0]?.id));
+ const alreadyAssigned=new Set((listing?.progress??[]).filter(p=>p.releaseId===release?.id).map(p=>p.deviceId));
+ const needsUpdate=(d:OtaAdminDevice)=>!!release&&d.highestSequence!==null&&d.highestSequence<release.sequence;
+ const eligible=(listing?.devices??[]).filter(d=>d.eligible&&needsUpdate(d)&&!alreadyAssigned.has(d.id));
  const eligibleIds=new Set(eligible.map(d=>d.id));
  const currentSelection=eligible.filter(d=>selected.includes(d.id));
  const maxBatch=10;
@@ -43,10 +45,11 @@ export default function DesktopAgentUpdates({listing,loading,readFailed,onRefres
   if(confirm&&el&&!el.open){el.showModal();cancelButton.current?.focus();}
   if(!confirm&&el?.open)el.close();
  },[confirm]);
- function begin(){
-  if(stale||busy||!release||!currentSelection.length||currentSelection.length>maxBatch)return;
+ function begin(targets:Target[],trigger:HTMLButtonElement){
+  if(stale||busy||!release||!targets.length||targets.length>maxBatch||!targets.every(t=>eligibleIds.has(t.id)))return;
+  openButton.current=trigger;
   setSubmitError('');setMessage('');
-  setConfirm({release,targets:currentSelection.map(({id,name,version})=>({id,name,version}))});
+  setConfirm({release,targets:targets.map(({id,name,version})=>({id,name,version}))});
  }
  async function queue(){
   if(busy||!confirm||stale)return;
@@ -72,7 +75,7 @@ export default function DesktopAgentUpdates({listing,loading,readFailed,onRefres
   {listing&&<>
    <div className="flex flex-wrap items-end gap-2">
     <label className="flex flex-col gap-1 text-sm font-medium">Versi rilis
-     <select className="min-h-11 rounded-lg border border-border bg-background px-3" value={releaseId}
+     <select className="min-h-11 rounded-lg border border-border bg-background px-3" value={release?.id??''}
        onChange={e=>{setReleaseId(e.target.value);setSelected([]);}} disabled={stale||busy}>
       <option value="">Pilih versi</option>
       {listing.releases.map(r=><option key={r.id} value={r.id}>{r.version}</option>)}
@@ -80,14 +83,14 @@ export default function DesktopAgentUpdates({listing,loading,readFailed,onRefres
     </label>
     <button type="button" className={btn} disabled={stale||busy||!activeAvailable.length||currentSelection.length>=maxBatch}
       onClick={()=>setSelected([...selectedIds,...activeAvailable.map(d=>d.id)].slice(0,maxBatch))}>Pilih agent aktif</button>
-    <button ref={openButton} type="button" className={primary} aria-haspopup="dialog"
-      disabled={stale||busy||!release||!currentSelection.length} onClick={begin}>Tinjau update ({currentSelection.length})</button>
+    <button type="button" className={primary} aria-haspopup="dialog"
+      disabled={stale||busy||!release||!currentSelection.length} onClick={e=>begin(currentSelection,e.currentTarget)}>Tinjau update ({currentSelection.length})</button>
    </div>
    {release&&<p className="text-xs text-muted-foreground">Maksimal {maxBatch} perangkat per pengiriman.</p>}
    <div className="overflow-x-auto" role="region" aria-label="Perangkat yang dapat diperbarui" tabIndex={0}>
     <table className="w-full text-left text-sm"><thead className="bg-muted text-xs"><tr>
      <th scope="col" className="px-3 py-2">Pilih</th><th scope="col" className="px-3 py-2">Perangkat</th>
-     <th scope="col" className="px-3 py-2">Versi terpasang</th><th scope="col" className="px-3 py-2">Status</th>
+     <th scope="col" className="px-3 py-2">Versi terpasang</th><th scope="col" className="px-3 py-2">Status</th><th scope="col" className="px-3 py-2">Tindakan</th>
     </tr></thead><tbody className="divide-y">{listing.devices.map(d=><tr key={d.id}>
      <td className="px-3 py-2"><input type="checkbox" aria-label={`Pilih perangkat ${d.name}`}
       checked={selectedIds.has(d.id)} disabled={stale||busy||!eligibleIds.has(d.id)||(!selectedIds.has(d.id)&&currentSelection.length>=maxBatch)}
@@ -96,7 +99,14 @@ export default function DesktopAgentUpdates({listing,loading,readFailed,onRefres
        return checked?[...new Set([...active,d.id])].slice(0,maxBatch):active.filter(id=>id!==d.id);
       });}}/></td>
      <td className="px-3 py-2 font-medium">{d.name}</td><td className="px-3 py-2 tabular-nums">{d.version??'Belum terdeteksi'}</td>
-     <td className="px-3 py-2">{!d.eligible?'Belum siap OTA':d.online?'Aktif':'Menunggu online'}</td>
+     <td className="px-3 py-2">{d.highestSequence===null?'Belum siap OTA':
+      !d.online?'Menunggu online':alreadyAssigned.has(d.id)?'Lihat progres update':
+      needsUpdate(d)?(d.eligible?'Perlu update':'Belum siap menerima update'):
+      release?'Versi terkini atau lebih baru':'Aktif'}</td>
+     <td className="px-3 py-2">{needsUpdate(d)&&!alreadyAssigned.has(d.id)?<button type="button" className={primary}
+      aria-label={`Update Desktop Agent ${d.name}`} aria-haspopup="dialog"
+      disabled={stale||busy||!eligibleIds.has(d.id)}
+      onClick={e=>begin([d],e.currentTarget)}>Update</button>:null}</td>
     </tr>)}</tbody></table>
    </div>
    {!listing.releases.length&&<p className="text-sm text-muted-foreground">Belum ada paket resmi yang bisa dipilih.</p>}

@@ -14,7 +14,8 @@ const bound=(candidate:string,stored:string|null)=>!!stored&&equalHash(sha(candi
 const positive=(n:unknown):n is number=>typeof n==='number'&&Number.isInteger(n)&&n>0&&n<=2147483647;
 const Version=/^\d{1,5}\.\d{1,5}\.\d{1,5}(?:-[A-Za-z0-9.-]{1,50})?$/;
 const prod='qkduwopjxagzcdvzsddf';
-type Config={admin:number;ref:string;keyId:string;publicKey:string};
+const canaryDb='hrphqahroytajufkfkxg';
+type Config={admin:number;ref:string;keyId:string;publicKey:string;canaryDevices:string[]};
 export function otaConfig(env=process.env):Config|null{
  // This development package is deliberately incapable of activating against production.
  if(env.VERCEL!=='1'||env.VERCEL_ENV!=='preview'||env.DESKTOP_AGENT_OTA_ENABLED!=='1')return null;
@@ -26,7 +27,9 @@ export function otaConfig(env=process.env):Config|null{
   if(d.protocol!=='postgresql:'&&d.protocol!=='postgres:')return null;
   if(d.hostname!=='db.'+ref+'.supabase.co'&&!(d.hostname.endsWith('.pooler.supabase.com')&&decodeURIComponent(d.username).endsWith('.'+ref)))return null;
  }catch{return null;}
- return {admin,ref,keyId,publicKey};
+ const requested=(env.DESKTOP_AGENT_OTA_CANARY_DEVICES??'').split(',').filter(Boolean);
+ const canaryDevices=ref===canaryDb&&requested.length<=2&&requested.every(isId)?[...new Set(requested)]:[];
+ return {admin,ref,keyId,publicKey,canaryDevices};
 }
 export function requireConfig():Config{
  const cfg=otaConfig();if(!cfg)throw new AgentError('Pembaruan agen belum tersedia.',404);return cfg;
@@ -44,9 +47,18 @@ export function verifiedRelease(cfg:Config,r:Release):boolean{
  }catch{return false;}
 }
 async function lockDevice(tx:Tx,id:string){
- const [d]=await tx.$queryRaw<{ready:boolean}[]>`SELECT ("runtimeState"='READY' AND "lastSeenAt">now()-interval '45 seconds') AS ready
+ const [d]=await tx.$queryRaw<{ready:boolean;isolated:boolean}[]>`SELECT ("runtimeState"='READY' AND "lastSeenAt">now()-interval '45 seconds') AS ready,
+ ("runtimeState" IS NULL AND "lastSeenAt" IS NULL) AS isolated
  FROM public.desktop_agent_devices WHERE id=${id} AND "revokedAt" IS NULL FOR UPDATE`;
  if(!d)throw new AgentError('Perangkat tidak aktif.',403);return d;
+}
+const isCanary=(cfg:Config,id:string)=>cfg.ref===canaryDb&&!!cfg.canaryDevices?.includes(id);
+async function otaReady(tx:Tx,cfg:Config,id:string,d:{ready:boolean;isolated:boolean}){
+ if(!isCanary(cfg,id))return d.ready;
+ if(!d.isolated)return false;
+ const [r]=await tx.$queryRaw<{ready:boolean}[]>`SELECT checked_at>now()-interval '45 seconds' AS ready
+  FROM desktop_ota.canary_health WHERE device_id=${id}`;
+ return r?.ready===true;
 }
 async function readRelease(tx:Tx,id:string){
  const [r]=await tx.$queryRaw<Release[]>`SELECT id::text,seq,version,signer,manifest,signature,manifest_sha,package_sha,package_bytes,
@@ -95,10 +107,11 @@ export async function listUpdates(cfg:Config){
  const [releases,devices,progress]=await Promise.all([
   prisma.$queryRaw<Release[]>`SELECT id::text,seq,version,signer,manifest,signature,manifest_sha,package_sha,package_bytes,true AS ready
    FROM desktop_ota.release WHERE revoked_at IS NULL AND not_before<=now() AND expires_at>now() ORDER BY seq DESC LIMIT 20`,
-  prisma.$queryRaw`SELECT d.id,d.name,p.version,COALESCE(d."lastSeenAt">now()-interval '2 minutes',false) AS online,
+  prisma.$queryRaw`SELECT d.id,d.name,p.version,p.highest_seq AS "highestSequence",COALESCE(d."lastSeenAt">now()-interval '2 minutes' OR p.checked_at>now()-interval '45 seconds'
+   OR (d."runtimeState" IS NULL AND d."lastSeenAt" IS NULL AND c.checked_at>now()-interval '45 seconds'),false) AS online,
    COALESCE(p.checked_at>now()-interval '45 seconds' AND NOT EXISTS(SELECT 1 FROM desktop_ota.target t
     WHERE t.device_id=d.id AND t.state IN ('QUEUED','CLAIMED','INSTALLING','UNKNOWN')),false) AS eligible
-   FROM public.desktop_agent_devices d LEFT JOIN desktop_ota.presence p ON p.device_id=d.id WHERE d."revokedAt" IS NULL ORDER BY d.name LIMIT 100`,
+   FROM public.desktop_agent_devices d LEFT JOIN desktop_ota.presence p ON p.device_id=d.id LEFT JOIN desktop_ota.canary_health c ON c.device_id=d.id WHERE d."revokedAt" IS NULL ORDER BY d.name LIMIT 100`,
   prisma.$queryRaw`SELECT t.device_id AS "deviceId",d.name AS "deviceName",t.release_id::text AS "releaseId",r.version AS "releaseVersion",
    CASE WHEN t.state='INSTALLING' AND t.lease_until<=now() THEN 'UNKNOWN'
         WHEN t.state='INSTALLING' THEN 'RESTARTING'
@@ -108,12 +121,35 @@ export async function listUpdates(cfg:Config){
    FROM desktop_ota.target t JOIN desktop_ota.release r ON r.id=t.release_id
    JOIN public.desktop_agent_devices d ON d.id=t.device_id ORDER BY t.created_at DESC LIMIT 100`
  ]);
- return {releases:releases.filter(r=>verifiedRelease(cfg,r)).map(r=>({id:r.id,version:r.version})),devices,progress};
+ return {releases:releases.filter(r=>verifiedRelease(cfg,r)).map(r=>({id:r.id,version:r.version,sequence:r.seq})),devices,progress};
 }
 type Observation={startId:string;sequence:number;version:string;packageSha256:string;healthy:true};
 export function observation(x:Record<string,unknown>):Observation{
  if(!isId(x.startId)||!positive(x.sequence)||typeof x.version!=='string'||!Version.test(x.version)||!isToken(x.packageSha256)||x.healthy!==true)throw new AgentError('Bukti agent tidak sah.',400);
  return {startId:x.startId,sequence:x.sequence,version:x.version,packageSha256:x.packageSha256,healthy:true};
+}
+// Canary health is deliberately separate from all business worker endpoints.
+export async function verifyCanaryHealth(cfg:Config,id:string,b:Record<string,unknown>){
+ if(!isCanary(cfg,id))throw new AgentError('Canary belum tersedia.',404);
+ const o=observation(b);
+ return prisma.$transaction(async tx=>{
+  const d=await lockDevice(tx,id);
+  if(!d.isolated)throw new AgentError('Perangkat canary tidak terisolasi.',409);
+  const [work]=await tx.$queryRaw<{busy:boolean}[]>`SELECT EXISTS(SELECT 1 FROM public.hpp_sync_jobs WHERE "deviceId"=${id} AND status IN ('QUEUED','RUNNING'))
+   OR EXISTS(SELECT 1 FROM public.cost_tb_agent_jobs WHERE "deviceId"=${id} AND status IN ('QUEUED','RUNNING'))
+   OR EXISTS(SELECT 1 FROM public."SettlementActualJob" WHERE "deviceId"=${id} AND status IN ('QUEUED','RUNNING','POSTING','UNVERIFIED'))
+   OR EXISTS(SELECT 1 FROM public."SettlementPilotJob" WHERE "deviceId"=${id} AND status IN ('QUEUED','RUNNING','UNVERIFIED'))
+   OR EXISTS(SELECT 1 FROM public.desktop_agent_sap_login WHERE device_id=${id} AND state IN ('QUEUED','RUNNING')) AS busy`;
+  if(work?.busy!==false)throw new AgentError('Perangkat canary mempunyai antrean kerja.',409);
+  const [seed]=await tx.$queryRaw<{id:string}[]>`SELECT id::text FROM desktop_ota.release
+   WHERE seq=${o.sequence} AND version=${o.version} AND package_sha=${o.packageSha256}`;
+  const release=seed&&await readRelease(tx,seed.id);
+  if(!release||!verifiedRelease(cfg,release))throw new AgentError('Rilis canary tidak terverifikasi.',409);
+  // Never mark the regular desktop agent READY or touch business eligibility.
+  await tx.$executeRaw`INSERT INTO desktop_ota.canary_health(device_id) VALUES (${id})
+   ON CONFLICT (device_id) DO UPDATE SET checked_at=now()`;
+  return {ok:true};
+ });
 }
 export async function updateHeartbeat(cfg:Config,id:string,b:Record<string,unknown>){
  const value=observation(b);
@@ -139,7 +175,7 @@ export async function updateHeartbeat(cfg:Config,id:string,b:Record<string,unkno
 export async function claimUpdate(cfg:Config,id:string,token:string){
  return prisma.$transaction(async tx=>{
   const d=await lockDevice(tx,id);const t=await current(tx,id);
-  if(await recordUnknown(tx,t)||!d.ready||!t||!['QUEUED','CLAIMED'].includes(t.state))return {target:null};
+  if(await recordUnknown(tx,t)||!await otaReady(tx,cfg,id,d)||!t||!['QUEUED','CLAIMED'].includes(t.state))return {target:null};
   const r=await readRelease(tx,t.release_id);
   if(!r||!verifiedRelease(cfg,r))return {target:null};
   const [p]=await tx.$queryRaw<{highest_seq:number}[]>`SELECT highest_seq FROM desktop_ota.presence WHERE device_id=${id} AND checked_at>now()-interval '45 seconds'`;
@@ -159,7 +195,7 @@ export async function armUpdate(cfg:Config,id:string,targetId:string,token:strin
   const d=await lockDevice(tx,id);const t=await current(tx,id,targetId);
   if(await recordUnknown(tx,t)||!t?.live||!bound(token,t.claim_hash))return {armed:false};
   if(t.state==='INSTALLING')return {armed:bound(restart,t.restart_hash)};
-  const r=await readRelease(tx,t.release_id);if(t.state!=='CLAIMED'||!d.ready||!r||!verifiedRelease(cfg,r)||token===restart)return {armed:false};
+  const r=await readRelease(tx,t.release_id);if(t.state!=='CLAIMED'||!await otaReady(tx,cfg,id,d)||!r||!verifiedRelease(cfg,r)||token===restart)return {armed:false};
   const [p]=await tx.$queryRaw<{seq:number;highest_seq:number;version:string;package_sha:string;start_id:string}[]>`SELECT seq,highest_seq,version,package_sha,start_id::text
    FROM desktop_ota.presence WHERE device_id=${id} AND checked_at>now()-interval '45 seconds'`;
   const [work]=await tx.$queryRaw<{busy:boolean}[]>`SELECT EXISTS(SELECT 1 FROM public.hpp_sync_jobs WHERE "deviceId"=${id} AND status='RUNNING')
