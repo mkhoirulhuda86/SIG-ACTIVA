@@ -1,5 +1,5 @@
 import pg from 'pg';
-import {guardOtaPreviewDatabaseUrl,isOtaPreviewCandidate,otaStageConfigurationCode} from '../lib/desktop-agent/ota-stage-safety.mjs';
+import {guardOtaPreviewDatabaseConfig,isOtaPreviewCandidate,otaStageConfigurationCode} from '../lib/desktop-agent/ota-stage-safety.mjs';
 
 // Never echo a driver-provided message, code, target or credential.
 function connectionCause(error) {
@@ -29,11 +29,11 @@ if (isOtaPreviewCandidate(process.env)) {
     }, 6500);
     timeout.unref();
     try {
-      const connectionString = guardOtaPreviewDatabaseUrl(process.env);
-      const url = new URL(connectionString);
+      const database = guardOtaPreviewDatabaseConfig(process.env);
+      const url = new URL(database.connectionString);
       mode = decodeURIComponent(url.username) === 'postgres' ? 'MODE_DIRECT' :
         url.port === '6543' ? 'MODE_TRANSACTION' : 'MODE_SESSION';
-      client = new pg.Client({connectionString,connectionTimeoutMillis:2500,query_timeout:2200});
+      client = new pg.Client({...database,connectionTimeoutMillis:2500,query_timeout:2200});
       await client.connect();
       phase = 'GUARD_CATALOG';
       const {rows:[probe]} = await client.query(`
@@ -72,7 +72,7 @@ SELECT
       const code = typeof error?.code === 'string' ? error.code : '';
       const context = mode ? [mode] : [];
       if (/^28[0-9A-Z]{3}$/.test(code)) failure('DB_AUTH', ...context);
-      else if (/^(?:ERR_TLS_|ERR_SSL_|CERT_|DEPTH_ZERO_|UNABLE_TO_(?:VERIFY|GET)_)/.test(code)) failure('TLS', ...context);
+      else if (/^(?:ERR_TLS_|ERR_SSL_|CERT_|DEPTH_ZERO_|SELF_SIGNED_|UNABLE_TO_(?:VERIFY|GET)_)/.test(code)) failure('TLS', ...context);
       else if (phase === 'CONNECT') {
         const cause = connectionCause(error);
         failure(phase, ...context, ...(cause ? [cause] : []));
