@@ -7,10 +7,13 @@ import { WorkspaceRouteLoading } from './ui/workspace-route-loading';
 export default function AuthGuard({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
+  // This exact page has an independent server-side staging gate and one-time owner grant.
+  const ownerTrial = pathname === '/ota-preview';
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
   const [isChecking, setIsChecking] = useState(true);
 
   useEffect(() => {
+    if (ownerTrial) return;
     // Check authentication status
     const checkAuth = async () => {
       const localAuth = localStorage.getItem('isAuthenticated') === 'true';
@@ -49,7 +52,9 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
     return () => {
       window.removeEventListener('storage', handleStorageChange);
     };
-  }, [pathname, router]);
+  }, [ownerTrial, pathname, router]);
+
+  if (ownerTrial) return <>{children}</>;
 
   if (isChecking) {
     return <WorkspaceRouteLoading title="Memeriksa akses…" />;
