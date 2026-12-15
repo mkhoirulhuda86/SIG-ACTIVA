@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Prisma } from '@prisma/client';
-import { assertContributingSupportCoasResolved, deriveCompany2000Support, parseCompany2000Derivative, parseCompany2000Rincian, sumSupportByCoa } from './company-2000-si-adapter';
+import { assertContributingSupportCoasResolved, deriveCompany2000Support, parseCompany2000Derivative, parseCompany2000Rincian, parseCompany2000SiTotals, sumSupportByCoa } from './company-2000-si-adapter';
 
 const row = (id: number, source: string, values: Record<string, unknown>) => ({ id, logicalSourceCode: source, sourceRowNumber: id, rawData: values });
 
@@ -116,4 +116,33 @@ test('equal excluded Product Development base/derivative remains zero-net eviden
 test('financial 7xx rows cannot be mistaken for an eight-digit derivative detail', () => {
   const parsed = parseCompany2000Derivative([row(1,'AUDIT_CC_DRV',{COLUMN_29:'7xx financial',COLUMN_30:'100'}),row(2,'AUDIT_CC_DRV',{COLUMN_29:'Grand Total',COLUMN_30:'0'})]);
   assert.equal(parsed.details.length,0);
+});
+
+test('reads normalized CS SIG controls and final workbook PSR column', () => {
+  const controls = parseCompany2000SiTotals([
+    row(1,'AUDIT_SI',{COLUMN_1:'Total Umum & Administrasi',COLUMN_3:'7.25',AUDIT_LABEL:'TOTAL ADUM',AUDIT_VALUE:'7.25'}),
+    row(2,'AUDIT_SI',{COLUMN_1:'Total Pemasaran',COLUMN_3:'4.1',AUDIT_LABEL:'TOTAL PASAR',AUDIT_VALUE:'4.1'}),
+  ]);
+  assert.equal(controls.adumTotal.toString(),'7250');
+  assert.equal(controls.pasarTotal.toString(),'4100');
+  const rincian = parseCompany2000Rincian([
+    row(3,'AUDIT_RINCIAN',{COLUMN_1:'G/L acc',COLUMN_9:'ADM',COLUMN_10:'PSR'}),
+    row(4,'AUDIT_RINCIAN',{COLUMN_1:62140002,COLUMN_9:400,COLUMN_10:205}),
+  ]);
+  assert.equal(rincian.PASAR[0]?.amount.toString(),'205');
+});
+
+test('reconciles compact CC_DRV rows against Debit and ignores the duplicate absorption figure', () => {
+  const rows = [
+    row(1,'AUDIT_CC_DRV',{COLUMN_5:'Cost Elements'}),
+    row(2,'AUDIT_CC_DRV',{COLUMN_5:'62140002 GASOLINE',COLUMN_6:200}),
+    row(3,'AUDIT_CC_DRV',{COLUMN_5:'71510004 INTEREST',COLUMN_6:5}),
+    row(4,'AUDIT_CC_DRV',{COLUMN_5:'* Debit',COLUMN_6:205}),
+    row(5,'AUDIT_CC_DRV',{COLUMN_5:'** Over/Underabsorption',COLUMN_6:205}),
+  ];
+  const result = parseCompany2000Derivative(rows);
+  assert.deepEqual(result.details.map(x=>x.coaCode),['62140002','71510004']);
+  assert.equal(result.controlTotal.toString(),'205');
+  assert.equal(result.difference.toString(),'0');
+  assert.throws(()=>parseCompany2000Derivative(rows.filter(x=>x.id!==4)),/control was not found/);
 });
