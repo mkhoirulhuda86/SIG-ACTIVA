@@ -1,18 +1,27 @@
 import pg from 'pg';
-import {guardOtaPreviewDatabaseUrl,isOtaPreviewCandidate} from '../lib/desktop-agent/ota-stage-safety.mjs';
+import {guardOtaPreviewDatabaseUrl,isOtaPreviewCandidate,otaStageConfigurationCode} from '../lib/desktop-agent/ota-stage-safety.mjs';
 
 if (isOtaPreviewCandidate(process.env)) {
-  let client;
-  const timeout = setTimeout(() => {
-    console.error('OTA_PREVIEW_RELEASE_GATE_FAILED');
-    process.exit(1);
-  }, 6500);
-  timeout.unref();
-  try {
-    const connectionString = guardOtaPreviewDatabaseUrl(process.env);
-    client = new pg.Client({connectionString,connectionTimeoutMillis:2500,query_timeout:2200});
-    await client.connect();
-    const {rows:[probe]} = await client.query(`
+  const failure = (code) => {
+    console.error('OTA_PREVIEW_RELEASE_GATE_FAILED', code);
+    process.exitCode = 1;
+  };
+  const configCode = otaStageConfigurationCode(process.env);
+  if (configCode) failure(configCode);
+  else {
+    let client;
+    let phase = 'CONNECT';
+    const timeout = setTimeout(() => {
+      failure(phase);
+      process.exit(1);
+    }, 6500);
+    timeout.unref();
+    try {
+      const connectionString = guardOtaPreviewDatabaseUrl(process.env);
+      client = new pg.Client({connectionString,connectionTimeoutMillis:2500,query_timeout:2200});
+      await client.connect();
+      phase = 'GUARD_CATALOG';
+      const {rows:[probe]} = await client.query(`
 SELECT
   (
     (SELECT count(*) = 6
@@ -41,15 +50,17 @@ SELECT
   EXISTS (
     SELECT 1 FROM storage.buckets WHERE id = 'desktop-agent-ota' AND public = false
   ) AS bucket_ready`);
-    if (probe?.guard_ready !== true || probe.bucket_ready !== true) {
-      throw new Error('OTA staging prerequisites unavailable');
+      if (probe?.guard_ready !== true) failure('GUARD_CATALOG');
+      else if (probe.bucket_ready !== true) failure('BUCKET_CHECK');
+      else console.log('OTA_PREVIEW_STAGE_DB_GUARD_AND_PRIVATE_BUCKET_VERIFIED');
+    } catch (error) {
+      const code = typeof error?.code === 'string' ? error.code : '';
+      if (/^28[0-9A-Z]{3}$/.test(code)) failure('DB_AUTH');
+      else if (/^(?:ERR_TLS_|ERR_SSL_|CERT_|DEPTH_ZERO_|UNABLE_TO_(?:VERIFY|GET)_)/.test(code)) failure('TLS');
+      else failure(phase);
+    } finally {
+      try { await client?.end(); } catch { failure('CONNECT'); }
+      finally { clearTimeout(timeout); }
     }
-    console.log('OTA_PREVIEW_STAGE_DB_GUARD_AND_PRIVATE_BUCKET_VERIFIED');
-  } catch {
-    console.error('OTA_PREVIEW_RELEASE_GATE_FAILED');
-    process.exitCode = 1;
-  } finally {
-    try { await client?.end(); } catch { process.exitCode = 1; }
-    finally { clearTimeout(timeout); }
   }
 }
