@@ -88,3 +88,9 @@ test('manual queue never shows the pre-auto-mapping count or downstream calculat
   assert.equal(shouldShowManualMapping(process('READY'), true), false);
   assert.equal(shouldShowManualMapping(null, true), false);
 });
+
+test('TB parser corruption is not a manual mapping action', () => {
+  const blocked = stage('BLOCKED', { message: 'TB_GL_INTEGRITY: jangan buat mapping untuk kode kelompok.' });
+  assert.equal(blockedActionLabel(blocked), 'Retry proses');
+  assert.equal(shouldShowManualMapping(process('BLOCKED', { stages: [blocked] }), true), false);
+});

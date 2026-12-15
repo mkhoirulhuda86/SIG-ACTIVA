@@ -57,6 +57,7 @@ export default function PhaseDWorkspace({ uploadId }: { uploadId: number }) {
   const [process, setProcess] = useState<CostStructureProcess | null>(null);
   const [mappingSnapshotFresh, setMappingSnapshotFresh] = useState(false);
   const latestLoad = useRef(0);
+  const lastProcessState = useRef('');
 
   const load = useCallback(async () => {
     const requestId = ++latestLoad.current;
@@ -81,8 +82,10 @@ export default function PhaseDWorkspace({ uploadId }: { uploadId: number }) {
 
   const onProcessChange = useCallback((value: CostStructureProcess) => {
     setProcess(value);
-    // Automatic reconciliation changes persisted row dispositions after the initial GET.
-    // Refresh after each authoritative stage response; discard out-of-order requests.
+    // Refresh once per authoritative stage/status transition, including the end of mapping.
+    const key = `${value.uploadId}:${value.currentStage}:${value.overallStatus}:${value.stages.map(stage => stage.status).join(',')}`;
+    if (lastProcessState.current === key && value.overallStatus !== 'BLOCKED') return;
+    lastProcessState.current = key;
     void load().catch((e) => setError(e.message));
   }, [load]);
 
