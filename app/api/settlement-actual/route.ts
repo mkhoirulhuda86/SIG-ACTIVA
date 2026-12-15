@@ -5,6 +5,7 @@ import { actualConfig, enqueueActual, readActual } from '@/lib/settlement/actual
 import { scopeSettlementDevice } from '@/lib/settlement/actual-device-policy';
 
 export const runtime='nodejs';
+// Settlement shares the finance operator policy: Admin System and Staff Accounting.
 function config(){
   const value=actualConfig();
   if(!value)throw new AgentError('Production Run belum aktif.',404);
@@ -13,14 +14,14 @@ function config(){
 export async function GET(req:NextRequest){
   try {
     if(process.env.VERCEL==='1'&&process.env.VERCEL_ENV==='preview'&&process.env.NEXT_PUBLIC_SETTLEMENT_DEVICE_PICKER_PREVIEW==='1'){
-      await user(req,false,true);
+      await user(req);
       return reply({postingEnabled:false,defaultDeviceId:'preview-agent-a',companies:['2000','7000'],devices:[
         {id:'preview-agent-a',name:'Agent SAP A · contoh',revokedAt:null},
         {id:'preview-agent-b',name:'Agent SAP B · contoh',revokedAt:null},
       ],jobs:[]});
     }
     const cfg=config();
-    await user(req,false,true);
+    await user(req);
     const [devices,jobs]=await Promise.all([
       prisma.desktopAgentDevice.findMany({
         where:{id:{in:cfg.eligibleDeviceIds}},
@@ -34,7 +35,7 @@ export async function GET(req:NextRequest){
 }
 export async function POST(req:NextRequest){
   try {
-    const cfg=config(), actor=await user(req,true,true), value=await body(req);
+    const cfg=config(), actor=await user(req, true), value=await body(req);
     if(Object.keys(value).sort().join(',')!=='ack,company,deviceId,period,year'||value.ack!=='POST'||
       (value.company!=='2000'&&value.company!=='7000')||typeof value.year!=='number'||typeof value.period!=='number'||
       typeof value.deviceId!=='string')
