@@ -62,9 +62,7 @@ SELECT
               ('ota_canary_block_sap_login','desktop_agent_sap_login')
             ))
   ) AS guard_ready,
-  EXISTS (
-    SELECT 1 FROM storage.buckets WHERE id = 'desktop-agent-ota' AND public = false
-  ) AS bucket_ready`);
+  desktop_ota.preview_private_bucket_ready() AS bucket_ready`);
       if (probe?.guard_ready !== true) failure('GUARD_CATALOG');
       else if (probe.bucket_ready !== true) failure('BUCKET_CHECK');
       else console.log('OTA_PREVIEW_STAGE_DB_GUARD_AND_PRIVATE_BUCKET_VERIFIED');
