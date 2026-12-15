@@ -46,3 +46,8 @@ export function shouldAttemptMappingRecovery(process: CostStructureProcess): boo
 export function stageStatusLabel(status: ProcessStage['status']): string {
   return ({ COMPLETED: 'Selesai', RUNNING: 'Sedang diproses...', WAITING: 'Menunggu', BLOCKED: 'Terhenti', NOT_APPLICABLE: 'Tidak diperlukan' })[status];
 }
+
+/** Manual mapping is actionable only after authoritative reconciliation has stopped. */
+export function shouldShowManualMapping(process: CostStructureProcess | null, freshUnreadyReport: boolean): boolean {
+  return Boolean(freshUnreadyReport && process?.overallStatus === 'BLOCKED' && process.currentStage === 'RECONCILIATION' && process.stages.some(stage => stage.key === 'RECONCILIATION' && stage.status === 'BLOCKED'));
+}

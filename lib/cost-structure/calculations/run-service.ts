@@ -2,6 +2,7 @@ import 'server-only';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { getPhaseDReport } from '@/lib/cost-structure/reconciliation/service';
+import { tbCoaIntegrityBlocker } from '@/lib/cost-structure/parsers/tb-coa-integrity';
 import { isMappingBlockingAmount } from '@/lib/cost-structure/reconciliation/money';
 import { backfillDeterministicFamilyMappings } from '@/lib/cost-structure/mappings/family-mapping-backfill';
 import { classifySourceRow } from '@/lib/cost-structure/reconciliation/source-control-registry';
@@ -34,6 +35,13 @@ export async function runCompany7000Calculation(periodId: number, startedById: n
   if (!['SOURCE_RECONCILED', 'CALCULATED', 'COST_STRUCTURE_RECONCILED'].includes(period.status)) throw new Error('Periode belum eligible untuk calculation/recalculation.');
   const upload = period.uploads[0];
   if (!upload?.isActiveVersion) throw new Error('Upload aktif untuk periode tidak ditemukan.');
+
+  // Reject corrupted historical TB codes before mapping or creating a calculation run.
+  const tbBlocker = tbCoaIntegrityBlocker(await prisma.costSourceRow.findMany({
+    where: { uploadId: upload.id, logicalSourceCode: 'TB' },
+    select: { logicalSourceCode: true, coaCodeRaw: true, originalSheetName: true, sourceRowNumber: true, rawDataJson: true },
+  }));
+  if (tbBlocker) throw new Error(tbBlocker);
 
   // Calculation can be retried long after Phase D was first reconciled. Re-run the
   // deterministic family backfill here so derived Company-7000 CC_PROD requirements

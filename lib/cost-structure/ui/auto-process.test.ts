@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { blockedActionLabel, friendlyStageError, shouldAutoAdvance, stageStatusLabel } from '../../../components/cost-structure/process/presentation';
+import { blockedActionLabel, friendlyStageError, shouldAutoAdvance, shouldShowManualMapping, stageStatusLabel } from '../../../components/cost-structure/process/presentation';
 import type { CostStructureProcess, ProcessStage } from '../../../components/cost-structure/process/types';
 
 const stage = (status: ProcessStage['status'], extra: Partial<ProcessStage> = {}): ProcessStage => ({ key: 'RECONCILIATION', title: 'Source reconciliation', status, ...extra });
@@ -77,4 +77,14 @@ test('mobile-safe layout and technical error disclosure are present', () => {
   assert.match(source, /<details className="mt-3 text-sm"><summary[^>]*>Technical detail/);
   const technical = friendlyStageError(stage('BLOCKED', { message: 'PrismaClient error while querying' }));
   assert.notEqual(technical.message, technical.technicalDetail);
+});
+
+test('manual queue never shows the pre-auto-mapping count or downstream calculation failure', () => {
+  const blocked = process('BLOCKED', { stages: [stage('BLOCKED')] });
+  assert.equal(shouldShowManualMapping(blocked, true), true);
+  assert.equal(shouldShowManualMapping(blocked, false), false);
+  assert.equal(shouldShowManualMapping(process('PROCESSING'), true), false);
+  assert.equal(shouldShowManualMapping(process('BLOCKED', { currentStage: 'CALCULATION', stages: [stage('COMPLETED')] }), true), false);
+  assert.equal(shouldShowManualMapping(process('READY'), true), false);
+  assert.equal(shouldShowManualMapping(null, true), false);
 });
