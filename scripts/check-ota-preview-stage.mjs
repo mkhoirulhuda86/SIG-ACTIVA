@@ -1,9 +1,20 @@
 import pg from 'pg';
 import {guardOtaPreviewDatabaseUrl,isOtaPreviewCandidate,otaStageConfigurationCode} from '../lib/desktop-agent/ota-stage-safety.mjs';
 
+// Never echo a driver-provided message, code, target or credential.
+function connectionCause(error) {
+  const known = new Set(['ENOTFOUND','EAI_AGAIN','ENETUNREACH','ECONNREFUSED']);
+  const code = typeof error?.code === 'string' ? error.code : '';
+  if (known.has(code)) return code;
+  if (code === 'XX000') return 'UPSTREAM_XX000';
+  if (['ECONNRESET','EPIPE','08003','08006','57P01','57P02','57P03'].includes(code) ||
+      ['Connection terminated unexpectedly','Connection terminated'].includes(error?.message)) return 'SERVER_CLOSED';
+  return null;
+}
+
 if (isOtaPreviewCandidate(process.env)) {
-  const failure = (code) => {
-    console.error('OTA_PREVIEW_RELEASE_GATE_FAILED', code);
+  const failure = (code, ...labels) => {
+    console.error('OTA_PREVIEW_RELEASE_GATE_FAILED', code, ...labels);
     process.exitCode = 1;
   };
   const configCode = otaStageConfigurationCode(process.env);
@@ -11,13 +22,17 @@ if (isOtaPreviewCandidate(process.env)) {
   else {
     let client;
     let phase = 'CONNECT';
+    let mode = null;
     const timeout = setTimeout(() => {
-      failure(phase);
+      failure(phase, ...(mode && phase === 'CONNECT' ? [mode] : []));
       process.exit(1);
     }, 6500);
     timeout.unref();
     try {
       const connectionString = guardOtaPreviewDatabaseUrl(process.env);
+      const url = new URL(connectionString);
+      mode = decodeURIComponent(url.username) === 'postgres' ? 'MODE_DIRECT' :
+        url.port === '6543' ? 'MODE_TRANSACTION' : 'MODE_SESSION';
       client = new pg.Client({connectionString,connectionTimeoutMillis:2500,query_timeout:2200});
       await client.connect();
       phase = 'GUARD_CATALOG';
@@ -55,9 +70,13 @@ SELECT
       else console.log('OTA_PREVIEW_STAGE_DB_GUARD_AND_PRIVATE_BUCKET_VERIFIED');
     } catch (error) {
       const code = typeof error?.code === 'string' ? error.code : '';
-      if (/^28[0-9A-Z]{3}$/.test(code)) failure('DB_AUTH');
-      else if (/^(?:ERR_TLS_|ERR_SSL_|CERT_|DEPTH_ZERO_|UNABLE_TO_(?:VERIFY|GET)_)/.test(code)) failure('TLS');
-      else failure(phase);
+      const context = mode ? [mode] : [];
+      if (/^28[0-9A-Z]{3}$/.test(code)) failure('DB_AUTH', ...context);
+      else if (/^(?:ERR_TLS_|ERR_SSL_|CERT_|DEPTH_ZERO_|UNABLE_TO_(?:VERIFY|GET)_)/.test(code)) failure('TLS', ...context);
+      else if (phase === 'CONNECT') {
+        const cause = connectionCause(error);
+        failure(phase, ...context, ...(cause ? [cause] : []));
+      } else failure(phase);
     } finally {
       try { await client?.end(); } catch { failure('CONNECT'); }
       finally { clearTimeout(timeout); }
