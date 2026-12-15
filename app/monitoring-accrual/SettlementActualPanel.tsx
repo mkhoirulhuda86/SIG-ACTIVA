@@ -18,7 +18,7 @@ function when(value?:string){
   const time=value?new Date(value):null;
   return time&&Number.isFinite(time.valueOf())?new Intl.DateTimeFormat('id-ID',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Jakarta'}).format(time):'–';
 }
-const openPriority=['UNVERIFIED','POSTING','RUNNING','QUEUED'] as const;
+const openPriority=['POSTING','RUNNING','QUEUED'] as const;
 export function settlementScopeQueueStatus(jobs:Job[],scope:Pick<Scope,'company'|'year'|'period'>){
  return openPriority.find(status=>jobs.some(j=>j.status===status&&j.company===scope.company&&j.year===scope.year&&j.period===scope.period));
 }
@@ -141,8 +141,7 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
   </dialog>
   {message&&!review&&<p role="status" className="text-sm">{message}</p>}
   {!message&&!review&&selectedStatus&&<p role="status" className="text-sm text-slate-700">
-    {selectedStatus==='UNVERIFIED'?'Hasil posting sebelumnya perlu diverifikasi di SAP.':
-      'Job untuk company dan periode ini masih aktif. Tunggu sampai selesai untuk menjalankan lagi.'}
+    Job untuk company dan periode ini masih aktif. Tunggu sampai selesai untuk menjalankan lagi.
   </p>}
   {readFailed&&<p role="status" className="text-sm text-slate-600">Antrean belum bisa diperbarui. Sistem akan mencoba lagi.</p>}
   <section className="rounded-lg border border-slate-200" id="settlement-actual-queue" aria-label="Antrean dan histori Settlement">

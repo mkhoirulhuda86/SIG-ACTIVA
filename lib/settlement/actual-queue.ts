@@ -19,14 +19,17 @@ const noPostingEvidence=Prisma.sql`"postingGrantedAt" IS NULL AND "manifestHash"
   AND "preparedOrderCount" IS NULL AND result IS NULL`;
 const closedWithoutPosting=Prisma.sql`status='UNVERIFIED' AND "leaseHash" IS NULL
   AND "leaseUntil" IS NULL AND ${noPostingEvidence}`;
+const uncertainPosting=Prisma.sql`status='UNVERIFIED' AND NOT (${closedWithoutPosting})`;
 
 export async function actualDesktopState(tx:Queryable,cfg:ActualConfig) {
   const [row]=await tx.$queryRaw<{active:boolean;oldest:Date|null}[]>`WITH today AS (SELECT (now() AT TIME ZONE 'Asia/Jakarta')::date AS date),
-  ready_schedule AS (SELECT ${cfg.dailyEnabled===true} AND EXISTS (SELECT 1 FROM public."SettlementScheduleControl" WHERE id=true AND NOT paused) AS yes)
+  ready_schedule AS (SELECT ${cfg.dailyEnabled===true}
+    AND EXISTS (SELECT 1 FROM public."SettlementScheduleControl" WHERE id=true AND NOT paused)
+    AND NOT EXISTS (SELECT 1 FROM public."SettlementActualJob" WHERE ${uncertainPosting}) AS yes)
   SELECT EXISTS(SELECT 1 FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status IN ('RUNNING','POSTING') AND "leaseUntil">now()) AS active,
     CASE WHEN EXISTS(SELECT 1 FROM public."SettlementActualJob"
-      WHERE (status='UNVERIFIED' AND NOT (${closedWithoutPosting})) OR (status IN ('RUNNING','POSTING')
-        AND ("deviceId"<>${cfg.deviceId} OR "leaseUntil"<=now()))) THEN NULL
+      WHERE status IN ('RUNNING','POSTING')
+        AND ("deviceId"<>${cfg.deviceId} OR "leaseUntil"<=now())) THEN NULL
     ELSE (SELECT min(candidate.created) FROM (
       SELECT j."createdAt" AS created FROM public."SettlementActualJob" j, today t, ready_schedule r
         WHERE j."deviceId"=${cfg.deviceId} AND j.status='QUEUED' AND j."workDate"=t.date AND (j.source='MANUAL' OR r.yes)
@@ -113,18 +116,20 @@ export async function enqueueActual(cfg:ActualConfig, actor:number, scope:Actual
       (id,"deviceId","requestedBy",company,year,period,"workDate")
       VALUES (${id}::uuid,${cfg.deviceId},${actor},${scope.company},${scope.year},${scope.period},(now() AT TIME ZONE 'Asia/Jakarta')::date)
       ON CONFLICT DO NOTHING RETURNING id,status`;
-    if(!row) throw new AgentError('Settlement untuk company dan periode ini masih menunggu, berjalan, atau perlu verifikasi. Periksa statusnya sebelum mengirim ulang.',409);
+    if(!row) throw new AgentError('Settlement untuk company dan periode ini sudah dalam antrean atau sedang diproses.',409);
     return row;
   });
 }
 export async function heartbeatActual(cfg:ActualConfig) {
   await expire(cfg);
-  const [row]=await prisma.$queryRaw<{pending:boolean}[]>`SELECT EXISTS(
+  const [row]=await prisma.$queryRaw<{pending:boolean}[]>`WITH schedule AS (SELECT
+    ${cfg.dailyEnabled===true} AND NOT EXISTS (SELECT 1 FROM public."SettlementActualJob" WHERE ${uncertainPosting}) AS enabled)
+  SELECT EXISTS(
     SELECT 1 FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED'
       AND company IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.companies)}::jsonb))
-      AND (source='MANUAL' OR (${cfg.dailyEnabled===true} AND EXISTS(
+      AND (source='MANUAL' OR ((SELECT enabled FROM schedule) AND EXISTS(
         SELECT 1 FROM public."SettlementScheduleControl" WHERE id=true AND NOT paused)))
-  ) OR (${cfg.dailyEnabled===true} AND EXISTS(
+  ) OR ((SELECT enabled FROM schedule) AND EXISTS(
     SELECT 1 FROM public."SettlementDailyIntent" AS d CROSS JOIN public."SettlementScheduleControl" AS c
       WHERE NOT c.paused AND d.status='QUEUED' AND d."workDate"=(now() AT TIME ZONE 'Asia/Jakarta')::date
   )) AS pending`;
@@ -144,8 +149,7 @@ export async function claimActual(cfg:ActualConfig){
       await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(2094253100, 1)`;
       const [other]=await tx.$queryRaw<{active:boolean}[]>`SELECT EXISTS(
         SELECT 1 FROM public."SettlementActualJob"
-        WHERE "deviceId"<>${cfg.deviceId} AND (status IN ('RUNNING','POSTING')
-           OR (status='UNVERIFIED' AND NOT (${closedWithoutPosting})))
+        WHERE "deviceId"<>${cfg.deviceId} AND status IN ('RUNNING','POSTING')
       ) AS active`;
       if(other?.active)return null;
       const state=await actualDesktopState(tx,cfg);
@@ -160,8 +164,11 @@ export async function claimActual(cfg:ActualConfig){
       let daily=false;
       const scheduled=cfg.scheduleCompanies??cfg.companies.filter(company=>company==='2000');
       if(cfg.dailyEnabled===true&&scheduled.length) {
-        const [plan]=await tx.$queryRaw<{paused:boolean}[]>`SELECT paused FROM public."SettlementScheduleControl" WHERE id=true FOR UPDATE`;
-        daily=plan?.paused===false;
+        // Only an explicit new manual Run may proceed after an uncertain posting result.
+        const [plan]=await tx.$queryRaw<{paused:boolean;postingNeedsReview:boolean}[]>`SELECT paused,
+          EXISTS (SELECT 1 FROM public."SettlementActualJob" WHERE ${uncertainPosting}) AS "postingNeedsReview"
+          FROM public."SettlementScheduleControl" WHERE id=true FOR UPDATE`;
+        daily=plan?.paused===false&&!plan.postingNeedsReview;
         if(daily){
           const [due]=await tx.$queryRaw<{workDate:Date;fiscalYear:number;fiscalPeriod:number;createdBy:number;createdAt:Date}[]>`SELECT "workDate","fiscalYear","fiscalPeriod","createdBy","createdAt"
             FROM public."SettlementDailyIntent" WHERE "workDate"=(now() AT TIME ZONE 'Asia/Jakarta')::date AND status='QUEUED' FOR UPDATE`;
@@ -190,7 +197,7 @@ export async function claimActual(cfg:ActualConfig){
       WHERE id=(SELECT id FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED'
         AND "workDate"=(now() AT TIME ZONE 'Asia/Jakarta')::date AND company IN (SELECT jsonb_array_elements_text(${allowed}::jsonb))
         AND (source='MANUAL' OR ${daily})
-        AND NOT EXISTS(SELECT 1 FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status IN ('RUNNING','POSTING','UNVERIFIED'))
+        AND NOT EXISTS(SELECT 1 FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status IN ('RUNNING','POSTING'))
         ORDER BY "createdAt",company,id LIMIT 1 FOR UPDATE SKIP LOCKED)
       RETURNING id,company,year,period`;
     return row ? {id:row.id,lease,parameters:{mode:'ACTUAL_RUN',company:row.company,year:row.year,period:row.period}} : null;
