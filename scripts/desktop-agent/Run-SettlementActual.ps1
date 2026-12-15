@@ -111,7 +111,7 @@ try{
     }
    }
    Start-Sleep -Milliseconds 450
-  }while($timer.Elapsed.TotalSeconds -lt 1150)
+  }while($timer.Elapsed.TotalSeconds -lt 3850)
  }finally{
   if(-not $proc.HasExited){$proc.Kill();$null=$proc.WaitForExit(3000)}
   $proc.Dispose()
