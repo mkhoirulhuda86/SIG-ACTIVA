@@ -13,7 +13,7 @@ type Outcome={status:string;processedOrders?:number|null;orders?:number|null;exe
 type Job=Scope&{id:string;status:string;source?:string;createdAt?:string;result?:Outcome;preparedOrderCount?:number|null};
 type Actual={postingEnabled:boolean;defaultDeviceId:string;companies:string[];devices:SelectableAgentDevice[];jobs:Job[]};
 const HISTORY_PAGE_SIZE=6;
-const pageButton='min-h-11 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-700 disabled:opacity-50';
+const pageButton='min-h-11 [@media(max-height:560px)]:min-h-9 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-700 disabled:opacity-50';
 const label:Record<string,string>={QUEUED:'Antrean',RUNNING:'Berjalan',POSTING:'Izin posting diberikan',DONE:'Hasil diterima',EXPIRED:'Kedaluwarsa tanpa posting',UNVERIFIED:'Perlu verifikasi SAP',HELD:'Ditahan sebelum posting',NO_ORDERS:'Tidak ada order',ACTUAL_COMPLETED:'KO8G selesai',ACTUAL_EXCEPTION:'Ada exception',ACTUAL_UNVERIFIED:'Posting belum terverifikasi'};
 function outcomeInStatus(result?:Outcome){
  return result?.status==='ACTUAL_COMPLETED'||result?.status==='ACTUAL_EXCEPTION'||result?.status==='NO_ORDERS';
@@ -118,19 +118,19 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
  const selectedScopeBusy=Boolean(selectedStatus);
  const reviewScopeBusy=Boolean(review&&settlementScopeQueueStatus(data.jobs,review));
  return <section className="flex min-h-0 flex-1 flex-col gap-2" aria-label={onFiscalChange?'Settlement Manual':'Contoh pilihan perangkat Settlement'}>
-  <h3 className="shrink-0 font-semibold">{onFiscalChange?'Settlement Manual':'Contoh pilihan perangkat Settlement'}</h3>
+  <h3 className="shrink-0 font-semibold [@media(max-height:560px)]:sr-only">{onFiscalChange?'Settlement Manual':'Contoh pilihan perangkat Settlement'}</h3>
   {!data.postingEnabled&&<p className="text-sm text-slate-700">{onFiscalChange?'Posting SAP belum tersedia. Riwayat tetap dapat dilihat.':'Ini data contoh. Preview ini tidak memasukkan job dan tidak dapat posting ke SAP.'}</p>}
-  <div className="grid shrink-0 grid-cols-2 items-end gap-2 sm:flex sm:flex-wrap">
+  <div className="grid shrink-0 grid-cols-3 items-end gap-2 sm:flex sm:flex-wrap">
     <label className="flex flex-col gap-1 text-sm">Company code<select className="rounded border px-2 py-1" value={company} onChange={e=>setCompany(e.target.value)}>{data.companies.map(c=><option key={c}>{c}</option>)}</select></label>
-    <label className="flex flex-col gap-1 text-sm">Perangkat SAP
+    <label className="order-4 col-span-2 flex min-w-0 flex-col gap-1 text-sm sm:order-none">Perangkat SAP
       <DesktopAgentDevicePicker className="rounded border px-2 py-1" devices={data.devices} value={selectedId}
         onChange={id=>{setDeviceId(id);setReview(null);}} disabled={busy}/>
     </label>
     {onFiscalChange ? <>
       <label className="flex flex-col gap-1 text-sm">Periode fiskal<select className="rounded border px-2 py-1" value={Number(period)} onChange={e=>onFiscalChange({year,period:e.target.value})}>{Array.from({length:16},(_,i)=><option key={i+1} value={i+1}>{String(i+1).padStart(2,'0')}</option>)}</select></label>
-      <label className="flex flex-col gap-1 text-sm">Tahun fiskal<input className="w-24 rounded border px-2 py-1" inputMode="numeric" maxLength={4} value={year} onChange={e=>onFiscalChange({year:e.target.value,period})}/></label>
+      <label className="flex flex-col gap-1 text-sm">Tahun fiskal<input className="w-full rounded border px-2 py-1 sm:w-24" inputMode="numeric" maxLength={4} value={year} onChange={e=>onFiscalChange({year:e.target.value,period})}/></label>
     </> : <span className="text-sm">Periode {period.padStart(2,'0')}/{year}</span>}
-    <button type="button" aria-haspopup="dialog" className="min-h-11 rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" disabled={busy||selectedScopeBusy||!selected||!company||!/^20\d{2}$/.test(year)||!Number.isInteger(Number(period))||Number(period)<1||Number(period)>16}
+    <button type="button" aria-haspopup="dialog" className="order-5 min-h-11 rounded-lg bg-red-700 px-2 py-2 text-xs font-semibold text-white disabled:opacity-50 sm:order-none sm:px-4 sm:text-sm" disabled={busy||selectedScopeBusy||!selected||!company||!/^20\d{2}$/.test(year)||!Number.isInteger(Number(period))||Number(period)<1||Number(period)>16}
       onClick={()=>{setMessage('');setReview({company,year:Number(year),period:Number(period),deviceId:selectedId});}}>{data.postingEnabled?'Run Settlement':'Tinjau perangkat'}</button>
   </div>
   <dialog ref={reviewDialog} aria-labelledby="settlement-posting-review-title" className="m-auto w-[min(28rem,calc(100vw-2rem))] rounded-xl border border-slate-200 bg-white p-5 text-sm shadow-xl backdrop:bg-slate-900/40"
@@ -151,9 +151,9 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
   </p>}
   {readFailed&&<p role="status" className="text-sm text-slate-600">Antrean belum bisa diperbarui. Sistem akan mencoba lagi.</p>}
   <section className="flex min-h-0 flex-1 flex-col overflow-clip rounded-lg border border-slate-200" id="settlement-actual-queue" aria-label="Antrean dan histori Settlement">
-    <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-1.5">
+    <header className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 px-2 py-1 sm:px-3 sm:py-1.5">
       <div><h4 id="settlement-history-heading" className="text-sm font-semibold">Antrean &amp; histori job</h4>
-        <p className="text-xs text-slate-600">Diperbarui otomatis setiap 10 detik.</p></div>
+        <p className="hidden text-xs text-slate-600 sm:block">Diperbarui otomatis setiap 10 detik.</p></div>
       <button type="button" className={pageButton} aria-disabled={!columnWidths} onClick={()=>setColumnWidths(null)}>Sesuaikan otomatis</button>
       <span id="settlement-column-help" className="sr-only">Geser batas kolom atau tekan panah kiri dan kanan untuk mengatur lebar. Tekan Enter untuk kembali ke lebar otomatis.</span>
     </header>
@@ -212,9 +212,9 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
         </tbody>
       </table>
     </div>
-    {pages>1&&<nav aria-label="Halaman histori Settlement" className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-slate-200 px-3 py-1">
-      <p className="text-xs text-slate-600" aria-live="polite">{first+1}–{first+pageJobs.length} dari {data.jobs.length} job</p>
-      <div className="flex flex-wrap gap-1.5">
+    {pages>1&&<nav aria-label="Halaman histori Settlement" className="flex shrink-0 items-center justify-between gap-1 border-t border-slate-200 px-2 py-1 sm:gap-3 sm:px-3">
+      <p className="text-xs text-slate-600" aria-live="polite">{first+1}–{first+pageJobs.length} dari {data.jobs.length}<span className="hidden sm:inline"> job</span></p>
+      <div className="flex shrink-0 gap-1 sm:gap-1.5">
         <button type="button" className={pageButton} disabled={page===0} onClick={()=>{setHistoryPage(page-1);if(historyScroll.current)historyScroll.current.scrollTop=0;}}>Sebelumnya</button>
         <button type="button" className={pageButton} disabled={page>=pages-1} onClick={()=>{setHistoryPage(page+1);if(historyScroll.current)historyScroll.current.scrollTop=0;}}>Berikutnya</button>
       </div>

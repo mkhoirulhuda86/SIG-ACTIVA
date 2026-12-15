@@ -6,7 +6,7 @@ import { nextScheduleWib, validateScheduleRequest, WORKDAYS } from '@/lib/settle
 import type { SchedulePlan } from '@/lib/settlement/schedule-control';
 
 type Response = {plan:SchedulePlan; environment:'preview'|'production'; dispatchReady:boolean};
-const btn = "inline-flex items-center gap-2 min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50";
+const btn = "inline-flex items-center gap-2 min-h-11 [@media(max-height:560px)]:min-h-9 rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50";
 const compactBtn = "inline-flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-700 disabled:opacity-50";
 const fmt = (minutes:number) => String(Math.floor(minutes / 60)).padStart(2,'0') + ':' + String(minutes % 60).padStart(2,'0');
 
@@ -76,7 +76,7 @@ export default function SettlementScheduleControl({open}:{open:boolean}) {
         </div>
         <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-slate-700">
           <span>{fmt(saved.plan.minuteOfDay)} WIB · {configuredDays}</span>
-          {nextLabel&&<span>Berikutnya: {nextLabel} WIB</span>}
+          {nextLabel&&<span className="hidden sm:inline">Berikutnya: {nextLabel} WIB</span>}
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
