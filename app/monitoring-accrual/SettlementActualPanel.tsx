@@ -28,10 +28,12 @@ export function settlementScopeQueueStatus(jobs:Job[],scope:Pick<Scope,'company'
 }
 export function SettlementHistoryNote({result,preparedOrderCount}:{result:Outcome;preparedOrderCount?:number|null}){
  const count=settlementSuccessCount(result,preparedOrderCount);
- if(result.status==='NO_ORDERS')return <span>Tidak ada order · 0 order</span>;
- if(result.status==='ACTUAL_COMPLETED'||result.status==='ACTUAL_EXCEPTION'){
-   const status=result.status==='ACTUAL_EXCEPTION'?'Ada exception':'KO8G selesai';
-   return <span>{status} · {count===null?'Jumlah berhasil belum terbaca':`${count} order berhasil diproses`}</span>;
+ if(result.status==='NO_ORDERS'||(result.status==='ACTUAL_COMPLETED'&&count===0))return <span>Tidak ada order</span>;
+ if(result.status==='ACTUAL_COMPLETED'){
+   return <span>{count===null?'KO8G selesai · Jumlah berhasil belum terbaca':`${count} order berhasil diproses`}</span>;
+ }
+ if(result.status==='ACTUAL_EXCEPTION'){
+   return <span>Ada exception · {count===null?'Jumlah berhasil belum terbaca':`${count} order berhasil diproses`}</span>;
  }
  return <span>{label[result.status]||'Periksa status SAP'}</span>;
 }
