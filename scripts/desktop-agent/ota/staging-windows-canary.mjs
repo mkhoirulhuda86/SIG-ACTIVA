@@ -6,7 +6,7 @@ import {basename,dirname,isAbsolute,join,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {createStagingSupervisor} from './staging-supervisor.mjs';
-import {createStagingOtaTransport} from './staging-transport.mjs';
+import {createStagingOtaTransport,requirePreviewMachineAuth} from './staging-transport.mjs';
 const hash=/^[a-f0-9]{64}$/,slot=/^[a-f0-9]{32}$/,version=/^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(?:-[A-Za-z0-9.-]{1,24})?$/;
 const origin=/^https:\/\/sig-?activa-[a-z0-9-]+\.vercel\.app$/,keyName=/^[A-Za-z0-9_-]{1,64}$/;
 const id=()=>randomUUID().replaceAll('-',''),sha=b=>createHash('sha256').update(b).digest('hex');
@@ -43,12 +43,15 @@ async function run(pwsh){
  req(isAbsolute(root));await safe(root,'dir');
  const cfg=await json(join(root,'staging-config.json'));
  req(cfg&&Object.keys(cfg).sort().join(',')==='keyId,origin'&&is(cfg.origin,origin)&&is(cfg.keyId,keyName));
+ const pinnedOrigin=process.env.SIG_OTA_PINNED_PREVIEW_ORIGIN,machineOidc=process.env.SIG_OTA_VERCEL_OIDC_TOKEN;
+ delete process.env.SIG_OTA_VERCEL_OIDC_TOKEN;
+ requirePreviewMachineAuth(cfg.origin,pinnedOrigin,machineOidc,Date.now(),120);
  const pem=(await bytes(join(root,'publisher.pem'),8192)).toString('utf8'),key=createPublicKey(pem);
  req(key.asymmetricKeyType==='rsa'&&key.asymmetricKeyDetails.modulusLength>=2048);
  const jwk=key.export({format:'jwk'}),modulus=Buffer.from(jwk.n,'base64url').toString('base64'),exponent=Buffer.from(jwk.e,'base64url').toString('base64');
  const bridge=join(dirname(fileURLToPath(import.meta.url)),'Invoke-StagingOtaCanaryHelper.ps1');
  const token=await helper(pwsh,bridge,'Pair',undefined,128);
- const transport=createStagingOtaTransport({origin:cfg.origin,keyId:cfg.keyId,publicKeyPem:pem,deviceToken:token});
+ const transport=createStagingOtaTransport({origin:cfg.origin,pinnedOrigin,machineOidc,keyId:cfg.keyId,publicKeyPem:pem,deviceToken:token});
  const slots=await dir(join(root,'slots')),instances=await dir(join(root,'instances')),inbox=await dir(join(root,'inbox'));
  const pointer=join(root,'current.json'),previous=join(root,'previous.json'),floor=join(root,'floor.json'),journalFile=join(root,'attempt.json');
  const journal={read:()=>json(journalFile,true),write:v=>save(journalFile,v),clear:()=>unlink(journalFile).catch(e=>{if(e.code!=='ENOENT')throw e;})};
@@ -57,7 +60,14 @@ async function run(pwsh){
   req(meta(m));const d=join(slots,m.slot);await safe(d,'dir');
   const runner=join(d,'Run-DesktopAgent.ps1');req(sha(await bytes(runner,2*1024*1024))===m.runnerSha256);return runner;
  }
- async function readSlot(file){const m=await json(file);await signedRunner(m);return m;}
+ async function signedPanel(m){
+  if(m.sequence!==2)return null;
+  req(is(m.panelSha256,hash));
+  const panel=join(slots,m.slot,'AgentControlPanel.ps1');
+  req(sha(await bytes(panel,2*1024*1024))===m.panelSha256);
+  return panel;
+ }
+ async function readSlot(file){const m=await json(file);await signedRunner(m);await signedPanel(m);return m;}
  async function verify(release,zip,highWater){
   req(zip.length<=8*1024*1024&&sha(zip)===release.packageSha256);
   const inboxId=id(),p=join(inbox,inboxId+'.zip');
@@ -67,7 +77,13 @@ async function run(pwsh){
   finally{await unlink(p);}
   req(r.status==='STAGED'&&r.releaseId===release.releaseId&&r.sequence===release.sequence&&r.version===release.version&&r.manifestSha256===release.manifestSha256);
   const m={slot:r.slot,sequence:r.sequence,version:r.version,manifestSha256:r.manifestSha256,runnerSha256:r.runnerSha256,packageSha256:release.packageSha256};
-  await signedRunner(m);return {...r,meta:m,generation:++generation};
+  if(m.sequence===2){
+   const manifest=JSON.parse(release.manifest);
+   const panels=manifest.files.filter(x=>x.path==='AgentControlPanel.ps1');
+   req(panels.length===1&&is(panels[0].sha256,hash));
+   m.panelSha256=panels[0].sha256;
+  }
+  await signedRunner(m);await signedPanel(m);return {...r,meta:m,generation:++generation};
  }
  async function seed(){
   const d=join(root,'seed');await safe(d,'dir');
@@ -84,17 +100,27 @@ async function run(pwsh){
   return {startId:c.startId,sequence:c.meta.sequence,version:c.meta.version,packageSha256:c.meta.packageSha256,healthy:true};
  }
  async function launch(m){
-  req(!child);const runner=await signedRunner(m);
+  req(!child);const runner=await signedRunner(m),panel=await signedPanel(m);
   const startId=randomUUID(),instance=startId.replaceAll('-',''),d=await dir(join(instances,instance)),challenge=randomBytes(32).toString('hex');
   const p=spawn(pwsh,['-NoLogo','-NoProfile','-NonInteractive','-File',runner,'-Origin',cfg.origin,'-Instance',instance,'-Challenge',challenge,
-   '-PackageSha256',m.packageSha256,'-Version',m.version,'-Sequence',String(m.sequence),'-OwnerPid',String(process.pid)],{windowsHide:true,stdio:'ignore'});
+   '-PackageSha256',m.packageSha256,'-Version',m.version,'-Sequence',String(m.sequence),'-OwnerPid',String(process.pid)],{windowsHide:true,stdio:'ignore',env:{...process.env,SIG_OTA_VERCEL_OIDC_TOKEN:machineOidc}});
   const c=child={p,dir:d,meta:m,startId,challenge,failed:false};p.once('error',()=>{c.failed=true;});
   const deadline=Date.now()+32000;
-  while(!c.failed&&p.exitCode===null&&p.signalCode===null&&Date.now()<deadline){const r=await observe();if(r)return r;await sleep(200);}
+  while(!c.failed&&p.exitCode===null&&p.signalCode===null&&Date.now()<deadline){const r=await observe();if(r){
+   if(panel){
+    const env={...process.env};
+    delete env.SIG_OTA_VERCEL_OIDC_TOKEN;
+    const visual=c.visual=spawn(pwsh,['-NoLogo','-NoProfile','-STA','-File',panel,'-OtaVisualOnly'],{windowsHide:true,stdio:'ignore',env});
+    let failed=false;visual.once('error',()=>{failed=true;});
+    await sleep(1200);if(failed||visual.exitCode!==null||visual.signalCode!==null)return null;
+   }
+   return r;
+  }await sleep(200);}
   return null;
  }
  async function stop(){
   const c=child;if(!c)return true;
+  if(c.visual&&c.visual.exitCode===null&&c.visual.signalCode===null)c.visual.kill();
   if(!c.failed&&c.p.exitCode===null&&c.p.signalCode===null){
    const f=await open(join(c.dir,'stop'),'a',0o600);await f.close();
    const deadline=Date.now()+19000;

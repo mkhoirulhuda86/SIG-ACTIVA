@@ -1,8 +1,32 @@
-param([switch]$SmokeTest)
+param([switch]$SmokeTest,[switch]$OtaVisualOnly)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
+function Set-SigActivaHeaderColor([Windows.Forms.Label]$Header){
+ $Header.ForeColor=[Drawing.Color]::FromArgb(185,28,28)
+}
+if($OtaVisualOnly){
+ if($SmokeTest){throw 'EXCLUSIVE_PANEL_MODES'}
+ $expected = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'SIGActiva\DesktopAgentOtaStaging'))+[IO.Path]::DirectorySeparatorChar
+ if(-not ([IO.Path]::GetFullPath($PSCommandPath)).StartsWith($expected,[StringComparison]::OrdinalIgnoreCase)){
+  throw 'OTA_VISUAL_ONLY_OUTSIDE_CANARY'
+ }
+ $preview=[Windows.Forms.Form]::new()
+ $preview.Text='SIG Activa Desktop Agent [STAGING]'
+ $preview.StartPosition='CenterScreen'
+ $preview.ClientSize=[Drawing.Size]::new(440,100)
+ $preview.BackColor=[Drawing.Color]::White
+ $previewHeader=[Windows.Forms.Label]::new()
+ $previewHeader.Text='SIG Activa'
+ $previewHeader.Font=[Drawing.Font]::new('Segoe UI',10)
+ $previewHeader.SetBounds(22,18,392,24)
+ Set-SigActivaHeaderColor $previewHeader
+ $preview.Controls.Add($previewHeader)
+ if($previewHeader.ForeColor.ToArgb() -ne -4645860){$preview.Dispose();throw 'OTA_VISUAL_COLOR_MISMATCH'}
+ try{[Windows.Forms.Application]::Run($preview)}finally{$preview.Dispose()}
+ return
+}
 $title='SIG Activa Desktop Agent'
 $signal=Join-Path $PSScriptRoot 'show-panel.signal'
 $once=[Threading.Mutex]::new($false,'Local\SigActiva-Desktop-Panel')
@@ -54,7 +78,7 @@ function Button($text,$x,$y,$w){
  $v=[Windows.Forms.Button]::new();$v.Text=$text;$v.SetBounds($x,$y,$w,34);$form.Controls.Add($v);return $v
 }
 $header=Label 'SIG Activa' 22 18 490 24
-$header.ForeColor=[Drawing.Color]::DimGray
+Set-SigActivaHeaderColor $header
 $head=Label '' 20 49 500 37
 $head.Font=[Drawing.Font]::new('Segoe UI',20,[Drawing.FontStyle]::Bold)
 $sub=Label '' 22 88 492 40

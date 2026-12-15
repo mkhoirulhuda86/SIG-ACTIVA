@@ -13,6 +13,30 @@ param(
 )
 $ErrorActionPreference='Stop'
 if(-not $IsWindows){throw 'Staging OTA canary is Windows-only.'}
+function Get-PreviewMachineCredential([string]$CandidateOrigin,[string]$PinnedOrigin,[string]$Credential,[long]$UnixSeconds){
+ # Vercel verifies the signature, issuer and audience; the local copy only checks time/shape.
+ if($PinnedOrigin -cnotmatch '\Ahttps://sig-?activa-[a-z0-9]{9}-[a-z0-9-]+\.vercel\.app\z' -or $CandidateOrigin -cne $PinnedOrigin){
+  throw 'CANARY_PINNED_PREVIEW_REQUIRED'
+ }
+ if($Credential.Length -gt 8192 -or $Credential -cnotmatch '\A[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\z'){
+  throw 'CANARY_MACHINE_AUTH_UNAVAILABLE'
+ }
+ try{
+  $base64=$Credential.Split('.')[1].Replace('-','+').Replace('_','/')
+  $base64=$base64.PadRight($base64.Length+(4-$base64.Length%4)%4,'=')
+  $data=[Convert]::FromBase64String($base64)
+  if([Convert]::ToBase64String($data) -cne $base64){throw 'invalid'}
+  $utf8=[Text.UTF8Encoding]::new($false,$true)
+  $claims=$utf8.GetString($data)|ConvertFrom-Json -AsHashtable -Depth 8 -ErrorAction Stop
+  if($claims -isnot [Collections.IDictionary] -or ($claims.exp -isnot [long] -and $claims.exp -isnot [int]) -or $claims.exp -le ($UnixSeconds+15) -or
+    ($claims.Contains('nbf') -and (($claims.nbf -isnot [long] -and $claims.nbf -isnot [int]) -or $claims.nbf -gt $UnixSeconds))){throw 'invalid'}
+ }catch{throw 'CANARY_MACHINE_AUTH_UNAVAILABLE'}
+ return $Credential
+}
+$pinnedPreview=$env:SIG_OTA_PINNED_PREVIEW_ORIGIN
+$machineOidc=$env:SIG_OTA_VERCEL_OIDC_TOKEN
+[Environment]::SetEnvironmentVariable('SIG_OTA_VERCEL_OIDC_TOKEN',$null,[EnvironmentVariableTarget]::Process)
+$null=Get-PreviewMachineCredential $Origin $pinnedPreview $machineOidc ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
 $root=Join-Path $env:LOCALAPPDATA 'SIGActiva\DesktopAgentOtaStaging'
 $instanceRoot=Join-Path $root ('instances\'+$Instance)
 $tokenFile=Join-Path $root 'staging-token.dpapi'
@@ -34,8 +58,9 @@ try{
  $body=ConvertTo-Json -Compress @{protocol=1;action='canaryHealth';startId=$startId;sequence=$Sequence;version=$Version;packageSha256=$PackageSha256;healthy=$true}
  while(-not $owner.HasExited -and -not [IO.File]::Exists($stop)){
   try{
-   $post=@{Uri=($Origin+'/api/desktop-agent/ota');Method='Post';Headers=@{Authorization=('Bearer '+$bearer)};
-    ContentType='application/json';Body=$body;TimeoutSec=12;MaximumRedirection=0}
+   $edge=Get-PreviewMachineCredential $Origin $pinnedPreview $machineOidc ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+   $post=@{Uri=($Origin+'/api/desktop-agent/ota');Method='Post';Headers=@{Authorization=('Bearer '+$bearer);'x-vercel-trusted-oidc-idp-token'=$edge};
+    ContentType='application/json';Body=$body;TimeoutSec=12;MaximumRedirection=0;NoProxy=$true}
    $reply=Invoke-RestMethod @post
    if($reply.ok -ne $true){throw 'UNCONFIRMED_PREVIEW_HEARTBEAT'}
    $tmp=$proof+'.new'

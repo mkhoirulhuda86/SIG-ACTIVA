@@ -1,6 +1,7 @@
 import https from 'node:https';
 import {createHash,createPublicKey,verify,constants} from 'node:crypto';
 const API='/api/desktop-agent/ota', ARTIFACT=API+'/artifact';
+const DIRECT_HTTPS=new https.Agent({rejectUnauthorized:true});
 const MAX_PACKAGE=8*1024*1024, MAX_JSON=128*1024;
 const is=(x,re)=>typeof x==='string'&&re.test(x);
 const HASH=/^[0-9a-f]{64}$/, UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -46,7 +47,7 @@ export function nativeHttpsRequest({endpoint,method,headers,body,timeoutMs,maxBy
       if(err){res?.destroy();req?.destroy();reject(new Error(err));} else resolve(value);
     };
     try{
-      req=https.request(endpoint,{method,headers},incoming=>{
+      req=https.request(endpoint,{method,headers,agent:DIRECT_HTTPS,rejectUnauthorized:true},incoming=>{
         res=incoming;
         const type=(incoming.headers['content-type']??'').split(';')[0].trim().toLowerCase();
         const rawLen=incoming.headers['content-length'];
@@ -65,8 +66,23 @@ export function nativeHttpsRequest({endpoint,method,headers,body,timeoutMs,maxBy
     }catch{stop('OTA_HTTP_IO')}
   });
 }
-export function createStagingOtaTransport({origin,deviceToken,keyId,publicKeyPem,request=nativeHttpsRequest,clock=Date.now}){
-  if(!is(origin,/^https:\/\/sig-?activa-[a-z0-9-]+\.vercel\.app$/))fail('OTA_STAGING_ORIGIN_REQUIRED');
+// Client-side time gate only; Vercel validates the signature, issuer and audience.
+const deploymentOrigin=/^https:\/\/sig-?activa-[a-z0-9]{9}-[a-z0-9-]+\.vercel\.app$/;
+export function requirePreviewMachineAuth(origin,pinnedOrigin,credential,now,minimumSeconds=0){
+  if(!is(pinnedOrigin,deploymentOrigin)||origin!==pinnedOrigin||new URL(pinnedOrigin).origin!==pinnedOrigin)fail('OTA_PINNED_PREVIEW_REQUIRED');
+  if(!is(credential,/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/)||credential.length>8192||/\s/.test(credential))fail('OTA_MACHINE_AUTH_UNAVAILABLE');
+  let claims;
+  try{
+    const encoded=credential.split('.')[1],json=Buffer.from(encoded,'base64url');
+    if(json.toString('base64url')!==encoded)fail('OTA_MACHINE_AUTH_UNAVAILABLE');
+    claims=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(json));
+  }catch{fail('OTA_MACHINE_AUTH_UNAVAILABLE')}
+  const seconds=Math.floor(now/1000);
+  if(!Number.isFinite(seconds)||!Number.isSafeInteger(claims?.exp)||claims.exp<=seconds+minimumSeconds||
+     (claims.nbf!==undefined&&(!Number.isSafeInteger(claims.nbf)||claims.nbf>seconds)))fail('OTA_MACHINE_AUTH_UNAVAILABLE');
+}
+export function createStagingOtaTransport({origin,pinnedOrigin,machineOidc,deviceToken,keyId,publicKeyPem,request=nativeHttpsRequest,clock=Date.now}){
+  requirePreviewMachineAuth(origin,pinnedOrigin,machineOidc,clock(),120);
   if(!is(deviceToken,HASH)||!is(keyId,/^[A-Za-z0-9_-]{1,64}$/))fail('OTA_INVALID_LOCAL_CONFIG');
   if(typeof publicKeyPem!=='string'||!publicKeyPem.startsWith('-----BEGIN PUBLIC KEY-----'))fail('OTA_INVALID_LOCAL_PIN');
   let key;try{key=createPublicKey(publicKeyPem)}catch{fail('OTA_INVALID_LOCAL_PIN')}
@@ -74,9 +90,10 @@ export function createStagingOtaTransport({origin,deviceToken,keyId,publicKeyPem
   const call=async(path,args,expected=null)=>{
     if(path!==API&&path!==ARTIFACT)fail('OTA_INVALID_ENDPOINT');
     const mode=path===ARTIFACT?'application/zip':'application/json', body=Buffer.from(JSON.stringify({protocol:1,...args}));
+    requirePreviewMachineAuth(origin,pinnedOrigin,machineOidc,clock(),expected===null?20:95);
     const maxBytes=expected??MAX_JSON;let response;
     try{
-      response=await request({endpoint:origin+path,method:'POST',headers:{Authorization:'Bearer '+deviceToken,Accept:mode,'Content-Type':'application/json','Content-Length':String(body.length),'Accept-Encoding':'identity'},
+      response=await request({endpoint:origin+path,method:'POST',headers:{Authorization:'Bearer '+deviceToken,'x-vercel-trusted-oidc-idp-token':machineOidc,Accept:mode,'Content-Type':'application/json','Content-Length':String(body.length),'Accept-Encoding':'identity'},
         body,timeoutMs:expected===null?15000:90000,maxBytes,exactBytes:expected,contentType:mode});
     }catch{fail('OTA_COMMUNICATION_FAILED')}
     if(!Buffer.isBuffer(response)||response.length>maxBytes||(expected!==null&&response.length!==expected))fail('OTA_RESPONSE_SIZE_INVALID');

@@ -4,7 +4,9 @@ import https from 'node:https';
 import {EventEmitter} from 'node:events';
 import {createHash,generateKeyPairSync,randomUUID,sign} from 'node:crypto';
 import {createStagingOtaTransport,nativeHttpsRequest} from './staging-transport.mjs';
-const now=Date.parse('2026-12-14T21:00:00Z'),origin='https://sigactiva-ota-test.vercel.app';
+const now=Date.parse('2026-12-14T21:00:00Z'),origin='https://sigactiva-a12345678-fixture-team.vercel.app';
+const jwt=claims=>'eyJhbGciOiJSUzI1NiJ9.'+Buffer.from(JSON.stringify(claims)).toString('base64url')+'.synthetic';
+const credential=jwt({exp:Math.floor(now/1000)+3600});
 const {publicKey,privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
 const key=publicKey.export({type:'spki',format:'pem'});
 const before={startId:randomUUID(),sequence:1,version:'1.0.0',packageSha256:'e'.repeat(64),healthy:true};
@@ -20,8 +22,9 @@ function rig({manifest=fixture,tweak=()=>{},wrapper={}}={}){
   signatureBase64:sign('sha256',body,privateKey).toString('base64'),artifactPath:'/api/desktop-agent/ota/artifact'};
  tweak(payload);
  const calls=[];
- const api=createStagingOtaTransport({origin,deviceToken:token,keyId:'fixture',publicKeyPem:key,clock:()=>now,request:async r=>{
+ const api=createStagingOtaTransport({origin,pinnedOrigin:origin,machineOidc:credential,deviceToken:token,keyId:'fixture',publicKeyPem:key,clock:()=>now,...wrapper.transport,request:async r=>{
   assert.equal(r.method,'POST');assert.equal(r.headers.Authorization,'Bearer '+token);
+  assert.equal(r.headers['x-vercel-trusted-oidc-idp-token'],credential);assert.ok(!r.endpoint.includes(credential)&&!r.body.includes(credential));
   const body=JSON.parse(r.body);
   assert.equal(body.protocol,1);assert.ok([15000,90000].includes(r.timeoutMs));
   calls.push(body.action??'artifact');
@@ -78,7 +81,7 @@ test('unknown remains open and retries only via known journal evidence',async()=
 });
 test('wrong origin rejected including production, userinfo, paths and ports',()=>{
  for(const o of ['https://sigactiva.vercel.app','https://other.invalid','https://u@sigactiva-a.vercel.app',origin+'/x',origin+':443',origin+'#a','http://sigactiva-a.vercel.app']){
-  assert.throws(()=>createStagingOtaTransport({origin:o,deviceToken:token,keyId:'fixture',publicKeyPem:key}),/OTA_STAGING_ORIGIN_REQUIRED/);
+  assert.throws(()=>createStagingOtaTransport({origin:o,deviceToken:token,keyId:'fixture',publicKeyPem:key}),/OTA_PINNED_PREVIEW_REQUIRED/);
  }
 });
 test('cross-origin and malformed artifact path rejected before fetch',async()=>{
@@ -112,7 +115,7 @@ test('unmatched local verified-stage identity prevents arm',async()=>{
  assert.ok(!calls.includes('arm'));
 });
 test('network failures never expose bearer, nonce or claim in error',async()=>{
- const api=createStagingOtaTransport({origin,deviceToken:token,keyId:'fixture',publicKeyPem:key,request:async()=>{throw new Error(token+claim+restart)}});
+ const api=createStagingOtaTransport({origin,pinnedOrigin:origin,machineOidc:credential,clock:()=>now,deviceToken:token,keyId:'fixture',publicKeyPem:key,request:async()=>{throw new Error(token+claim+restart+credential)}});
  await assert.rejects(api.prepare(before,claim,stage),{message:'OTA_COMMUNICATION_FAILED'});
 });
 async function wire(statusCode,headers,chunks,check){
@@ -145,4 +148,24 @@ test('native wire rejects truncation/overrun and accepts exact byte count',async
 });
 test('native wire whole-request deadline stops stalled response',async()=>{
  await wire(200,good,null,p=>assert.rejects(p,/OTA_HTTP_TIMEOUT/));
+});
+
+test('missing, expired, near expiry, malformed and future credentials fail before network',()=>{
+ for(const machineOidc of [undefined,'',jwt({exp:Math.floor(now/1000)-1}),jwt({exp:Math.floor(now/1000)+119}),credential+'\n','abc\r\ndef',jwt({exp:Math.floor(now/1000)+3600,nbf:Math.floor(now/1000)+1})]){
+  assert.throws(()=>rig({wrapper:{transport:{machineOidc}}}),{message:'OTA_MACHINE_AUTH_UNAVAILABLE'});
+ }
+});
+test('wrong host, port, path, query or alias cannot reach network',()=>{
+ for(const candidate of ['https://sigactiva-b12345678-fixture-team.vercel.app',origin+':443',origin+'/',origin+'?x=1',origin+'\n','https://sig-activa-ota-test.vercel.app']){
+  assert.throws(()=>rig({wrapper:{transport:{origin:candidate}}}),{message:'OTA_PINNED_PREVIEW_REQUIRED'});
+ }
+ const alias='https://sig-activa-ota-test.vercel.app';
+ assert.throws(()=>rig({wrapper:{transport:{origin:alias,pinnedOrigin:alias}}}),{message:'OTA_PINNED_PREVIEW_REQUIRED'});
+});
+test('credential expiring during loop suppresses further requests',async()=>{
+ let time=now;
+ const {api,calls}=rig({wrapper:{transport:{clock:()=>time}}});
+ time=now+3590*1000;
+ await assert.rejects(api.prepare(before,claim,stage),{message:'OTA_MACHINE_AUTH_UNAVAILABLE'});
+ assert.deepEqual(calls,[]);
 });
