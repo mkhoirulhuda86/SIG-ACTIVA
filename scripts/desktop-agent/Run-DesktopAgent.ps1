@@ -11,7 +11,9 @@ param(
  [switch]$Once,
  [switch]$OtaStartupProbe,
  [string]$OtaPinnedOrigin,
- [string]$OtaRuntimeRoot
+ [string]$OtaRuntimeRoot,
+ [string]$OtaStopRequestPath,
+ [string]$OtaStopNonce
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -22,7 +24,7 @@ $endpoint=$uri.GetLeftPart([UriPartial]::Authority)+'/api/desktop-agent'
 $agentRuntimeRoot=$PSScriptRoot
 $otaProofSent=$false
 $otaInput=$null
-if(-not $OtaStartupProbe -and ($OtaPinnedOrigin -or $OtaRuntimeRoot)){throw 'OTA_PROBE_SCOPE'}
+if(-not $OtaStartupProbe -and ($OtaPinnedOrigin -or $OtaRuntimeRoot -or $OtaStopRequestPath -or $OtaStopNonce)){throw 'OTA_PROBE_SCOPE'}
 if($OtaStartupProbe){
  if($Once -or $SaveToken -or -not $TokenFile -or -not $OtaPinnedOrigin -or
     $uri.GetLeftPart([UriPartial]::Authority) -cne $OtaPinnedOrigin -or
@@ -35,6 +37,46 @@ if($OtaStartupProbe){
  if($proofHelper.PSIsContainer -or ($proofHelper.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'OTA_PROBE_SOURCE'}
  . $proofHelper.FullName
  $otaInput=[IO.StreamReader]::new([Console]::OpenStandardInput())
+}
+# The replacement launcher may request a cooperative exit for its exact probe worker.
+# This channel is independent of the operator pause flag and is checked only between jobs.
+function Test-OtaStopDirectory([string]$Path){
+ try {
+  $item=Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+  while($item){
+   if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){return $false}
+   $item=$item.Parent
+  }
+  return $true
+ }catch{return $false}
+}
+$otaStopDir=$null
+if($OtaStopRequestPath -or $OtaStopNonce){
+ if($OtaStopNonce -cnotmatch '^[a-f0-9]{32}$' -or -not $OtaStopRequestPath){throw 'OTA_STOP_SCOPE'}
+ $slot=[IO.DirectoryInfo]::new($PSScriptRoot)
+ $slots=$slot.Parent
+ if(-not $slots -or $slots.Name -cne 'slots' -or -not $slots.Parent -or
+    -not (Test-OtaStopDirectory $slot.FullName)){throw 'OTA_STOP_SCOPE'}
+ $otaStopDir=Join-Path $slots.Parent.FullName 'stop'
+ $expected=Join-Path $otaStopDir ($OtaStopNonce+'.stop')
+ if(-not [IO.Path]::IsPathFullyQualified($OtaStopRequestPath) -or
+    -not [string]::Equals($expected,$OtaStopRequestPath,[StringComparison]::OrdinalIgnoreCase) -or
+    -not (Test-OtaStopDirectory $otaStopDir)){throw 'OTA_STOP_SCOPE'}
+ $OtaStopRequestPath=$expected
+}
+function Test-OtaReplacementStop {
+ if(-not $otaStopDir -or -not (Test-OtaStopDirectory $otaStopDir)){return $false}
+ try {
+  $request=Get-Item -LiteralPath $OtaStopRequestPath -Force -ErrorAction Stop
+  if($request.PSIsContainer -or ($request.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $request.Length -ne 32){return $false}
+  $stream=[IO.File]::Open($OtaStopRequestPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try{
+   if($stream.Length -ne 32){return $false}
+   $bytes=[byte[]]::new(32)
+   $stream.ReadExactly($bytes)
+   return ([Text.Encoding]::ASCII.GetString($bytes) -ceq $OtaStopNonce)
+  }finally{$stream.Dispose()}
+ }catch{return $false}
 }
 $catalog=Get-Content -LiteralPath $CatalogPath -Raw | ConvertFrom-Json
 if($catalog.protocol -ne 1){throw 'Unsupported local catalog protocol.'}
@@ -237,12 +279,12 @@ try{
  $opened=$false
  if(-not $OtaStartupProbe){Write-Host 'SIG Activa Desktop Agent. Press Ctrl+C to stop.'}
  do{
-  if(Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')){break}
+  if((Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')) -or (Test-OtaReplacementStop)){break}
   $job=$null
   try{
    $state=Get-SapReadiness
    $ping=Heartbeat $state
-   if(Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')){break}
+   if((Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')) -or (Test-OtaReplacementStop)){break}
    if($OtaStartupProbe -and -not $otaProofSent){
     $otaProofSent=Publish-OtaWorkerStartupProof -Enabled $true -OwnsWorkerMutex $owns -AcceptedHeartbeat $ping -State $state -ContactUtc $script:lastContact -InputPipe $otaInput -OutputPipe ([Console]::Out)
     if(-not $otaProofSent){throw 'OTA_PROBE_NOT_READY'}
@@ -257,6 +299,7 @@ try{
         $handoff -is [string] -and $handoff -ceq 'HANDOFF_ACCEPTED'){break}
     }catch{Write-Warning 'OTA handoff not confirmed; desktop worker continues.'}
    }
+   if(Test-OtaReplacementStop){break}
    $loginCommand=$ping.PSObject.Properties['hasSapLoginCommand']
    if($state -eq 'WAITING_LOGIN' -and $loginCommand -and $loginCommand.Value -is [bool] -and $loginCommand.Value -and
       $null -ne $profile -and $null -ne (Get-RemoteSapLoginConfig)){
@@ -264,6 +307,7 @@ try{
      if(Invoke-RemoteSapLoginJob){$state=Get-SapReadiness;$ping=Heartbeat $state}
     } catch {Write-Warning 'Remote SAP login result could not be exchanged; no automatic login retry.'}
    }
+   if(Test-OtaReplacementStop){break}
    if($state -eq 'READY'){
     $opened=$false
     if($script:settlementQueued){
@@ -471,11 +515,11 @@ try{
   }
   if(-not $Once){
    for($second=0;$second -lt 15;$second++){
-    if(Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')){break}
+    if((Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')) -or (Test-OtaReplacementStop)){break}
     Start-Sleep -Seconds 1
    }
   }
-  if(Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')){break}
+  if((Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')) -or (Test-OtaReplacementStop)){break}
  }while(-not $Once)
 }finally{
  try{if($owns){Write-Status 'STOPPED'}}finally{if($owns){$mutex.ReleaseMutex()};$mutex.Dispose();if($null -ne $otaInput){$otaInput.Dispose()}}

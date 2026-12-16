@@ -7,6 +7,22 @@ function Get-OtaSafeAbsoluteFile([string]$Path){
  for($d=$f.Directory;$null -ne $d;$d=$d.Parent){if($d.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'OTA_UNSAFE_DIRECTORY'}}
  $f.FullName
 }
+# The bootstrap provisions the stop directory for this Windows user. Never manufacture
+# a stop directory or treat a user pause as an OTA signal in one-shot mode.
+function Get-OtaPrivateStopDirectory([string]$StateRoot){
+ if(-not [IO.Path]::IsPathFullyQualified($StateRoot) -or $StateRoot.StartsWith('\\')){throw 'OTA_STOP_ROOT'}
+ $d=Get-Item -LiteralPath (Join-Path ([IO.Path]::GetFullPath($StateRoot)) 'stop') -Force -ErrorAction Stop
+ if($d -isnot [IO.DirectoryInfo]){throw 'OTA_STOP_DIRECTORY'}
+ for($a=$d;$null -ne $a;$a=$a.Parent){
+  if($a.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'OTA_STOP_REPARSE'}
+ }
+ $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+ try{
+  $owner=(Get-Acl -LiteralPath $d.FullName -ErrorAction Stop).GetOwner([Security.Principal.SecurityIdentifier])
+  if(-not $owner.Equals($identity.User)){throw 'OTA_STOP_OWNER'}
+ }finally{$identity.Dispose()}
+ return $d.FullName
+}
 function Start-OtaWindowsWorker {
  [CmdletBinding()]
  param([Parameter(Mandatory)][hashtable]$Config,[Parameter(Mandatory)][hashtable]$Slot,[string]$EnrollmentStartId)
@@ -30,6 +46,16 @@ function Start-OtaWindowsWorker {
  $profile=Get-OtaSafeAbsoluteFile $Config.SapProfile
  foreach($arg in @('-NoLogo','-NoProfile','-NonInteractive','-File',$runner,'-BaseUrl',$Config.Origin,
  '-CatalogPath',$catalog,'-TokenFile',$token,'-SapProfilePath',$profile,'-OtaStartupProbe','-OtaPinnedOrigin',$Config.PinnedOrigin,'-OtaRuntimeRoot',$Config.RuntimeRoot)){[void]$pipes.ArgumentList.Add($arg)}
+ $stopRoot=$null;$stopPath=$null;$stopNonce=$null
+ if($Config.ContainsKey('OneShotCooperativeStop') -and $Config.OneShotCooperativeStop -is [bool] -and $Config.OneShotCooperativeStop){
+  if($Config.ExpectedChannel -cne 'production' -or $Config.Origin -cne 'https://sigactiva.vercel.app'){throw 'OTA_STOP_SCOPE'}
+  $directory=Get-OtaPrivateStopDirectory $Config.Root
+  $stopRoot=[IO.Path]::GetDirectoryName($directory)
+  $stopNonce=[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(16)).ToLowerInvariant()
+  $stopPath=Join-Path $directory ($stopNonce+'.stop')
+  if(Test-Path -LiteralPath $stopPath){throw 'OTA_STOP_COLLISION'}
+  foreach($arg in @('-OtaStopRequestPath',$stopPath,'-OtaStopNonce',$stopNonce)){[void]$pipes.ArgumentList.Add($arg)}
+ }
  $p=[Diagnostics.Process]::Start($pipes)
  if($null -eq $p){throw 'OTA_NO_WORKER'}
  try {
@@ -45,7 +71,7 @@ function Start-OtaWindowsWorker {
   $wire=[ordered]@{bootId=$id;nonce=$nonce;seq=[int]$Slot.Sequence;digest=$Slot.PackageSha256}
   $p.StandardInput.WriteLine((ConvertTo-Json -Compress -InputObject $wire))
   $p.StandardInput.Flush()
-  [pscustomobject]@{Process=$p;StartId=$id;ChildNonce=$nonce;Sequence=[int]$Slot.Sequence;PackageSha256=$Slot.PackageSha256;RunnerRoot=$Config.RuntimeRoot}
+  [pscustomobject]@{Process=$p;StartId=$id;ChildNonce=$nonce;Sequence=[int]$Slot.Sequence;PackageSha256=$Slot.PackageSha256;RunnerRoot=$Config.RuntimeRoot;OtaStopRoot=$stopRoot;OtaStopRequestPath=$stopPath;OtaStopNonce=$stopNonce}
  }catch{
   # No forced stop; a worker can own a business job. Held status remains unresolved.
   if(-not $p.HasExited){throw 'OTA_NEW_WORKER_IDENTITY_UNKNOWN'}
@@ -56,6 +82,32 @@ function Request-OtaWindowsWorkerStop {
  [CmdletBinding()]
  param([Parameter(Mandatory)]$Worker,[ValidateRange(1,60)][int]$WaitSeconds=25)
  if($Worker.Process.HasExited){return $true}
+ $stopProperty=$Worker.PSObject.Properties['OtaStopRequestPath']
+ if($stopProperty -and $stopProperty.Value){
+  $nonce=[string]$Worker.OtaStopNonce
+  if($nonce -cnotmatch '^[a-f0-9]{32}$'){throw 'OTA_STOP_NONCE'}
+  $directory=Get-OtaPrivateStopDirectory $Worker.OtaStopRoot
+  $path=Join-Path $directory ($nonce+'.stop')
+  if($path -ine $stopProperty.Value){throw 'OTA_STOP_PATH'}
+  $bytes=[Text.Encoding]::ASCII.GetBytes($nonce)
+  # Stage the complete request, then publish atomically without replacing an existing request.
+  $temporary=Join-Path $directory ([guid]::NewGuid().ToString('N')+'.tmp')
+  $made=$false
+  try{
+   $f=[IO.File]::Open($temporary,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+   $made=$true
+   try{$f.Write($bytes);$f.Flush($true)}finally{$f.Dispose()}
+   if((Get-OtaPrivateStopDirectory $Worker.OtaStopRoot) -ine $directory){throw 'OTA_STOP_PATH'}
+   [IO.File]::Move($temporary,$path,$false)
+   $made=$false
+  }finally{
+   if($made -and (Get-OtaPrivateStopDirectory $Worker.OtaStopRoot) -ieq $directory){[IO.File]::Delete($temporary)}
+  }
+  if(-not $Worker.Process.WaitForExit($WaitSeconds*1000)){return $false}
+  # Leave the nonce-specific request as evidence; it cannot stop another process.
+  $Worker.Process.Dispose()
+  return $true
+ }
  $path=Join-Path $Worker.RunnerRoot 'pause-agent.flag'
  $f=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
  try{$v=[Text.Encoding]::ASCII.GetBytes('stop');$f.Write($v);$f.Flush($true)}finally{$f.Dispose()}
