@@ -36,6 +36,37 @@ export function desktopMasterHashes(master: DesktopMaster) {
   };
 }
 
+/** Entry point for the TB_WORKBOOK job mode. The trusted dispatcher must
+ * bind an explicit confirmation of stale CC covers to the original digest;
+ * native SAP extraction continues to use resolveLocalTbWorkbook unchanged.
+ * This is source validation, not permission to publish a calculation. */
+export async function validateMature7000WorkbookSources(
+  bytes:Uint8Array, requestedScope:TbJobScope, approvedStaleCoverSha256?:string
+) {
+  const scope=parseTbJobScope(requestedScope);
+  if(!scope || scope.companyCode!=='7000' || bytes.length>50*1024*1024 ||
+      bytes[0]!==80 || bytes[1]!==75 || !matchesNativeTbFiscalScope(bytes,scope))
+    throw new Error('Final TB fiscal header does not match the assigned job.');
+  const digest=sha(bytes);
+  if(approvedStaleCoverSha256!==undefined && approvedStaleCoverSha256!==digest)
+    throw new Error('Stale cover confirmation does not match original TB digest.');
+  const parsed=await parseWorkbook(bytes,scope.companyCode,{
+    final7000FormulaReferences:true,
+    fiscalScope7000:{fiscalPeriod:scope.fiscalPeriod,fiscalYear:scope.fiscalYear},
+    mature7000:{approvedStaleCover:approvedStaleCoverSha256===digest},
+  });
+  const blocking=parsed.issues.filter(x=>x.severity==='ERROR');
+  if(blocking.length)throw new Error('Final TB source validation: '+blocking.map(x=>x.message).join(' / '));
+  const sourceControls=['CC_PROD','CC_ADUM','CC_PASAR','CC_WHRPG'].map(code=>{
+    const raw=reconcileCcGroup(parsed.rows.filter(r=>r.logicalSourceCode===code));
+    const mature=parsed.mature7000Controls?.find(e=>e.source===code);
+    if(raw.status!=='RECONCILED'&&!mature)
+      throw new Error('Final TB source reconciliation not ready: '+code+' '+raw.status);
+    return {code,raw,mature:mature??null};
+  });
+  return {sourceSha256:digest,parsed,sourceControls};
+}
+
 export async function resolveLocalTbWorkbook(bytes:Uint8Array, master:DesktopMaster) {
   const scope=parseTbJobScope(master.scope);
   if (!scope || !Number.isSafeInteger(master.revision) || master.revision<1 ||
