@@ -1,4 +1,5 @@
 'use client';
+import ProductionOtaCard from './ProductionOtaCard';
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
 import {Activity,ListChecks,Monitor,RefreshCw,LogIn,Plus} from 'lucide-react';
 import {WorkspaceFeedback} from '@/app/components/ui/workspace-feedback';
@@ -85,6 +86,7 @@ export default function DesktopAgentAdmin(){
    action={{label:'Coba lagi',onClick:onRetry}}/>}
   {!listing&&!readError&&<WorkspaceFeedback kind="loading" title="Memuat perangkat dan antrean…"/>}
   {listing&&showingPriorDevice&&!readError&&<p role="status" className="text-sm text-muted-foreground">Menampilkan antrean pilihan sebelumnya sambil memuat perangkat yang dipilih.</p>}
+  {listing&&<ProductionOtaCard devices={devices} disabled={Boolean(error||readError||showingPriorDevice)}/>}
   {listing&&<>
   <div className="grid gap-3 sm:grid-cols-3">{[
    {title:'Agent terhubung',value:active.length,icon:Monitor},{title:'Dalam antrean',value:jobs.filter(j=>j.state==='queued').length,icon:ListChecks},
