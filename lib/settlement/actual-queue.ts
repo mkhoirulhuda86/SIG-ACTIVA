@@ -93,12 +93,15 @@ async function expire(cfg:ActualConfig){
     WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED' AND "workDate"<(now() AT TIME ZONE 'Asia/Jakarta')::date`;
 
 }
-export async function readActual(cfg:ActualOperatorConfig) {
+export async function readActual(cfg:ActualOperatorConfig, hiddenBefore:string|null=null) {
   await Promise.all(cfg.eligibleDeviceIds.map(deviceId=>expire({...cfg,deviceId})));
-  return prisma.$queryRaw`SELECT id,"deviceId",company,year,period,source,status,"preparedOrderCount",result - ARRAY['fiReceiptHash','fiRetryAttempts','fiRetryPending','fiEvidence','exceptionOrders']::text[] AS result,"createdAt","updatedAt"
+  const terminal=Prisma.sql`status IN ('DONE','EXPIRED') AND COALESCE(result->>'status','') NOT IN ('ACTUAL_UNVERIFIED','UNVERIFIED')`;
+  const cutoff=hiddenBefore ? Prisma.sql`AND NOT (${terminal} AND "updatedAt" <= ${hiddenBefore}::timestamptz)` : Prisma.empty;
+  return prisma.$queryRaw<{historyClearable:boolean}[]>`SELECT id,"deviceId",company,year,period,source,status,"preparedOrderCount",(${terminal}) AS "historyClearable",result - ARRAY['fiReceiptHash','fiRetryAttempts','fiRetryPending','fiEvidence','exceptionOrders']::text[] AS result,"createdAt","updatedAt"
     FROM public."SettlementActualJob"
     WHERE "deviceId" IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.eligibleDeviceIds)}::jsonb))
-    ORDER BY "createdAt" DESC LIMIT 30`;
+    ${cutoff}
+    ORDER BY CASE WHEN status IN ('QUEUED','RUNNING','POSTING','UNVERIFIED') THEN 0 ELSE 1 END, "createdAt" DESC LIMIT 30`;
 }
 export async function enqueueActual(cfg:ActualConfig, actor:number, scope:ActualScope){
   checkPeriod(cfg,scope);await expire(cfg);
