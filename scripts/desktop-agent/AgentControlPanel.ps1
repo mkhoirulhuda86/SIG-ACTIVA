@@ -1,4 +1,4 @@
-param([switch]$SmokeTest)
+param([switch]$SmokeTest,[switch]$AutoStartAtLogon)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -274,6 +274,8 @@ function Start-Worker {
  if(Worker-Active){return}
  if(-not(Test-Path -LiteralPath $tokenFile -PathType Leaf)){throw 'Token belum tersimpan'}
  if(Test-Path -LiteralPath $stopFile){Remove-Item -LiteralPath $stopFile}
+ $runtimeEnvironment=Join-Path $d 'Use-SignedRuntimeEnvironment.ps1'
+ if(Test-Path -LiteralPath $runtimeEnvironment -PathType Leaf){. $runtimeEnvironment;Use-SigActivaRuntimeEnvironment -Root $d}
  $argsValue=@('-NoLogo','-NoProfile','-NonInteractive','-File',$runner,'-BaseUrl',$origin,'-CatalogPath',$catalog,'-TokenFile',$tokenFile,'-SapProfilePath',$profile)
  $psi=[Diagnostics.ProcessStartInfo]::new()
  $psi.FileName=$exe
@@ -282,6 +284,14 @@ function Start-Worker {
  foreach($a in $argsValue){$psi.ArgumentList.Add($a)}
  $script:newWorker=[Diagnostics.Process]::Start($psi)
  $script:launchAt=[DateTime]::UtcNow
+}
+function Test-AgentSapProfileReady {
+ try {
+  if(-not(Test-Path -LiteralPath $profile -PathType Leaf)){return $false}
+  $p=[IO.File]::ReadAllText($profile)|ConvertFrom-Json -AsHashtable
+  return (-not [string]::IsNullOrWhiteSpace($p.connection) -and $p.system -match '^[A-Za-z0-9]{3}$' -and
+   $p.client -match '^[0-9]{3}$' -and -not [string]::IsNullOrWhiteSpace($p.sapUser))
+ }catch{return $false}
 }
 $start.Add_Click({
  try{Start-Worker;$script:feedback='Agent dimulai.'}catch{$script:feedback='Agent gagal dimulai. Periksa token dan file instalasi.'}
@@ -306,6 +316,7 @@ $save.Add_Click({
  $msg.Text='Memeriksa token...'
  $form.Refresh()
  $target=$tokenFile+'.new'
+ $firstPair=(-not(Test-Path -LiteralPath $tokenFile -PathType Leaf))
  try{
   $x=Invoke-RestMethod -Uri ($origin+'/api/desktop-agent') -Method Post -Headers @{Authorization=('Bearer '+$secret)} -ContentType 'application/json' -Body '{"protocol":1,"action":"heartbeat","state":"WAITING_LOGIN"}' -MaximumRedirection 0 -TimeoutSec 8
   if($x.ok -ne $true){throw 'Rejected'}
@@ -319,7 +330,10 @@ $save.Add_Click({
   $jobInfo.Text='Memuat job untuk pairing baru...'
   $inputBox.Clear()
   try{if([Windows.Forms.Clipboard]::GetText() -ceq $secret){[Windows.Forms.Clipboard]::Clear()}}catch{}
-  $script:feedback='Token valid dan tersimpan. Klik Mulai agent.'
+  $script:feedback='Perangkat berhasil dipasangkan.'
+  if($firstPair -and (Test-AgentSapProfileReady) -and -not(Test-Path -LiteralPath $stopFile)){
+   try{Start-Worker;$script:feedback='Perangkat terpasang dan agent dimulai.'}catch{$script:feedback='Perangkat terpasang. Agent belum bisa dimulai.'}
+  }elseif($firstPair -and -not(Test-AgentSapProfileReady)){$script:feedback='Perangkat terpasang. Lengkapi profil SAP untuk memulai agent.'}
  }catch{$script:feedback='Token ditolak atau koneksi gagal. Token lama tidak diganti.'}
  finally{if(Test-Path -LiteralPath $target){Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue};$secret=$null;Refresh-Panel}
 })
@@ -400,6 +414,10 @@ try{
  $tray.Visible=-not $SmokeTest
  Refresh-Panel
  $timer.Start()
+ if($AutoStartAtLogon -and -not $SmokeTest -and (Test-Path -LiteralPath $tokenFile -PathType Leaf) -and
+  -not(Test-Path -LiteralPath $stopFile) -and (Test-AgentSapProfileReady)){
+  try{Start-Worker}catch{$script:feedback='Agent belum bisa dimulai otomatis. Buka panel untuk memeriksa.'}
+ }
  if($SmokeTest){$form.Show()}
  [Windows.Forms.Application]::Run($context)
  if($SmokeTest){'TRAY_PANEL_SMOKE_OK'}

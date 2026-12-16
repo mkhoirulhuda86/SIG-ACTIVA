@@ -1,0 +1,19 @@
+# Installer PC baru: satu BAT
+
+Build offline `python scripts/desktop-agent/assemble-windows-installer.py --repo <checkout> --commit <40hex PR83-or-reviewed-successor> --approved-root <pinned asset directory> --lock <JSON array of {path,sha256}> --defaults <reviewed deployment-defaults.json> --key <offline private key> --installer-source <reviewed bootstrap files with matching PEM pin> --channel production --sequence <n> --version <x.y.z> --out <new distribution directory>`. Exact signed package + installer files are distributed together; do not expose private key. No files from an existing user's entire install directory may be copied. Initial installation envelope differs only in purpose/larger limits from OTA payload; do not pass it into the running OTA worker. Review redistributable licenses before including portable Python, Node or PowerShell. SAP GUI/Scripting and network policy are managed Windows prerequisites, not bypassed by BAT.
+
+Site deployment defaults are approved centrally once; per-device SAP user and pairing ID/token are NOT distributed. Current app requires an authorized administrator to generate an individual device token, entered once through the panel and stored locally using DPAPI. User signs into SAP under their own account. Physical client still requires approved SAP GUI Scripting and network. No posting starts merely because software is installed.
+
+Repository has runner and wrappers, not actual HPP extractor, TB live wrappers/macro-free template and pinned runtime assets, centrally approved DMO input or portable dependencies. Current live adapter enforces Nov 2026 on both companies. Do not market other periods or all features ready until centrally approved inputs exist and adapter behavior matches scope. Verify exact local configuration/approved secrets remain outside release. No stage or Production changes performed by assembler.
+
+
+## Cara pakai setelah rilis lengkap
+
+1. Buka paket resmi, lalu dobel klik `Install-SIG-Activa.bat`. File manifest, tanda tangan, skrip, dan ZIP harus tetap berada di folder paket yang sama. Tidak perlu menjalankan skrip lain.
+2. Pakai profil SAP organisasi yang sudah ada di dalam paket. Bila user SAP belum diisi, isi sekali pada langkah yang dibuka installer. Kata sandi tidak diminta atau dikemas.
+3. Admin mendaftarkan nama PC dari menu Desktop Agent SIG Activa dan memberikan token khusus PC tersebut. Tempel sekali di panel, lalu proses agent mulai dan ikut login Windows berikutnya. Jangan memakai token perangkat lain.
+4. Gunakan SAP GUI/Scripting yang sudah dikelola IT. Pasang prasyarat resmi bila belum tersedia; installer tidak mengubah kebijakan Windows atau SAP.
+
+Rilis ini **bukan ZIP OTA kecil**: isinya runtime PC pertama kali. Paket gagal dirakit jika engine HPP/TB, extractor KOC4, portable runtimes atau pin input yang disetujui belum tersedia. HPP/TB/Settlement dapat diletakkan bersama, tetapi pairing bukan izin posting. Settlement tetap mengikuti allowlist di server dan kondisi SAP; tidak otomatis membuka posting ke PC baru. Kode OTA umum disertakan; aktivasi OTA per perangkat dan multi-PC masih perlu registrasi pusat dengan kunci unik tiap perangkat. Saat ini OTA Production belum dirilis.
+
+Publisher Windows dapat memakai `--cng-key-name` agar kunci privat tidak diekspor. Ini hanya perintah untuk penyusun paket sekali per rilis, bukan langkah untuk setiap PC. PowerShell bootstrap memasang pin modulus/exponent publik ke installer. Jika kunci disimpan dalam PEM yang memang sudah disetujui, pakai `--key` pada mesin penandatangan terpisah. Jangan distribusikan file kunci, token, sandi, atau input operasional perusahaan.

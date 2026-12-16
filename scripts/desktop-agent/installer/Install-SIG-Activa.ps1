@@ -1,0 +1,159 @@
+# Windows 10/11 x64, current interactive user. Publisher pins are baked by the release packager.
+[CmdletBinding()]
+param()
+$ErrorActionPreference='Stop'
+$pinChannel='__SIG_INSTALL_CHANNEL__'
+$pinModulus='__SIG_INSTALL_RSA_MODULUS_B64__'
+$pinExponent='__SIG_INSTALL_RSA_EXPONENT_B64__'
+$server='__SIG_INSTALL_ORIGIN__'
+$MaxZip=192MB;$MaxData=384MB
+$base=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SIGActiva'
+$live=Join-Path $base 'DesktopAgentProduction'
+if($pinChannel -ceq 'staging'){$live=Join-Path $base 'DesktopAgentStaging'}
+if($pinChannel -cnotin 'production','staging' -or -not $server.StartsWith('https://') -or $pinModulus.StartsWith('__')){throw 'Paket installer belum dirilis.'}
+if(-not [Environment]::Is64BitOperatingSystem){throw 'Windows x64 diperlukan.'}
+function SafeDir([string]$P){
+ $d=Get-Item -LiteralPath $P -ErrorAction Stop
+ if(-not $d.PSIsContainer){throw 'Lokasi instalasi tidak sah.'}
+ while($d){if($d.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Lokasi instalasi tidak boleh berupa junction/symlink.'};$d=$d.Parent}
+}
+function Add-Text([string]$P,[string]$T){[IO.File]::WriteAllText($P,$T,[Text.UTF8Encoding]::new($false))}
+function Digest([IO.Stream]$S){
+ $sha=[Security.Cryptography.SHA256]::Create()
+ try{([BitConverter]::ToString($sha.ComputeHash($S))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+}
+function Digest-File([string]$P){$f=[IO.File]::OpenRead($P);try{Digest $f}finally{$f.Dispose()}}
+function BoundFile([string]$P,[long]$N){
+ $x=Get-Item -LiteralPath $P
+ if($x.PSIsContainer -or ($x.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $x.Length -lt 1 -or $x.Length -gt $N){throw 'Ukuran atau jenis file installer tidak sah.'}
+}
+function Expand-Config($x){
+ if($null -eq $x){return $null}
+ if($x -is [string]){return $x.Replace('__AGENT_ROOT__',$live).Replace('${AGENT_ROOT}',$live)}
+ if($x -is [pscustomobject]){
+  $o=[ordered]@{};foreach($p in $x.PSObject.Properties){$o[$p.Name]=Expand-Config $p.Value};return $o
+ }
+ if($x -is [array]){return ,@($x|ForEach-Object {Expand-Config $_})}
+ return $x
+}
+function Save-Config([string]$Target,$Data){
+ $d=[IO.Path]::GetDirectoryName($Target);$null=[IO.Directory]::CreateDirectory($d)
+ Add-Text $Target (ConvertTo-Json -InputObject (Expand-Config $Data) -Depth 50)
+}
+$z=Join-Path $PSScriptRoot 'package.zip';$m=Join-Path $PSScriptRoot 'manifest.json';$signature=Join-Path $PSScriptRoot 'manifest.sig'
+BoundFile $z $MaxZip;BoundFile $m 2MB;BoundFile $signature 1024
+$raw=[IO.File]::ReadAllBytes($m)
+$rsa=[Security.Cryptography.RSA]::Create()
+try{
+ $rsaParams=New-Object Security.Cryptography.RSAParameters
+ $rsaParams.Modulus=[Convert]::FromBase64String($pinModulus);$rsaParams.Exponent=[Convert]::FromBase64String($pinExponent)
+ $rsa.ImportParameters($rsaParams)
+ if($rsa.KeySize -lt 3072 -or -not $rsa.VerifyData($raw,[IO.File]::ReadAllBytes($signature),[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)){throw 'Tanda tangan paket tidak cocok.'}
+}finally{$rsa.Dispose()}
+$j=[Text.Encoding]::UTF8.GetString($raw)|ConvertFrom-Json
+$now=[DateTimeOffset]::UtcNow
+if($j.schemaVersion -ne 1 -or $j.platform -cne 'windows' -or $j.architecture -cne 'x64' -or $j.channel -cne $pinChannel -or $j.purpose -cne 'desktop-agent-install' -or @($j.files).Count -gt 7000 -or @($j.files).Count -lt 1 -or $j.sequence -lt 1 -or $now -lt [datetimeoffset]$j.notBefore -or $now -ge [datetimeoffset]$j.expiresAt -or $j.packageBytes -ne (Get-Item -LiteralPath $z).Length -or (Digest-File $z) -cne $j.packageSha256){throw 'Manifest paket tidak sah atau sudah kedaluwarsa.'}
+$null=[IO.Directory]::CreateDirectory($base);SafeDir $base
+$installMutex=[Threading.Mutex]::new($false,'Local\SIGActiva-Fresh-Install');$installLock=$false
+$stage=Join-Path $base ('install-tmp-'+[guid]::NewGuid().ToString('N'));$backup=$null
+try{
+ if(-not $installMutex.WaitOne(0)){throw 'Installer lain masih berjalan.'};$installLock=$true
+ $hasOld=[IO.Directory]::Exists($live);$old=$null
+ if($hasOld){
+  SafeDir $live
+  $oldPath=Join-Path $live 'installed-release.json'
+  if(-not [IO.File]::Exists($oldPath)){throw 'Instalasi lama belum dikelola installer ini; tidak ditimpa.'}
+  $old=Get-Content -LiteralPath $oldPath -Raw|ConvertFrom-Json
+  if($j.sequence -lt $old.sequence -or ($old.sequence -eq $j.sequence -and $old.packageSha256 -cne $j.packageSha256)){throw 'Versi lama/beda tidak boleh mengganti instalasi sekarang.'}
+ }
+ $null=[IO.Directory]::CreateDirectory($stage)
+ $allowed=New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::OrdinalIgnoreCase)
+ $total=0L
+ foreach($f in $j.files){
+  $name=$f.path
+  if($name -cnotmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$' -or $name.Length -gt 200 -or
+   $name -match '(^|/)(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(\.|/|$)' -or $name -match '\.(/|$)' -or
+   $name -match '(^|/)(device-token\.dpapi|sap-profile\.production\.json|pause-agent\.flag|show-panel\.signal|stay-online\.flag|installed-release\.json)$' -or
+   $f.bytes -lt 1 -or $f.sha256 -cnotmatch '^[a-f0-9]{64}$' -or $allowed.ContainsKey($name)){throw 'Nama atau isi file paket dilarang.'}
+  $total+=[long]$f.bytes
+  if($total -gt $MaxData){throw 'Paket terlalu besar setelah ekstraksi.'}
+  $allowed.Add($name,$f)
+ }
+ Add-Type -AssemblyName System.IO.Compression
+ $in=[IO.File]::OpenRead($z)
+ try{
+  $zip=[IO.Compression.ZipArchive]::new($in,[IO.Compression.ZipArchiveMode]::Read,$true)
+  try{
+   if($zip.Entries.Count -ne $allowed.Count){throw 'Daftar file ZIP tidak cocok.'}
+   $seen=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+   foreach($entry in $zip.Entries){
+    $n=$entry.FullName
+    if(-not $allowed.ContainsKey($n) -or -not $seen.Add($n) -or $entry.Length -ne $allowed[$n].bytes -or ((($entry.ExternalAttributes -shr 16)-band 0xF000) -notin 0,0x8000) -or ($entry.ExternalAttributes -band 0x410)){throw 'File ZIP tidak aman.'}
+    $target=Join-Path $stage $n
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+    $out=[IO.File]::Open($target,'CreateNew');$s=$entry.Open();$readTotal=0L;$buf=New-Object byte[] 65536
+    try{while(($count=$s.Read($buf,0,$buf.Length)) -gt 0){$readTotal+=$count;if($readTotal -gt $entry.Length){throw 'Ukuran file melampaui manifest.'};$out.Write($buf,0,$count)}}finally{$out.Dispose();$s.Dispose()}
+    if($readTotal -ne $entry.Length -or (Digest-File $target) -cne $allowed[$n].sha256){throw 'Hash file tidak cocok.'}
+   }
+  }finally{$zip.Dispose()}
+ }finally{$in.Dispose()}
+ foreach($f in 'Open-AgentPanel.vbs','Run-DesktopAgent.ps1','AgentControlPanel.ps1','deployment-defaults.json','Start-AtLogon.vbs','Start-AtLogon.ps1','Use-SignedRuntimeEnvironment.ps1','Complete-DesktopAgentSapProfile.ps1'){if(-not (Test-Path -LiteralPath (Join-Path $stage $f) -PathType Leaf)){throw "Paket belum lengkap: $f"}}
+ $default=(Get-Content -LiteralPath (Join-Path $stage 'deployment-defaults.json') -Raw)|ConvertFrom-Json
+ if($default.schemaVersion -ne 1 -or $null -eq $default.catalog -or $null -eq $default.sapProfile -or $null -eq $default.configFiles){throw 'Konfigurasi rilis tidak lengkap.'}
+ foreach($prop in $default.configFiles.PSObject.Properties){
+  if($prop.Name -cnotin 'settlement.production.json','TB2000-November-2026/production-tb-local.json','hpp-engine.local.json'){throw 'Nama konfigurasi rilis tidak didukung.'}
+  Save-Config (Join-Path $stage $prop.Name) $prop.Value
+ }
+ if($default.environment){Save-Config (Join-Path $stage 'runtime-environment.json') $default.environment}
+ Save-Config (Join-Path $stage 'catalog.production.json') $default.catalog
+ Save-Config (Join-Path $stage 'sap-profile.production.json') $default.sapProfile
+ $installedPwsh=Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
+ $bundled='prerequisites/pwsh/pwsh.exe'
+ if(Test-Path -LiteralPath (Join-Path $stage $bundled) -PathType Leaf){$pwsh=Join-Path $live $bundled}
+ elseif(Test-Path -LiteralPath $installedPwsh -PathType Leaf){$pwsh=$installedPwsh}
+ else{throw 'PowerShell 7 belum ada dan paket ini tidak membawa runtime portabel.'}
+ Add-Text (Join-Path $stage 'pwsh-path.txt') ($pwsh+[Environment]::NewLine)
+ Add-Text (Join-Path $stage 'installed-release.json') (ConvertTo-Json -Compress @{sequence=$j.sequence;packageSha256=$j.packageSha256;version=$j.version;Origin=$server})
+ if($hasOld){
+  foreach($n in 'device-token.dpapi','sap-profile.production.json','stay-online.flag','pause-agent.flag'){
+   $p=Join-Path $live $n
+   if(Test-Path -LiteralPath $p -PathType Leaf){
+    $i=Get-Item -LiteralPath $p
+    if($i.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Profil lama bukan file lokal.'}
+    [IO.File]::Copy($p,(Join-Path $stage $n),$true)
+   }
+  }
+ }
+ $panelMutex=[Threading.Mutex]::new($false,'Local\SigActiva-Desktop-Panel')
+ $workerMutex=[Threading.Mutex]::new($false,'Local\SIGActiva-DesktopAgent-Worker')
+ $panelHeld=$false;$workerHeld=$false
+ try{
+  $panelHeld=$panelMutex.WaitOne(0);$workerHeld=$workerMutex.WaitOne(0)
+  if(-not $panelHeld -or -not $workerHeld){throw 'Agent atau panel masih aktif. Gunakan Berhenti aman dan Tutup Agent, lalu klik BAT kembali.'}
+  if($hasOld){$backup=Join-Path $base ('install-backup-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::Move($live,$backup)}
+  try{[IO.Directory]::Move($stage,$live)}catch{if($backup -and -not [IO.Directory]::Exists($live)){[IO.Directory]::Move($backup,$live)};throw}
+ }finally{if($workerHeld){$workerMutex.ReleaseMutex()};if($panelHeld){$panelMutex.ReleaseMutex()};$workerMutex.Dispose();$panelMutex.Dispose()}
+ $boot=Join-Path $live 'Start-AtLogon.vbs'
+ $startup=[Environment]::GetFolderPath('Startup')
+ if(-not $startup -or -not (Test-Path -LiteralPath $startup -PathType Container) -or -not (Test-Path -LiteralPath $boot -PathType Leaf)){throw 'Pendaftaran startup belum selesai.'}
+ $name=if($pinChannel -ceq 'production'){'SIG Activa Desktop Agent.lnk'}else{'SIG Activa Desktop Agent Staging.lnk'}
+ $link=Join-Path $startup $name
+ $ws=New-Object -ComObject WScript.Shell
+ $shortcut=$ws.CreateShortcut($link)
+ if($shortcut.TargetPath -and $shortcut.TargetPath -ine $boot){throw 'Shortcut lama bukan milik paket ini; startup tidak ditimpa.'}
+ $shortcut.TargetPath=$boot;$shortcut.WorkingDirectory=$live;$shortcut.WindowStyle=7;$shortcut.Save()
+ if(-not (Test-Path -LiteralPath $link -PathType Leaf)){throw 'Shortcut startup belum terbentuk.'}
+ $profile=Join-Path $live 'sap-profile.production.json'
+ $sap=Get-Content -LiteralPath $profile -Raw | ConvertFrom-Json
+ $onboarding=Join-Path $live 'Complete-DesktopAgentSapProfile.ps1'
+ if(-not $sap.connection -or -not $sap.system -or -not $sap.client -or -not $sap.sapUser){
+  if(-not (Test-Path -LiteralPath $onboarding -PathType Leaf)){throw 'Konfigurator profil SAP tidak ada di paket.'}
+  & $pwsh -NoLogo -NoProfile -STA -File $onboarding -ProfilePath $profile
+  if($LASTEXITCODE -ne 0){Write-Warning 'Konfigurasi SAP belum selesai. Agent tidak dimulai.';return}
+ }
+ Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"'+(Join-Path $live 'Open-AgentPanel.vbs')+'"') -WindowStyle Hidden
+ Write-Host 'SIG Activa Desktop Agent terpasang. Selesaikan pairing untuk perangkat ini pada panel.'
+}finally{
+ if($installLock){$installMutex.ReleaseMutex()};$installMutex.Dispose()
+ # Preserve any failed scratch directory for diagnosis; never recurse into a computed path.
+}
