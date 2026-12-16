@@ -120,6 +120,21 @@ if($settlementOn -and (-not $TokenFile -or $uri.AbsoluteUri -cne 'https://sigact
  -not [IO.Path]::IsPathFullyQualified($SettlementConfigPath) -or -not [IO.Path]::IsPathFullyQualified($SettlementWorkRoot))){
  throw 'Settlement requires the approved production origin, stored token, and local configuration.'
 }
+# Advertise the installed Settlement runner scope, not SAP account permissions.
+function Get-InstalledSettlementCompanies {
+ if(-not $settlementOn){return}
+ try {
+  $candidate=Get-Content -LiteralPath $SettlementConfigPath -Raw | ConvertFrom-Json
+  if($candidate.PSObject.Properties['allowActualRun'].Value -ne $true){return}
+  $configured=$candidate.PSObject.Properties['actualCompanies']
+  if($null -eq $configured){return '2000'}
+  if($configured.Value -isnot [array]){return}
+  $companies=@($configured.Value)
+  if($companies.Count -eq 0 -or @($companies | Where-Object {$_ -isnot [string] -or $_ -cnotin @('2000','7000')}).Count -gt 0){return}
+  return $companies | Select-Object -Unique
+ } catch { return }
+}
+$actualCompanyCodes=@(Get-InstalledSettlementCompanies)
 . (Join-Path $PSScriptRoot 'RemoteSapLogin.ps1')
 $remoteSapLoginConfigured=$null -ne (Get-RemoteSapLoginConfig)
 $requiresSap=$remoteSapLoginConfigured -or $tbCapable -or $settlementOn -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')
@@ -146,7 +161,7 @@ function Write-Status([string]$state,[bool]$sapLoginNeeded=$false){
 }
 function Heartbeat([string]$state){
  $sapLoginCapable=$null -ne $script:profile -and $null -ne (Get-RemoteSapLoginConfig)
- $reply=Send-Request @{action='heartbeat';state=$state;sapLoginCapable=$sapLoginCapable}
+ $reply=Send-Request @{action='heartbeat';state=$state;sapLoginCapable=$sapLoginCapable;actualCompanyCodes=$actualCompanyCodes}
  if($reply.ok -ne $true){throw 'HEARTBEAT_REJECTED'}
  $script:lastContact=[DateTime]::UtcNow.ToString('o')
  $queued=$reply.PSObject.Properties['hasQueued']
@@ -199,11 +214,11 @@ try{
      try {& (Join-Path $PSScriptRoot 'Run-SettlementActual.ps1') -BaseUrl $uri -TokenFile $TokenFile -Config $SettlementConfigPath -WorkRoot $SettlementWorkRoot}
      finally {$null=Heartbeat (Get-SapReadiness)}
     }else{
-     $poll=Send-Request @{action='poll'}
+     $poll=Send-Request @{action='poll';actualCompanyCodes=$actualCompanyCodes}
      $job=$poll.job
     }
    }elseif($tbCompactCapable -and $null -ne $ping.PSObject.Properties['hasRevision'] -and $ping.hasRevision -eq $true){
-    $poll=Send-Request @{action='poll';revisionOnly=$true}
+    $poll=Send-Request @{action='poll';revisionOnly=$true;actualCompanyCodes=$actualCompanyCodes}
     $job=$poll.job
    }elseif($state -eq 'WAITING_LOGIN' -and ($ping.hasQueued -eq $true -or $script:settlementQueued) -and $requiresSap -and $null -ne $profile -and $profile.openOnDemand -and -not $opened){
     $opened=$true

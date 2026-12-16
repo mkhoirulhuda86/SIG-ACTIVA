@@ -55,9 +55,15 @@ def config(raw,artifacts):
  if not str(c["sapProfile"]["client"]).isdigit() or len(str(c["sapProfile"]["client"]))!=3: raise ValueError("invalid SAP client")
  if set(c["environment"])!=REQUIRED_ENV: raise ValueError("exact TB toolchain env settings required")
  if set(c["configFiles"])!={"settlement.production.json","hpp-engine.local.json"}: raise ValueError("invalid local config write destinations")
- if set(c["configFiles"]["settlement.production.json"])!={"actualCompanies","allowActualRun","pythonExe","sapProfile","koc4Script"}: raise ValueError("invalid Settlement defaults")
  settling=c["configFiles"]["settlement.production.json"]
- if not isinstance(settling["allowActualRun"],bool) or not settling["actualCompanies"] or not set(settling["actualCompanies"]).issubset({"2000","7000"}): raise ValueError("existing approved Settlement company scope required")
+ if not isinstance(settling,dict) or set(settling)-{"actualCompanies","allowActualRun","pythonExe","sapProfile","koc4Script"} or not {"pythonExe","sapProfile","koc4Script"}.issubset(settling): raise ValueError("invalid Settlement defaults")
+ # Approved shared starter capability; SAP roles and server placement/posting
+ # authorization remain independent controls. Do not silently override a conflicting input policy.
+ settling.setdefault("allowActualRun",True)
+ settling.setdefault("actualCompanies",["2000","7000"])
+ company=settling["actualCompanies"]
+ if settling["allowActualRun"] is not True or not isinstance(company,list) or sorted(company)!=["2000","7000"]: raise ValueError("starter Settlement requires company codes 2000 and 7000 enabled")
+ settling["actualCompanies"]=["2000","7000"]
  if c["catalog"]["protocol"]!=1 or set(c["catalog"]["handlers"])!={"HPP_EXTRACT","COST_TB_EXTRACT"}: raise ValueError("both real handlers required")
  h,t=c["catalog"]["handlers"]["HPP_EXTRACT"],c["catalog"]["handlers"]["COST_TB_EXTRACT"]
  if h.get("mode")!="LocalAdapter" or t.get("mode")!="SAP_LIVE" or t.get("productionOrigin")!="https://sigactiva.vercel.app/" or set(t.get("companyCodes",[]))!={"2000","7000"}: raise ValueError("invalid business modes")
@@ -95,7 +101,7 @@ def main():
  for row in lock:
   if set(row)!={"path","sha256"}: raise ValueError("unexpected lock fields")
   n=safe(row["path"])
-  if not n.startswith(("engines/","runtime/","prerequisites/")) or n in artifacts: raise ValueError("invalid locked asset scope")
+  if not n.startswith(("engines/","runtime/","prerequisites/","ota-bootstrap/")) or n in artifacts: raise ValueError("invalid locked asset scope")
   b=source_file(root,n)
   if sha(b)!=row["sha256"]: raise ValueError("asset hash mismatch: "+n)
   artifacts[n]=b
@@ -103,8 +109,10 @@ def main():
   hits=[n for n in artifacts if n.startswith(prefix) and (n.rsplit("/",1)[-1].startswith(leaf) and n.endswith(".ps1") if group in ("tb2000","tb7000") else n.rsplit("/",1)[-1]==leaf)]
   if len(hits)!=1: raise ValueError("missing or ambiguous approved asset group: "+group)
  src=x.installer_source.resolve(strict=True)
- for helper in ("Start-AtLogon.vbs","Start-AtLogon.ps1","Use-SignedRuntimeEnvironment.ps1","Complete-DesktopAgentSapProfile.ps1"):
+ for helper in ("Start-AtLogon.vbs","Start-AtLogon.ps1","Use-SignedRuntimeEnvironment.ps1","Complete-DesktopAgentSapProfile.ps1","Enable-DesktopAgentOtaAfterPairing.ps1","Start-ManagedDesktopAgentOta.ps1"):
   artifacts[helper]=source_file(src,helper)
+ required_seed={"ota-bootstrap/manifest.json","ota-bootstrap/manifest.sig","ota-bootstrap/package.zip","ota-bootstrap/publisher.pub"}
+ if not required_seed.issubset(artifacts): raise ValueError("approved signed OTA seed missing; do not distribute a reduced-feature installer")
  artifacts["deployment-defaults.json"]=config(x.defaults.read_bytes(),artifacts)
  seen=set(); entries=[];total=0
  if x.cng_key_name:

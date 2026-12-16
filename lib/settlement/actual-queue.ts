@@ -6,11 +6,9 @@ import { actualSummary } from './actual-result';
 import { productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
 import {hasActiveSapLogin} from '@/lib/desktop-agent/sap-login-server';
 import { tbState } from '@/lib/cost-structure/agent/tb-queue';
-import { settlementDeviceIds } from './actual-device-policy';
 import type { ActualCompany, ActualScope } from './actual-result';
 
-export type ActualConfig = {deviceId:string; companies:ActualCompany[]; dailyEnabled?:boolean; scheduleCompanies?:ActualCompany[]};
-export type ActualOperatorConfig = ActualConfig & {eligibleDeviceIds:string[]};
+export type ActualConfig = {deviceId:string; companies:ActualCompany[]; dailyEnabled?:boolean; scheduleCompanies?:ActualCompany[]; preferredDeviceId?:string};
 type Row = ActualScope & {id:string; status:string; preparedOrderCount:number|null; postingGrantedAt:Date|null};
 type Queryable = Pick<typeof prisma,'$queryRaw'>;
 
@@ -21,9 +19,31 @@ const closedWithoutPosting=Prisma.sql`status='UNVERIFIED' AND "leaseHash" IS NUL
   AND "leaseUntil" IS NULL AND ${noPostingEvidence}`;
 const uncertainPosting=Prisma.sql`status='UNVERIFIED' AND NOT (${closedWithoutPosting})`;
 
+// Existing preferred PC gets first refusal; only unleased QUEUED jobs can fall back.
+function readyDevice(id:Prisma.Sql) {
+  return Prisma.sql`EXISTS (SELECT 1 FROM public.desktop_agent_devices d WHERE d.id=${id}
+    AND d."revokedAt" IS NULL AND d."runtimeState"='READY' AND d."lastSeenAt">now()-interval '45 seconds')`;
+}
+function queuedFor(cfg:ActualConfig) {
+  return Prisma.sql`(j."deviceId"=${cfg.deviceId} OR (j."leaseHash" IS NULL AND j."leaseUntil" IS NULL
+    AND ${noPostingEvidence} AND (NOT ${readyDevice(Prisma.sql`j."deviceId"`)}
+      OR j."updatedAt"<=now()-interval '45 seconds')))`;
+}
+function dailyFor(cfg:ActualConfig) {
+  const preferred=cfg.preferredDeviceId??'';
+  const compatible=(cfg.scheduleCompanies??cfg.companies.filter(company=>company==='2000'))
+    .every(company=>cfg.companies.includes(company));
+  return Prisma.sql`${cfg.dailyEnabled===true && compatible}
+    AND (${preferred}='' OR ${preferred}=${cfg.deviceId}
+      OR NOT ${readyDevice(Prisma.sql`${preferred}`)}
+      OR EXISTS (SELECT 1 FROM public."SettlementDailyIntent" intent
+        WHERE intent.status='QUEUED' AND intent."workDate"=(now() AT TIME ZONE 'Asia/Jakarta')::date
+          AND intent."createdAt"<=now()-interval '45 seconds'))`;
+}
+
 export async function actualDesktopState(tx:Queryable,cfg:ActualConfig) {
   const [row]=await tx.$queryRaw<{active:boolean;oldest:Date|null}[]>`WITH today AS (SELECT (now() AT TIME ZONE 'Asia/Jakarta')::date AS date),
-  ready_schedule AS (SELECT ${cfg.dailyEnabled===true}
+  ready_schedule AS (SELECT ${dailyFor(cfg)}
     AND EXISTS (SELECT 1 FROM public."SettlementScheduleControl" WHERE id=true AND NOT paused)
     AND NOT EXISTS (SELECT 1 FROM public."SettlementActualJob" WHERE ${uncertainPosting}) AS yes)
   SELECT EXISTS(SELECT 1 FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status IN ('RUNNING','POSTING') AND "leaseUntil">now()) AS active,
@@ -32,7 +52,7 @@ export async function actualDesktopState(tx:Queryable,cfg:ActualConfig) {
         AND ("deviceId"<>${cfg.deviceId} OR "leaseUntil"<=now())) THEN NULL
     ELSE (SELECT min(candidate.created) FROM (
       SELECT j."createdAt" AS created FROM public."SettlementActualJob" j, today t, ready_schedule r
-        WHERE j."deviceId"=${cfg.deviceId} AND j.status='QUEUED' AND j."workDate"=t.date AND (j.source='MANUAL' OR r.yes)
+        WHERE ${queuedFor(cfg)} AND j.status='QUEUED' AND j."workDate"=t.date AND (j.source='MANUAL' OR r.yes)
           AND j.company IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.companies)}::jsonb))
       UNION ALL
       SELECT d."createdAt" FROM public."SettlementDailyIntent" d, today t, ready_schedule r
@@ -58,22 +78,21 @@ function productionDatabaseMatches(value: string | undefined) {
        (t.hostname.endsWith('.pooler.supabase.com') && decodeURIComponent(t.username).endsWith('.'+ref)));
   } catch {return false;}
 }
-export function actualConfig(env=process.env):ActualOperatorConfig|null {
+export function actualConfig(env=process.env):ActualConfig|null {
   if (env.VERCEL!=='1'||env.VERCEL_ENV!=='production'||env.SETTLEMENT_ACTUAL_ENABLED!=='1'||!productionDatabaseMatches(env.DATABASE_URL))return null;
-  const deviceId=env.SETTLEMENT_ACTUAL_DEVICE_ID;
+  const legacy=env.SETTLEMENT_ACTUAL_DEVICE_ID;
+  const deviceId=legacy&&validId(legacy)?legacy:'';
   // Scope must be explicit. A preview can never arm the actual runner.
   const values=env.SETTLEMENT_ACTUAL_COMPANIES?.split(',')??[];
-  if(!deviceId||!values.length||values.some(v=>v!=='2000'&&v!=='7000'))return null;
+  if(!values.length||values.some(v=>v!=='2000'&&v!=='7000'))return null;
   // Adding a manual company must not silently expand the autonomous schedule.
   const requestedSchedule=(env.SETTLEMENT_SCHEDULE_COMPANIES??'2000').split(',');
   const scheduleCompanies=[...new Set(requestedSchedule)]
     .filter((v):v is ActualCompany=>(v==='2000'||v==='7000')&&values.includes(v));
   const scheduleConfigValid=env.SETTLEMENT_SCHEDULE_COMPANIES===undefined||
     requestedSchedule.every(v=>values.includes(v));
-  const eligibleDeviceIds=settlementDeviceIds(deviceId,env.SETTLEMENT_ACTUAL_ADDITIONAL_DEVICE_IDS);
-  if(!eligibleDeviceIds)return null;
   return {
-    deviceId,eligibleDeviceIds,companies:[...new Set(values)] as ActualCompany[],
+    deviceId,preferredDeviceId:deviceId,companies:[...new Set(values)] as ActualCompany[],
     dailyEnabled:env.SETTLEMENT_SCHEDULE_DISPATCH_ENABLED==='1'&&scheduleConfigValid&&scheduleCompanies.length>0,
     scheduleCompanies,
   };
@@ -82,26 +101,25 @@ function checkPeriod(cfg:ActualConfig, scope:ActualScope) {
   if(!cfg.companies.includes(scope.company)||!Number.isInteger(scope.year)||scope.year<2000||scope.year>2099||
     !Number.isInteger(scope.period)||scope.period<1||scope.period>16)throw new AgentError('Cakupan posting belum diizinkan.',400);
 }
-async function expire(cfg:ActualConfig){
+async function expire(deviceId:string|null){
   await prisma.$executeRaw`UPDATE public."SettlementActualJob" SET
     status=CASE WHEN (status='RUNNING' AND ${noPostingEvidence}) OR (${closedWithoutPosting})
       THEN 'EXPIRED' ELSE 'UNVERIFIED' END,
     "leaseHash"=NULL,"leaseUntil"=NULL,"updatedAt"=now()
-    WHERE "deviceId"=${cfg.deviceId} AND
+    WHERE (${deviceId}::text IS NULL OR "deviceId"=${deviceId}) AND
       ((status IN ('RUNNING','POSTING') AND "leaseUntil"<=now()) OR (${closedWithoutPosting}))`;
   await prisma.$executeRaw`UPDATE public."SettlementActualJob" SET status='EXPIRED',"updatedAt"=now()
-    WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED' AND "workDate"<(now() AT TIME ZONE 'Asia/Jakarta')::date`;
+    WHERE (${deviceId}::text IS NULL OR "deviceId"=${deviceId}) AND status='QUEUED' AND "workDate"<(now() AT TIME ZONE 'Asia/Jakarta')::date`;
 
 }
-export async function readActual(cfg:ActualOperatorConfig) {
-  await Promise.all(cfg.eligibleDeviceIds.map(deviceId=>expire({...cfg,deviceId})));
+export async function readActual() {
+  await expire(null);
   return prisma.$queryRaw`SELECT id,"deviceId",company,year,period,source,status,"preparedOrderCount",result - ARRAY['fiReceiptHash','fiRetryAttempts','fiRetryPending','fiEvidence','exceptionOrders']::text[] AS result,"createdAt","updatedAt"
     FROM public."SettlementActualJob"
-    WHERE "deviceId" IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.eligibleDeviceIds)}::jsonb))
     ORDER BY "createdAt" DESC LIMIT 30`;
 }
 export async function enqueueActual(cfg:ActualConfig, actor:number, scope:ActualScope){
-  checkPeriod(cfg,scope);await expire(cfg);
+  checkPeriod(cfg,scope);await expire(cfg.deviceId);
   const id=randomUUID();
   return prisma.$transaction(async tx=>{
     const [target]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices
@@ -121,12 +139,12 @@ export async function enqueueActual(cfg:ActualConfig, actor:number, scope:Actual
   });
 }
 export async function heartbeatActual(cfg:ActualConfig) {
-  await expire(cfg);
+  await expire(cfg.deviceId);
   const [row]=await prisma.$queryRaw<{pending:boolean}[]>`WITH schedule AS (SELECT
-    ${cfg.dailyEnabled===true} AND NOT EXISTS (SELECT 1 FROM public."SettlementActualJob" WHERE ${uncertainPosting}) AS enabled)
+    ${dailyFor(cfg)} AND NOT EXISTS (SELECT 1 FROM public."SettlementActualJob" WHERE ${uncertainPosting}) AS enabled)
   SELECT EXISTS(
-    SELECT 1 FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED'
-      AND company IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.companies)}::jsonb))
+    SELECT 1 FROM public."SettlementActualJob" j WHERE ${queuedFor(cfg)} AND status='QUEUED'
+      AND "workDate"=(now() AT TIME ZONE 'Asia/Jakarta')::date AND company IN (SELECT jsonb_array_elements_text(${JSON.stringify(cfg.companies)}::jsonb))
       AND (source='MANUAL' OR ((SELECT enabled FROM schedule) AND EXISTS(
         SELECT 1 FROM public."SettlementScheduleControl" WHERE id=true AND NOT paused)))
   ) OR ((SELECT enabled FROM schedule) AND EXISTS(
@@ -136,13 +154,14 @@ export async function heartbeatActual(cfg:ActualConfig) {
   return {hasQueued:row?.pending===true};
 }
 export async function claimActual(cfg:ActualConfig){
-  await expire(cfg);
+  await expire(null);
   const lease=secret(), allowed=JSON.stringify(cfg.companies);
   try {
     return await prisma.$transaction(async tx=>{
       // All HPP and Settlement claims serialize on the paired device row.
       const [device]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices
-        WHERE id=${cfg.deviceId} AND "revokedAt" IS NULL FOR UPDATE`;
+        WHERE id=${cfg.deviceId} AND "revokedAt" IS NULL AND "runtimeState"='READY'
+        AND "lastSeenAt">now()-interval '45 seconds' FOR UPDATE`;
       if(!device||await hasActiveSapLogin(tx,cfg.deviceId))return null;
       // Multiple authorized destinations do not authorize simultaneous Settlement runs.
       // Acquire this lock AFTER the per-device lock, before checking/claiming any Actual job.
@@ -156,7 +175,7 @@ export async function claimActual(cfg:ActualConfig){
       if(state.active||!state.oldest)return null;
       // The same transaction already owns the paired device lock. A direct
       // Settlement claim cannot take SAP away from an active TB job.
-      if(productionTbArchiveConfig(process.env)?.deviceId===cfg.deviceId && (await tbState(tx,cfg.deviceId)).active)return null;
+      if(productionTbArchiveConfig(process.env) && (await tbState(tx,cfg.deviceId)).active)return null;
       const [hpp]=await tx.$queryRaw<{active:boolean;oldest:Date|null}[]>`SELECT
         EXISTS(SELECT 1 FROM public.hpp_sync_jobs WHERE "deviceId"=${cfg.deviceId} AND status='RUNNING' AND "leaseUntil">now()) AS active,
         (SELECT min("createdAt") FROM public.hpp_sync_jobs WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED') AS oldest`;
@@ -165,7 +184,7 @@ export async function claimActual(cfg:ActualConfig){
       const scheduled=cfg.scheduleCompanies??cfg.companies.filter(company=>company==='2000');
       if(cfg.dailyEnabled===true&&scheduled.length) {
         // Only an explicit new manual Run may proceed after an uncertain posting result.
-        const [plan]=await tx.$queryRaw<{paused:boolean;postingNeedsReview:boolean}[]>`SELECT paused,
+        const [plan]=await tx.$queryRaw<{paused:boolean;postingNeedsReview:boolean}[]>`SELECT paused OR NOT (${dailyFor(cfg)}) AS paused,
           EXISTS (SELECT 1 FROM public."SettlementActualJob" WHERE ${uncertainPosting}) AS "postingNeedsReview"
           FROM public."SettlementScheduleControl" WHERE id=true FOR UPDATE`;
         daily=plan?.paused===false&&!plan.postingNeedsReview;
@@ -192,9 +211,9 @@ export async function claimActual(cfg:ActualConfig){
           }
         }
       }
-    const [row]=await tx.$queryRaw<Row[]>`UPDATE public."SettlementActualJob" SET status='RUNNING',
+    const [row]=await tx.$queryRaw<Row[]>`UPDATE public."SettlementActualJob" SET status='RUNNING', "deviceId"=${cfg.deviceId},
       "leaseHash"=${sha(lease)},"leaseUntil"=now()+interval '75 minutes',"updatedAt"=now()
-      WHERE id=(SELECT id FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status='QUEUED'
+      WHERE id=(SELECT id FROM public."SettlementActualJob" j WHERE ${queuedFor(cfg)} AND status='QUEUED'
         AND "workDate"=(now() AT TIME ZONE 'Asia/Jakarta')::date AND company IN (SELECT jsonb_array_elements_text(${allowed}::jsonb))
         AND (source='MANUAL' OR ${daily})
         AND NOT EXISTS(SELECT 1 FROM public."SettlementActualJob" WHERE "deviceId"=${cfg.deviceId} AND status IN ('RUNNING','POSTING'))

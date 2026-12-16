@@ -100,6 +100,10 @@ try{
  foreach($f in 'Open-AgentPanel.vbs','Run-DesktopAgent.ps1','AgentControlPanel.ps1','deployment-defaults.json','Start-AtLogon.vbs','Start-AtLogon.ps1','Use-SignedRuntimeEnvironment.ps1','Complete-DesktopAgentSapProfile.ps1'){if(-not (Test-Path -LiteralPath (Join-Path $stage $f) -PathType Leaf)){throw "Paket belum lengkap: $f"}}
  $default=(Get-Content -LiteralPath (Join-Path $stage 'deployment-defaults.json') -Raw)|ConvertFrom-Json
  if($default.schemaVersion -ne 1 -or $null -eq $default.catalog -or $null -eq $default.sapProfile -or $null -eq $default.configFiles){throw 'Konfigurasi rilis tidak lengkap.'}
+ # This is signed baseline configuration, not a posting authorization.
+ $approvedSettlement=$default.configFiles.PSObject.Properties['settlement.production.json']
+ if(-not $approvedSettlement -or $approvedSettlement.Value.allowActualRun -isnot [bool] -or -not $approvedSettlement.Value.allowActualRun -or
+    (@($approvedSettlement.Value.actualCompanies | Sort-Object) -join ',') -cne '2000,7000'){throw 'Paket belum mengaktifkan Settlement 2000 dan 7000.'}
  foreach($prop in $default.configFiles.PSObject.Properties){
   if($prop.Name -cnotin 'settlement.production.json','TB2000-November-2026/production-tb-local.json','hpp-engine.local.json'){throw 'Nama konfigurasi rilis tidak didukung.'}
   Save-Config (Join-Path $stage $prop.Name) $prop.Value

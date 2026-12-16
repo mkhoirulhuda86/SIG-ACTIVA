@@ -7,7 +7,7 @@ import { parseWorkbook } from '@/lib/cost-structure/parsers';
 import { costStructureStorage } from '@/lib/cost-structure/storage/supabase-storage';
 import { parseTbSourceMode, parseTbJobScope, TB_EXTRACT_KIND, type TbJobScope } from './tb-protocol';
 
-import { matchesProductionTbScope, productionTbArchiveConfig } from './tb-production-release';
+import { matchesProductionTbScope } from './tb-production-release';
 
 type Queryable = Pick<typeof prisma,'$queryRaw'|'$executeRaw'>;
 type Pending = TbJobScope & {id:string;createdAt:Date};
@@ -89,7 +89,6 @@ export async function tbHistory(tx:Queryable,id:string){
 
 export async function enqueueTb(id:string, actor:number, scope:TbJobScope){
   if(!matchesProductionTbScope(scope)||!tbEnabled())throw new AgentError('Tarikan SAP belum tersedia untuk company dan periode tersebut.',400);
-  if(productionTbArchiveConfig(process.env)?.deviceId!==id)throw new AgentError('Desktop Agent belum diizinkan.',403);
   const paired=await prisma.desktopAgentDevice.findFirst({where:{id,revokedAt:null},select:{id:true}});
   if(!paired)throw new AgentError('Perangkat belum aktif.',409);
   const company=await prisma.costCompany.findFirst({where:{companyCode:scope.companyCode,active:true},select:{id:true}});

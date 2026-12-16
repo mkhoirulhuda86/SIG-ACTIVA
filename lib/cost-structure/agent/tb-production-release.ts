@@ -25,8 +25,6 @@ export function productionTbArchiveConfig(env: Config) {
   // and storage match before displaying or accepting any production agent job.
   if (env.VERCEL_ENV !== 'production' || env.COST_TB_PRODUCTION_ENABLED !== 'true' ||
       env.COST_TB_PREVIEW === 'true' || env.COST_TB_PREVIEW_DATABASE_URL) return null;
-  const deviceId = env.COST_TB_PRODUCTION_DEVICE_ID;
-  if (!deviceId || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(deviceId)) return null;
   const ref = env.COST_TB_PRODUCTION_PROJECT;
   if (!ref || ref !== 'qkduwopjxagzcdvzsddf') return null;
   const access = env.COST_TB_PRODUCTION_ARCHIVE_ACCESS ?? '';
@@ -41,6 +39,6 @@ export function productionTbArchiveConfig(env: Config) {
       (/^aws-\d+-ap-southeast-1\.pooler\.supabase\.com$/i.test(db.hostname) && username.endsWith(`.${ref}`));
     if (storage.href !== origin + '/' || !['postgresql:', 'postgres:'].includes(db.protocol) ||
         !sameProjectDatabase || !db.password || db.pathname !== '/postgres' || db.hash) return null;
-    return { origin, bucket: TB_PRODUCTION_STORAGE_BUCKET, access, deviceId };
+    return { origin, bucket: TB_PRODUCTION_STORAGE_BUCKET, access };
   } catch { return null; }
 }

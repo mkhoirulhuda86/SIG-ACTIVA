@@ -23,16 +23,23 @@ export async function POST(req:NextRequest){
   const id=await device(req), b=await body(req);
   if(b.protocol!==1)throw new AgentError('Unsupported protocol',400);
   const now=new Date();
-  const tb=productionTbArchiveConfig(process.env)?.deviceId===id;
+  const tb=productionTbArchiveConfig(process.env)!==null;
   const tbCompanies=tb ? advertisedProductionTbCompanies(b) : [];
   const tbCapable=tb&&b.tbCapable===true&&b.tbCompactCapable===true&&b.tbArchiveCapable===true&&tbCompanies.length>0;
   const tbRevisionCapable=tbCapable&&tbRevisionEnabled()&&b.tbRevisionCapable===true;
   if(b.kind===TB_EXTRACT_KIND){
-    if(!tb)throw new AgentError('Sinkronisasi TB belum aktif untuk perangkat ini.',404);
+    if(!tb)throw new AgentError('Sinkronisasi TB belum aktif.',404);
     return reply(await handleTbAgent(id,b));
   }
   const settle=actualConfig();
-  const cfg=settle?scopeSettlementDevice(settle,id):null;
+  const pairedSettlement=settle?scopeSettlementDevice(settle,id):null;
+  // New workers explicitly advertise installed company scopes. Legacy workers keep 2000-only behavior.
+  const actualScopes=b.actualCompanyCodes===undefined?['2000']:b.actualCompanyCodes;
+  const actualCompanies=Array.isArray(actualScopes)&&actualScopes.length<=2&&
+    actualScopes.every(value=>value==='2000'||value==='7000')&&
+    new Set(actualScopes).size===actualScopes.length?actualScopes:[];
+  const cfg=pairedSettlement?{...pairedSettlement,companies:pairedSettlement.companies.filter(
+    company=>actualCompanies.includes(company))}:null;
   if(b.action==='listJobs'){
    // Device-scoped and read-only. No heartbeat, lease or report contents are exposed.
    const scope={deviceId:id,device:{revokedAt:null}} as const;
@@ -73,7 +80,7 @@ export async function POST(req:NextRequest){
     const tbQueue=tb?await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbCompanies):null;
     const hppRunning=tb?(await tx.hppSyncJob.count({where:{deviceId:id,status:'RUNNING',leaseUntil:{gt:now}}}))>0:false;
     const loginPending=await recordSapLoginHeartbeat(tx,id,b.state,b.sapLoginCapable);
-    return {ok:true,...desktopQueueDecision({hpp:{oldest:hpp?.createdAt,active:hppRunning},settlement:actual,tb:tbQueue,tbCapable}),...(loginPending?{hasSapLoginCommand:true}:{})};
+    return {ok:true,deviceId:id,...desktopQueueDecision({hpp:{oldest:hpp?.createdAt,active:hppRunning},settlement:actual,tb:tbQueue,tbCapable}),...(loginPending?{hasSapLoginCommand:true}:{})};
    });
    return reply(result);
   }

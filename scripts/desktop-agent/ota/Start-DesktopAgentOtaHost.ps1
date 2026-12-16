@@ -66,7 +66,23 @@ try{
       if($v -cnotmatch '^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$'){throw 'OTA_OIDC_SHAPE'}
      }
     }
+    'enrollmentPublicKey' {
+     $v=[Convert]::ToBase64String($key.ExportSubjectPublicKeyInfo()).TrimEnd('=').Replace('+','-').Replace('/','_')
+    }
+    'signEnrollment' {
+     $obs=Current-Observation
+     if(-not $obs -or -not $cfg.SeedReleaseId -or $a.releaseId -cne $cfg.SeedReleaseId -or
+        $a.startId -cne $obs.startId -or $a.sequence -ne $obs.sequence -or $a.packageSha256 -cne $obs.packageSha256 -or
+        $a.nonce -cnotmatch '^[A-Za-z0-9_-]{43}$'){throw 'OTA_ENROLLMENT_SCOPE'}
+     $spki=$key.ExportSubjectPublicKeyInfo()
+     $pin=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($spki)).ToLowerInvariant()
+     $argsToSign=@('sigactiva-ota-paired-enrollment-v1',$cfg.DeviceId,$cfg.ExpectedChannel,$a.releaseId,[long]$a.sequence,$a.packageSha256,$a.startId,$pin,$a.nonce)
+     $msg=[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $argsToSign -Compress))
+     $sig=$key.SignData($msg,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.DSASignatureFormat]::IeeeP1363FixedFieldConcatenation)
+     $v=[Convert]::ToBase64String($sig).TrimEnd('=').Replace('+','-').Replace('/','_')
+    }
     'observe' {$v=Current-Observation}
+    'pausedOrStopped' {$v=($state.Worker.Process.HasExited -and (Test-Path -LiteralPath (Join-Path $cfg.RuntimeRoot 'pause-agent.flag')))}
     'reserve' {$v=(-not $state.Held -and $null -ne (Current-Observation));if($v){$state.Held=$true}}
     'release' {$state.Held=$false;$v=$true}
     'signBaseline' {

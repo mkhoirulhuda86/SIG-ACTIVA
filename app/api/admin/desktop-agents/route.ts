@@ -59,9 +59,9 @@ export async function GET(req:NextRequest){
   if(!hasSafeDesktopAdminDataTarget())return reply({error:'Monitoring perangkat belum aktif pada lingkungan ini.'},404);
   const deviceId=req.nextUrl.searchParams.get('deviceId');
   if(deviceId!==null&&!isDesktopId(deviceId))throw new AgentError('Perangkat tidak valid.',400);
-  const [devices,jobs,login]=await Promise.all([prisma.desktopAgentDevice.findMany({select:deviceSummary,orderBy:[{revokedAt:{sort:'asc',nulls:'first'}},{name:'asc'}],take:100}),
+  const [devices,jobs,logins]=await Promise.all([prisma.desktopAgentDevice.findMany({select:deviceSummary,orderBy:[{revokedAt:{sort:'asc',nulls:'first'}},{name:'asc'}],take:100}),
    prisma.$transaction(tx=>snapshots(tx,deviceId),{isolationLevel:'RepeatableRead'}),readSapLoginPanel(actor.id)]);
-  return reply({devices,jobs,login,registrationEnabled:process.env.NEXT_PUBLIC_HPP_AGENT_ENABLED==='true'});
+  return reply({devices,jobs,login:logins[0]??null,logins,registrationEnabled:process.env.NEXT_PUBLIC_HPP_AGENT_ENABLED==='true'});
  }catch(e){return fail(e);}
 }
 export async function POST(req:NextRequest){

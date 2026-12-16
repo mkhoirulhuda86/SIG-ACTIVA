@@ -24,23 +24,33 @@ export async function GET(req:NextRequest){
     await user(req);
     const [devices,jobs]=await Promise.all([
       prisma.desktopAgentDevice.findMany({
-        where:{id:{in:cfg.eligibleDeviceIds}},
+        where:{revokedAt:null},
         select:{id:true,name:true,revokedAt:true},
         orderBy:{name:'asc'},
       }),
-      readActual(cfg),
+      readActual(),
     ]);
-    return reply({postingEnabled:true,defaultDeviceId:cfg.deviceId,companies:cfg.companies,devices,jobs});
+    return reply({postingEnabled:true,defaultDeviceId:devices.some(d=>d.id===cfg.deviceId)?cfg.deviceId:(devices[0]?.id??''),companies:cfg.companies,devices,jobs});
   }catch(e){return fail(e);}
 }
 export async function POST(req:NextRequest){
   try {
     const cfg=config(), actor=await user(req, true), value=await body(req);
-    if(Object.keys(value).sort().join(',')!=='ack,company,deviceId,period,year'||value.ack!=='POST'||
+    const keys=Object.keys(value).sort().join(',');
+    if(!['ack,company,period,year','ack,company,deviceId,period,year'].includes(keys)||value.ack!=='POST'||
       (value.company!=='2000'&&value.company!=='7000')||typeof value.year!=='number'||typeof value.period!=='number'||
-      typeof value.deviceId!=='string')
-      throw new AgentError('Konfirmasi posting, perangkat dan cakupan periode wajib diisi.',400);
-    const target=scopeSettlementDevice(cfg,value.deviceId);
+      (value.deviceId!==undefined&&typeof value.deviceId!=='string'))
+      throw new AgentError('Pilih company dan periode Settlement yang valid.',400);
+    let deviceId=typeof value.deviceId==='string'?value.deviceId:undefined;
+    if(deviceId===undefined){
+      const since=new Date(Date.now()-45000);
+      const preferred=cfg.preferredDeviceId?await prisma.desktopAgentDevice.findFirst({where:{id:cfg.preferredDeviceId,revokedAt:null,runtimeState:'READY',lastSeenAt:{gt:since}},select:{id:true}}):null;
+      const ready=preferred??await prisma.desktopAgentDevice.findFirst({where:{revokedAt:null,runtimeState:'READY',lastSeenAt:{gt:since}},orderBy:[{lastSeenAt:'desc'},{id:'asc'}],select:{id:true}});
+      const fallback=ready??await prisma.desktopAgentDevice.findFirst({where:{revokedAt:null},orderBy:[{lastSeenAt:{sort:'desc',nulls:'last'}},{id:'asc'}],select:{id:true}});
+      if(!fallback)throw new AgentError('Pasangkan Desktop Agent terlebih dahulu.',409);
+      deviceId=fallback.id;
+    }
+    const target=scopeSettlementDevice(cfg,deviceId);
     if(!target)throw new AgentError('Perangkat tidak diizinkan untuk Settlement.',403);
     return reply({job:await enqueueActual(target,actor.id,{company:value.company,year:value.year,period:value.period})},201);
   }catch(e){return fail(e);}

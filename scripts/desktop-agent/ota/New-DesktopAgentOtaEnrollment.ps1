@@ -14,7 +14,7 @@ param(
  [Parameter(Mandatory)][string]$SapProfile,
  [Parameter(Mandatory)][string]$PublisherPublicKeyPath,
  [Parameter(Mandatory)][ValidatePattern('^ota-(prod|staging)-[a-f0-9]{12,64}$')][string]$SignerKeyId,
- [string]$PreviewOidcFile
+ [string]$PreviewOidcFile,[guid]$SeedReleaseId = [guid]::Empty
 )
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'NativeLauncher.ps1')
@@ -33,7 +33,16 @@ if($isProd){
 }
 $PowerShell=Get-OtaSafeAbsoluteFile $PowerShell
 if([IO.Path]::GetFileName($PowerShell) -ine 'pwsh.exe' -or (Get-FileHash -Algorithm SHA256 -LiteralPath $PowerShell).Hash -ine $PowerShellSha256){throw 'OTA_HOST_PIN'}
-$status=Get-OtaSafeAbsoluteFile $RuntimeStatusPath
+if(Test-Path -LiteralPath $RuntimeStatusPath -PathType Leaf){
+ $status=Get-OtaSafeAbsoluteFile $RuntimeStatusPath
+}else{
+ if(-not [IO.Path]::IsPathFullyQualified($RuntimeStatusPath) -or [IO.Path]::GetFileName($RuntimeStatusPath) -cne 'status.json'){throw 'OTA_STATUS_PATH'}
+ $statusDir=Split-Path -Parent $RuntimeStatusPath
+ $expectedStatusDir=Join-Path (Split-Path -Parent $runtime) 'DesktopAgent'
+ Assert-OtaLocalDirectory $statusDir
+ if((Get-Item -LiteralPath $statusDir).FullName -ine $expectedStatusDir){throw 'OTA_STATUS_PATH'}
+ $status=$RuntimeStatusPath
+}
 $Catalog=Get-OtaSafeAbsoluteFile $Catalog;$PairingTokenFile=Get-OtaSafeAbsoluteFile $PairingTokenFile;$SapProfile=Get-OtaSafeAbsoluteFile $SapProfile
 $rsa=[Security.Cryptography.RSA]::Create()
 try{
@@ -66,6 +75,7 @@ try{
   PublisherModulus=[Convert]::ToBase64String($p.Modulus);PublisherExponent=[Convert]::ToBase64String($p.Exponent);
   DeviceId=$DeviceId.ToString();DeviceCngKeyName=$name;PreviewOidcFile=$PreviewOidcFile;
   SignerKeyId=$SignerKeyId;InstallId=$install;EnrollmentStartId=$boot
+  SeedReleaseId=if($SeedReleaseId -ne [guid]::Empty){$SeedReleaseId.ToString()}else{''}
  }
  $complete=$true
  [pscustomobject]@{ProfilePath=$profile;DeviceId=$DeviceId.ToString();EnrollmentStartId=$boot;DeviceProofPublicKey=$public}

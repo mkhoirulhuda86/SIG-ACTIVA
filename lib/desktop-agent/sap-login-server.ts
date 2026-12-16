@@ -23,7 +23,7 @@ async function capableOnPc(tx:MachineTx,id:string) {
  return s?.ready===true;
 }
 export async function recordSapLoginHeartbeat(tx:MachineTx,id:string,state:unknown,capable:unknown){
- const cfg=remoteSapLoginConfig(); if(cfg?.deviceId!==id)return false;
+ const cfg=remoteSapLoginConfig(); if(!cfg)return false;
  const ready=capable===true;
  await tx.$executeRaw`INSERT INTO public.desktop_agent_sap_login_presence(device_id,capable,checked_at)
  VALUES (${id},${ready},now()) ON CONFLICT(device_id) DO UPDATE SET capable=excluded.capable,checked_at=excluded.checked_at`;
@@ -33,19 +33,19 @@ export async function recordSapLoginHeartbeat(tx:MachineTx,id:string,state:unkno
  return x?.queued===true;
 }
 export async function readSapLoginPanel(actorId:number){
- const cfg=remoteSapLoginConfig();if(!cfg||actorId!==cfg.operatorId)return null;
- const [r]=await prisma.$queryRaw<{capable:boolean;state:string|null;outcome:string|null;created_at:Date|null}[]>`
-  SELECT COALESCE(p.capable AND p.checked_at>now()-interval '45 seconds',false) AS capable,
+ const cfg=remoteSapLoginConfig();if(!cfg||actorId!==cfg.operatorId)return [];
+ const rows=await prisma.$queryRaw<{device_id:string;capable:boolean;state:string|null;outcome:string|null;created_at:Date|null}[]>`
+  SELECT d.id AS device_id, COALESCE(p.capable AND p.checked_at>now()-interval '45 seconds',false) AS capable,
    CASE WHEN last.state IN ('QUEUED','RUNNING') AND last.expires_at<=now() THEN 'EXPIRED' ELSE last.state END AS state,last.outcome,last.created_at
   FROM public.desktop_agent_devices d LEFT JOIN public.desktop_agent_sap_login_presence p ON p.device_id=d.id
-  LEFT JOIN LATERAL (SELECT state,outcome,expires_at,created_at FROM public.desktop_agent_sap_login WHERE device_id=d.id ORDER BY created_at DESC LIMIT 1) last ON true
-  WHERE d.id=${cfg.deviceId} AND d."revokedAt" IS NULL`;
- return r?{deviceId:cfg.deviceId,capable:r.capable,state:r.state,outcome:r.outcome,createdAt:r.created_at}:null;
+  LEFT JOIN LATERAL (SELECT state,outcome,expires_at,created_at FROM public.desktop_agent_sap_login WHERE device_id=d.id AND requested_by=${cfg.operatorId} ORDER BY created_at DESC LIMIT 1) last ON true
+  WHERE d."revokedAt" IS NULL ORDER BY d."lastSeenAt" DESC NULLS LAST LIMIT 100`;
+ return rows.map(r=>({deviceId:r.device_id,capable:r.capable,state:r.state,outcome:r.outcome,createdAt:r.created_at}));
 }
 export async function queueSapLogin(id:string,actorId:number) {
  const cfg=remoteSapLoginConfig();
  if(!cfg)throw new AgentError('Login SAP dari Admin belum aktif.',404);
- if(cfg.deviceId!==id||cfg.operatorId!==actorId)throw new AgentError('Admin atau perangkat belum diizinkan untuk login SAP.',403);
+ if(cfg.operatorId!==actorId)throw new AgentError('Admin atau perangkat belum diizinkan untuk login SAP.',403);
  return prisma.$transaction(async tx=>{
   const d=await lockTarget(tx,id);
   if(!d||!isFreshLoginSignal(d.lastSeenAt,new Date()))throw new AgentError('Agent offline.',409);
@@ -67,7 +67,7 @@ export async function queueSapLogin(id:string,actorId:number) {
 }
 export async function claimSapLogin(id:string) {
  const cfg=remoteSapLoginConfig();
- if(cfg?.deviceId!==id)throw new AgentError('Unauthorized',401);
+ if(!cfg)throw new AgentError('Unauthorized',401);
  return prisma.$transaction(async tx=>{
   const d=await lockTarget(tx,id);
   if(d?.runtimeState!=='WAITING_LOGIN'||!isFreshLoginSignal(d.lastSeenAt,new Date())||!await capableOnPc(tx,id)||await sapIsBusy(tx,id))
@@ -82,7 +82,7 @@ export async function claimSapLogin(id:string) {
  });
 }
 export async function finishSapLogin(id:string,jobId:string,claim:string,outcome:string){
- if(remoteSapLoginConfig()?.deviceId!==id)throw new AgentError('Unauthorized',401);
+ if(!remoteSapLoginConfig())throw new AgentError('Unauthorized',401);
  const count=await prisma.$executeRaw`UPDATE public.desktop_agent_sap_login j SET state='DONE',outcome=${outcome},claim_hash=NULL
  WHERE j.id=${jobId} AND j.device_id=${id} AND j.state='RUNNING' AND j.claim_hash=${sha(claim)} AND j.expires_at>now()
  AND EXISTS(SELECT 1 FROM public.desktop_agent_devices d WHERE d.id=j.device_id AND d."revokedAt" IS NULL)`;
@@ -91,7 +91,7 @@ export async function finishSapLogin(id:string,jobId:string,claim:string,outcome
 }
 
 export async function hasActiveSapLogin(tx:MachineTx,id:string){
- if(remoteSapLoginConfig()?.deviceId!==id)return false;
+ if(!remoteSapLoginConfig())return false;
  const [r]=await tx.$queryRaw<{active:boolean}[]>`SELECT EXISTS(SELECT 1 FROM public.desktop_agent_sap_login
  WHERE device_id=${id} AND state='RUNNING' AND expires_at>now()) AS active`;
  return r?.active===true;

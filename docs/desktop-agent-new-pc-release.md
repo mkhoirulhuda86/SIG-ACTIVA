@@ -17,3 +17,14 @@ Repository has runner and wrappers, not actual HPP extractor, TB live wrappers/m
 Rilis ini **bukan ZIP OTA kecil**: isinya runtime PC pertama kali. Paket gagal dirakit jika engine HPP/TB, extractor KOC4, portable runtimes atau pin input yang disetujui belum tersedia. HPP/TB/Settlement dapat diletakkan bersama, tetapi pairing bukan izin posting. Settlement tetap mengikuti allowlist di server dan kondisi SAP; tidak otomatis membuka posting ke PC baru. Kode OTA umum disertakan; aktivasi OTA per perangkat dan multi-PC masih perlu registrasi pusat dengan kunci unik tiap perangkat. Saat ini OTA Production belum dirilis.
 
 Publisher Windows dapat memakai `--cng-key-name` agar kunci privat tidak diekspor. Ini hanya perintah untuk penyusun paket sekali per rilis, bukan langkah untuk setiap PC. PowerShell bootstrap memasang pin modulus/exponent publik ke installer. Jika kunci disimpan dalam PEM yang memang sudah disetujui, pakai `--key` pada mesin penandatangan terpisah. Jangan distribusikan file kunci, token, sandi, atau input operasional perusahaan.
+
+## Pairing sebagai satu-satunya aktivasi per PC
+
+Setelah admin mem-pair PC, tidak ada daftar perangkat per fitur yang perlu diisi lagi dalam rancangan ini. Batas berikut tetap berlaku:
+
+- Aplikasi mengecek perangkat belum dicabut, sedang siap, dan mendukung company serta jenis pekerjaan. Settlement memilih perangkat otomatis. Hanya job yang masih antre dan belum punya bukti/izin posting yang dapat berpindah perangkat; job berjalan tidak diulang otomatis.
+- Login dan hak posting SAP tetap milik akun SAP pengguna. Tombol login jarak jauh tetap untuk operator berwenang dan hanya berjalan bila PC punya kredensial lokal yang sah. Tidak ada sandi SAP di paket.
+- OTA memakai kunci perangkat lokal yang unik. Kunci publik didaftarkan otomatis lewat token pairing dan tantangan perangkat, hanya untuk seed paket yang telah disetujui atas SHA-256. Kunci tidak dapat diganti hanya dengan token lama. Saat seed/rilis belum disiapkan, OTA tetap nonaktif.
+- Langkah per tim tetap ada sekali saat rilis: siapkan versi engine yang disetujui, profil organisasi, dan rilis bertanda tangan. Ini bukan pengaturan per PC. SAP GUI/Scripting adalah prasyarat TI. Periode TB yang didukung masing-masing engine tidak diubah oleh installer.
+
+Status draf: belum ada paket semua fitur yang dirilis. Jangan mengaktifkan konfigurasi fleet OTA sebelum migrasi persiapan, registry dan pengaman antrean, serta seed privat yang tepat tersedia.
