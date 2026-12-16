@@ -1,5 +1,7 @@
 import * as XLSX from 'xlsx';
 import { readFinal7000CoalReferences, readFinal7000DerivativeAllocations, readFinal7000PasarReversals } from './company-7000-final-references';
+import { evaluateMature7000Control, recoverMature7000AdumTail, rincian7000Primary, type Mature7000Evidence } from './mature-7000-controls';
+import { matchesFinal7000SummaryPeriod, readMatureWhrpgPrimary } from './mature-7000-references';
 import { inspectCompany7000CcPeriod } from './company-7000-cc-scope';
 import { parseAmount } from './amount';
 import { detectSource, normalizeLabel, sourceDefinitions } from './source-registry';
@@ -204,12 +206,15 @@ function preserveRawRows(sheet: MatchedSheet, code: LogicalSourceCode): ParsedSo
 export async function parseWorkbook(bytes: Uint8Array, companyCode: string, options: {
   final7000FormulaReferences?: boolean;
   fiscalScope7000?: { fiscalYear:number; fiscalPeriod:number; requireNativeCcCover?:boolean };
-} = {}): Promise<ParsedWorkbook> {
+  mature7000?: { approvedStaleCover: boolean };
+} = {}): Promise<ParsedWorkbook & { mature7000Controls?: Mature7000Evidence[] }> {
   const workbook = loadWorkbook(bytes);
   const rows: ParsedSourceRow[] = [];
   const issues: ParsedWorkbook['issues'] = [];
   const sources: ParsedWorkbook['sources'] = [];
   const matched = new Map<string, MatchedSheet[]>();
+  const mature = companyCode === '7000' && options.mature7000;
+  let adumTail: ParsedSourceRow[] = [];
 
   for (const sheetName of workbook.SheetNames) {
     if (normalizeLabel(sheetName) === 'META') continue;
@@ -217,6 +222,16 @@ export async function parseWorkbook(bytes: Uint8Array, companyCode: string, opti
     if (!definition) continue;
     const sheet = { name: sheetName, rows: sheetMatrix(workbook, sheetName), startRow: sheetStartRow(workbook, sheetName) };
     matched.set(definition.code, [...(matched.get(definition.code) || []), sheet]);
+  }
+
+  if (mature) {
+    const summary = matched.get('AUDIT_GHOPO');
+    const scope = options.fiscalScope7000;
+    if (!scope || !options.final7000FormulaReferences || summary?.length !== 1 ||
+        !matchesFinal7000SummaryPeriod(workbook.Sheets[summary[0].name],scope.fiscalYear,scope.fiscalPeriod)) {
+      issues.push({issueCode:'MATURE_7000_SCOPE_UNVERIFIED',severity:'ERROR',
+        message:'TB matang tidak memiliki periode GHoPO final yang cocok dengan job.'});
+    }
   }
 
   for (const definition of sourceDefinitions(companyCode)) {
@@ -235,7 +250,7 @@ export async function parseWorkbook(bytes: Uint8Array, companyCode: string, opti
       const scope=options.fiscalScope7000;
       const period=inspectCompany7000CcPeriod(sheet.rows,scope);
       if(period.status==='MISMATCH'){
-        issues.push({issueCode:'CC_SOURCE_WRONG_PERIOD',severity:'ERROR',message:
+        issues.push({issueCode:'CC_SOURCE_WRONG_PERIOD',severity:mature && mature.approvedStaleCover?'WARNING':'ERROR',message:
           definition.code+' ('+sheet.name+'): laporan SAP periode '+period.cover.from+
           '–'+period.cover.to+'/'+period.cover.year+' tidak cocok dengan job '+scope.fiscalPeriod+'/'+scope.fiscalYear+'.'});
       }else if(period.status==='AMBIGUOUS'||(period.status==='ABSENT'&&scope.requireNativeCcCover)){
@@ -392,7 +407,28 @@ export async function parseWorkbook(bytes: Uint8Array, companyCode: string, opti
 
       // The production Company-7000 CC reports append a Credit section after the
       // authoritative Debit population. Phase D controls use the first Debit only.
-      if (companyCode === '7000' && definition.code.startsWith('CC_') && !coaRaw && normalizedControlLabel(descriptionRaw) === 'DEBIT') break;
+      if (companyCode === '7000' && definition.code.startsWith('CC_') && !coaRaw && normalizedControlLabel(descriptionRaw) === 'DEBIT') {
+        // Manual final workbooks may append a correction after the final
+        // Over/Under footer. Do not read the native SAP Credit population.
+        if (mature && definition.code === 'CC_ADUM' && nativeCc7000) {
+          const footer = sheet.rows[rowIndex+1] ?? [];
+          if (normalizedControlLabel(text(footer[coa])) === 'OVER/UNDERABSORPTION') {
+            const candidate: ParsedSourceRow[] = [];
+            for (let next = rowIndex+2; next < sheet.rows.length; next++) {
+              const tail = sheet.rows[next] ?? [];
+              const code = extractCoa(tail[coa],coaHeader);
+              const raw = text(tail[amount]), value = parseAmount(tail[amount]);
+              if (!code || !/^6\d{7}$/.test(code) || value === null) break;
+              candidate.push({logicalSourceCode:'CC_ADUM',originalSheetName:sheet.name,
+                sourceRowNumber:sheet.startRow+next,coaCodeRaw:code,
+                descriptionRaw:descriptionFromCostElement(tail[coa]),amountRaw:raw,amount:value,
+                sourceGroupRaw:null,rawDataJson:Object.fromEntries(headers.map((h,i)=>[h,text(tail[i])]))});
+            }
+            adumTail = candidate;
+          }
+        }
+        break;
+      }
 
       // Report totals/subtotals are intentionally COA-less and must remain available for Phase D
       // reconciliation. They are not malformed detail rows.
@@ -424,6 +460,27 @@ export async function parseWorkbook(bytes: Uint8Array, companyCode: string, opti
     sources.push({ code: 'AUDIT_REFERENCE', sheetName: sheet.name, rowCount: referenceRows.length });
   }
 
+  let mature7000Controls: Mature7000Evidence[] | undefined;
+  if (mature && !issues.some(issue => issue.severity === 'ERROR')) {
+    const recovered = recoverMature7000AdumTail(rows.filter(r=>r.logicalSourceCode==='CC_ADUM'),
+      adumTail,rincian7000Primary(rows,'by umum'));
+    rows.push(...recovered);
+    const adm = sources.find(s=>s.code==='CC_ADUM');
+    if(adm) adm.rowCount += recovered.length;
+    if(recovered.length) issues.push({issueCode:'MATURE_7000_ADUM_TAIL_RECOVERED',severity:'INFO',
+      message:'Baris GL setelah footer CC_ADUM diverifikasi terhadap Debit dan rincian biaya.'});
+    const ghopo = matched.get('AUDIT_GHOPO')?.[0];
+    const whrpg = matched.get('CC_WHRPG')?.[0];
+    const verifiedWhrpg = ghopo && whrpg ? readMatureWhrpgPrimary(workbook.Sheets[ghopo.name], workbook.Sheets[whrpg.name]) : null;
+    mature7000Controls = (['CC_PROD','CC_WHRPG'] as const).flatMap(source=>{
+      const evidence = evaluateMature7000Control(rows,source,verifiedWhrpg);
+      if(!evidence)return [];
+      issues.push({issueCode:'MATURE_7000_DEBIT_AUDIT_WARNING',severity:'WARNING',message:
+        source+' Debit '+evidence.rawDebitAmount+' (selisih '+evidence.rawDebitDifference+
+        '), kontrol '+evidence.controlMode+' cocok '+evidence.primaryAmount+'.'});
+      return [evidence];
+    });
+  }
   if (companyCode === '7000' && options.final7000FormulaReferences) {
     const detail=matched.get('AUDIT_RINCIAN')?.find(s=>normalizeLabel(s.name)==='RINCIAN BIAYA');
     if(detail)try{
@@ -458,5 +515,5 @@ export async function parseWorkbook(bytes: Uint8Array, companyCode: string, opti
       issues.push({issueCode:'FINAL_COAL_REFERENCES_INVALID',severity:'ERROR',message:error instanceof Error?error.message:'Rujukan batubara GHoPO tidak valid.'});
     }
   }
-  return { rows, issues, sources };
+  return { rows, issues, sources, ...(mature7000Controls ? { mature7000Controls } : {}) };
 }
