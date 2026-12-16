@@ -21,7 +21,7 @@ export async function GET(req:NextRequest){
       ],jobs:[]});
     }
     const cfg=config();
-    await user(req);
+    const viewer=await user(req);
     const [devices,jobs]=await Promise.all([
       prisma.desktopAgentDevice.findMany({
         where:{id:{in:cfg.eligibleDeviceIds}},
@@ -30,7 +30,7 @@ export async function GET(req:NextRequest){
       }),
       readActual(cfg),
     ]);
-    return reply({postingEnabled:true,defaultDeviceId:cfg.deviceId,companies:cfg.companies,devices,jobs});
+    return reply({postingEnabled:true,historyViewerId:viewer.id,defaultDeviceId:cfg.deviceId,companies:cfg.companies,devices,jobs});
   }catch(e){return fail(e);}
 }
 export async function POST(req:NextRequest){
