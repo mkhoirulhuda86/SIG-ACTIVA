@@ -1,9 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import CostModuleFrame from '@/app/components/CostModuleFrame';
 import { Card, CardContent, CardHeader, CardTitle } from '@/app/components/ui/card';
 import ProcessWorkflow from '@/components/cost-structure/process/process-workflow';
+import { shouldShowManualMapping } from '@/components/cost-structure/process/presentation';
+import type { CostStructureProcess } from '@/components/cost-structure/process/types';
+import { isMappingBlockingAmount } from '@/lib/cost-structure/reconciliation/money';
 import { getLockedCostGroupCode } from '@/lib/cost-structure/mappings/source-cost-group-policy';
 
 type Item = {
@@ -31,8 +34,7 @@ type MappingDialogState = {
 };
 
 function amountIsBlocking(value: string): boolean {
-  const amount = Number(value);
-  return Number.isFinite(amount) && Math.abs(amount) > 1;
+  return isMappingBlockingAmount(value);
 }
 
 function amountIsZero(value: string): boolean {
@@ -52,21 +54,39 @@ export default function PhaseDWorkspace({ uploadId }: { uploadId: number }) {
   const [rec, setRec] = useState<Record<string, unknown> | null>(null);
   const [map, setMap] = useState<{ items: Item[]; groups: Group[] } | null>(null);
   const [mappingDialog, setMappingDialog] = useState<MappingDialogState | null>(null);
+  const [process, setProcess] = useState<CostStructureProcess | null>(null);
+  const [mappingSnapshotFresh, setMappingSnapshotFresh] = useState(false);
+  const latestLoad = useRef(0);
+  const lastProcessState = useRef('');
 
   const load = useCallback(async () => {
+    const requestId = ++latestLoad.current;
+    setMappingSnapshotFresh(false);
     const [a, b, c] = await Promise.all([
       fetch(`/api/cost-structure/uploads/${uploadId}`),
       fetch(`/api/cost-structure/uploads/${uploadId}/reconciliation`),
       fetch(`/api/cost-structure/uploads/${uploadId}/mapping`),
     ]);
-    if (!a.ok) throw new Error('Upload tidak ditemukan.');
-    setData(await a.json());
-    setRec(await b.json());
-    setMap(await c.json());
+    if (!a.ok || !b.ok || !c.ok) throw new Error('Data rekonsiliasi dan mapping belum dapat dimuat. Muat ulang halaman.');
+    const [nextData, nextRec, nextMap] = await Promise.all([a.json(), b.json(), c.json()]);
+    if (requestId !== latestLoad.current) return;
+    setData(nextData);
+    setRec(nextRec);
+    setMap(nextMap);
+    setMappingSnapshotFresh(true);
   }, [uploadId]);
 
   useEffect(() => {
     load().catch((e) => setError(e.message));
+  }, [load]);
+
+  const onProcessChange = useCallback((value: CostStructureProcess) => {
+    setProcess(value);
+    // Refresh once per authoritative stage/status transition, including the end of mapping.
+    const key = `${value.uploadId}:${value.currentStage}:${value.overallStatus}:${value.stages.map(stage => stage.status).join(',')}`;
+    if (lastProcessState.current === key && value.overallStatus !== 'BLOCKED') return;
+    lastProcessState.current = key;
+    void load().catch((e) => setError(e.message));
   }, [load]);
 
   async function revalidate() {
@@ -144,17 +164,18 @@ export default function PhaseDWorkspace({ uploadId }: { uploadId: number }) {
     () => (map?.items ?? []).filter((item) => item.mappingStatus === 'UNMAPPED'),
     [map]
   );
+  const mappingQueueReady = shouldShowManualMapping(process, mappingSnapshotFresh && rec?.ready === false);
   const blockingUnmapped = useMemo(
-    () => unmappedItems.filter((item) => amountIsBlocking(item.totalAmount)),
-    [unmappedItems]
+    () => mappingQueueReady ? unmappedItems.filter((item) => amountIsBlocking(item.totalAmount)) : [],
+    [unmappedItems, mappingQueueReady]
   );
   const deMinimisUnmapped = useMemo(
     () => unmappedItems.filter((item) => !amountIsBlocking(item.totalAmount) && !amountIsZero(item.totalAmount)),
     [unmappedItems]
   );
   const zeroUnmapped = useMemo(
-    () => unmappedItems.filter((item) => amountIsZero(item.totalAmount)),
-    [unmappedItems]
+    () => (map?.items ?? []).filter((item) => item.mappingStatus === 'ZERO_VALUE' || (item.mappingStatus === 'UNMAPPED' && amountIsZero(item.totalAmount))),
+    [map]
   );
 
   const selectedGroup = mappingDialog && mappingDialog.action !== 'EXCLUDE'
@@ -176,7 +197,7 @@ export default function PhaseDWorkspace({ uploadId }: { uploadId: number }) {
         {canRevalidate && <p data-cost-motion className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">File ini gagal validasi dengan rule sebelumnya. Revalidate menjalankan ulang parser terbaru pada file/hash yang sama tanpa membuat upload version duplikat.</p>}
         {error && <p data-cost-motion className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
 
-        <ProcessWorkflow uploadId={uploadId} />
+        <ProcessWorkflow uploadId={uploadId} onProcessChange={onProcessChange} />
 
         {blockingUnmapped.length > 0 && (
           <div data-cost-motion className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
@@ -202,7 +223,7 @@ export default function PhaseDWorkspace({ uploadId }: { uploadId: number }) {
             <Card id="mapping-detail" data-cost-hover className="min-w-0 scroll-mt-4 transition-shadow hover:shadow-md">
               <CardHeader><CardTitle>Unmapped COA work queue</CardTitle></CardHeader>
               <CardContent className="space-y-3">
-                {blockingUnmapped.length === 0 && <div className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">Tidak ada COA material yang membutuhkan mapping. Work queue bersih.</div>}
+                {!mappingSnapshotFresh || !process || process.stages.find((stage) => stage.key === 'RECONCILIATION')?.status === 'WAITING' || process.stages.find((stage) => stage.key === 'RECONCILIATION')?.status === 'RUNNING' ? <p role="status" className="text-sm text-muted-foreground">Menunggu hasil rekonsiliasi dan mapping terbaru.</p> : blockingUnmapped.length === 0 && <div className="rounded-lg bg-muted p-3 text-sm text-muted-foreground">{rec?.ready === true ? 'Tidak ada COA material yang membutuhkan mapping. Work queue bersih.' : 'Tidak ada COA material yang dapat dipetakan manual pada tahap ini. Periksa status proses.'}</div>}
                 {deMinimisUnmapped.length > 0 && <div className="rounded-lg bg-muted p-3 text-sm text-muted-foreground">{deMinimisUnmapped.length} COA masih UNMAPPED dengan total non-zero absolut ≤ Rp1. Item de-minimis ini tetap tercatat untuk audit tetapi tidak memblokir rekonsiliasi.</div>}
                 {zeroUnmapped.length > 0 && <div className="rounded-lg bg-muted/60 p-3 text-sm text-muted-foreground">{zeroUnmapped.length} COA bernilai tepat Rp0 hanya dipertahankan sebagai audit evidence. Item Rp0 bukan error, bukan de-minimis exception, dan tidak memerlukan mapping manual.</div>}
                 <Table headers={['Source', 'COA', 'Description', 'Rows', 'Amount', 'Status', 'Action']} rows={blockingUnmapped.map((item) => [

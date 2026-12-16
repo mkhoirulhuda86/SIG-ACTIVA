@@ -293,7 +293,10 @@ export async function parseWorkbook(bytes: Uint8Array, companyCode: string, opti
     }
     for (let rowIndex = 0; !classicSapTb && !nativeCc7000 && rowIndex < Math.min(sheet.rows.length, 30); rowIndex += 1) {
       const values = (sheet.rows[rowIndex] || []).map((value) => text(value) || '');
-      const coaIndex = indexOf(values, COA);
+      // Historical TB exports use KODE for the full GL and KODE AKUN for its one-digit family.
+      const coaIndex = indexOf(values, definition.code === 'TB'
+        ? COA.filter((label) => label !== 'KODE AKUN').concat('KODE AKUN')
+        : COA);
       const descIndex = indexOf(values, DESC);
       const rawCostIndex = definition.code.startsWith('CC_') && coaIndex >= 0
         && ['COST ELEMENTS', 'COST ELEMENT'].includes(normalizeLabel(values[coaIndex]))
@@ -393,6 +396,9 @@ export async function parseWorkbook(bytes: Uint8Array, companyCode: string, opti
 
       // Report totals/subtotals are intentionally COA-less and must remain available for Phase D
       // reconciliation. They are not malformed detail rows.
+      if (definition.code === 'TB' && coaRaw && /^[0-9]$/.test(coaRaw)) {
+        issues.push({ issueCode: 'SOURCE_ROW_INVALID_COA', severity: 'ERROR', message: `Kode kelompok akun ${coaRaw} bukan nomor GL pada ${sheet.name} baris ${sheet.startRow + rowIndex}.`, rowIndex: rows.length - 1 });
+      }
       if (COA_REQUIRED.has(definition.code) && !coaRaw && !controlRow) {
         issues.push({ issueCode: 'SOURCE_ROW_MISSING_COA', severity: 'ERROR', message: `COA kosong pada ${sheet.name} baris ${sheet.startRow + rowIndex}.`, rowIndex: rows.length - 1 });
       }

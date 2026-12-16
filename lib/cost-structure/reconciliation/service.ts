@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { classifySourceRow } from './source-control-registry';
 import { reconcileCcGroup } from './reconcile-cc-group';
 import { calculateMappingCompleteness } from './mapping-completeness';
+import { tbCoaIntegrityBlocker } from '../parsers/tb-coa-integrity';
 import { isMappingBlockingAmount } from './money';
 import { applyCompany2000HistoricalSourcePolicy, evaluateCompany2000HistoricalSupport } from './company-2000-source-control-policy';
 import {
@@ -373,7 +374,10 @@ export async function getPhaseDReport(uploadId: number) {
     (issue) => !issue.resolved && issue.severity === 'ERROR' && mappingBlockingCodes.has(issue.issueCode)
   );
 
+  const tbBlocker = upload.period.company.companyCode === '7000' && upload.period.status !== 'FINALIZED'
+    ? tbCoaIntegrityBlocker(upload.sourceRows) : null;
   const blockers = [
+    ...(tbBlocker ? [tbBlocker] : []),
     ...sources.filter((source) => source.status !== 'RECONCILED').map((source) => `${source.logicalSourceCode}: ${source.status}`),
     ...(completeness.unmappedCoaCount ? [`${completeness.unmappedCoaCount} COA material belum memiliki disposition.`] : []),
     ...(completeness.blockingDifference !== '0.00' ? [`Mapping completeness material difference ${completeness.blockingDifference}.`] : []),
