@@ -14,7 +14,8 @@ param(
  [Parameter(Mandatory)][string]$SapProfile,
  [Parameter(Mandatory)][string]$PublisherPublicKeyPath,
  [Parameter(Mandatory)][ValidatePattern('^ota-(prod|staging)-[a-f0-9]{12,64}$')][string]$SignerKeyId,
- [string]$PreviewOidcFile,[guid]$SeedReleaseId = [guid]::Empty
+ [string]$PreviewOidcFile,[guid]$SeedReleaseId = [guid]::Empty,
+ [ValidatePattern('^[a-f0-9]{64}$')][string]$OneShotProcessSha256
 )
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'NativeLauncher.ps1')
@@ -33,6 +34,14 @@ if($isProd){
 }
 $PowerShell=Get-OtaSafeAbsoluteFile $PowerShell
 if([IO.Path]::GetFileName($PowerShell) -ine 'pwsh.exe' -or (Get-FileHash -Algorithm SHA256 -LiteralPath $PowerShell).Hash -ine $PowerShellSha256){throw 'OTA_HOST_PIN'}
+# Accept only a pin supplied by the trusted installer from its verified publisher manifest.
+if($PSBoundParameters.ContainsKey('OneShotProcessSha256')){
+ if(-not $isProd -or $OneShotProcessSha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'OTA_ONESHOT_PIN_SCOPE'}
+ $otaDirectory=Join-Path $runtime 'ota'
+ Assert-OtaLocalDirectory $otaDirectory
+ $oneShot=Get-OtaSafeAbsoluteFile (Join-Path $otaDirectory 'Invoke-DesktopAgentOtaOneShotProcess.ps1')
+ if((Get-FileHash -LiteralPath $oneShot -Algorithm SHA256).Hash -ine $OneShotProcessSha256){throw 'OTA_ONESHOT_PIN_MISMATCH'}
+}
 if(Test-Path -LiteralPath $RuntimeStatusPath -PathType Leaf){
  $status=Get-OtaSafeAbsoluteFile $RuntimeStatusPath
 }else{
@@ -69,7 +78,7 @@ try{
  $key=[Security.Cryptography.ECDsaCng]::new($handle)
  try{$public=$key.ExportSubjectPublicKeyInfoPem()}finally{$key.Dispose()}
  $profile=Join-Path $root 'ota-profile.json'
- Write-OtaState $profile @{
+ $profileState=@{
   Root=$root;RuntimeRoot=$runtime;RuntimeStatusPath=$status;Origin=$Origin;PinnedOrigin=$Origin;ExpectedChannel=$Channel;
   PowerShell=$PowerShell;PowerShellSha256=$PowerShellSha256;Catalog=$Catalog;PairingTokenFile=$PairingTokenFile;SapProfile=$SapProfile;
   PublisherModulus=[Convert]::ToBase64String($p.Modulus);PublisherExponent=[Convert]::ToBase64String($p.Exponent);
@@ -77,6 +86,8 @@ try{
   SignerKeyId=$SignerKeyId;InstallId=$install;EnrollmentStartId=$boot
   SeedReleaseId=if($SeedReleaseId -ne [guid]::Empty){$SeedReleaseId.ToString()}else{''}
  }
+ if($PSBoundParameters.ContainsKey('OneShotProcessSha256')){$profileState.OneShotProcessSha256=$OneShotProcessSha256}
+ Write-OtaState $profile $profileState
  $complete=$true
  [pscustomobject]@{ProfilePath=$profile;DeviceId=$DeviceId.ToString();EnrollmentStartId=$boot;DeviceProofPublicKey=$public}
 }finally{if(-not $complete){$handle.Delete()};$handle.Dispose()}
