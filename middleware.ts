@@ -1,3 +1,4 @@
+import { otaProfile } from './lib/desktop-agent/ota-environment.mjs';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionCookieName, verifySessionToken } from '@/lib/session';
 import { canReadHpp, isHppPath, canManageHpp, HPP_MANAGE_ROUTE } from '@/lib/hpp/access';
@@ -97,6 +98,15 @@ export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const isApi = pathname.startsWith('/api/');
   const method = request.method.toUpperCase();
+
+  // OTA uses a shared default-off exact machine path. Handlers independently
+  // deny all traffic until a reviewed store is bound and the single paired device authenticates.
+  if (pathname === '/api/desktop-agent/ota' || pathname === '/api/desktop-agent/ota/artifact') {
+    const profile = otaProfile(process.env);
+    const allowed = profile?.origin === request.nextUrl.origin && method === 'POST';
+    return applySecurityHeaders(allowed ? NextResponse.next() :
+      NextResponse.json({error:'OTA Production belum tersedia.'},{status:404,headers:{'Cache-Control':'private, no-store'}}));
+  }
 
   // Upload-only release: agent routes are opt-in, independent of HPP Excel import.
   if (process.env.NEXT_PUBLIC_HPP_AGENT_ENABLED !== 'true') {
