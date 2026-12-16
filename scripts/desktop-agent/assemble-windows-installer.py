@@ -44,9 +44,12 @@ def source_tree(repo,commit):
  names=[p[len(BASE):] for p in raw.split("\0") if p.startswith(BASE)]
  required=set(BASE_FILES)
  required.update(n for n in names if n.startswith("settlement/settlement_") and n.endswith(".py"))
- required.update(n for n in names if n.startswith("ota/") and not n.endswith(".test.mjs") and (n.endswith(".ps1") or n.endswith(".mjs")))
+ required.update(n for n in names if n.startswith("ota/") and not n.endswith((".test.mjs",".test.ps1")) and (n.endswith(".ps1") or n.endswith(".mjs")))
  if "ota/Start-DesktopAgentOtaHost.ps1" not in required: raise ValueError("shared OTA runtime is missing")
- if "ota/Invoke-DesktopAgentOtaOnce.ps1" not in required: raise ValueError("agent-triggered one-shot OTA is not ready; do not ship this installer")
+ # A callable coordinator alone is not an installer: the production-safe local adapter
+ # must actually bridge the running agent, authenticated server arm, and one-shot worker.
+ handoff_files={"ota/Invoke-DesktopAgentOtaOnce.ps1","ota/Invoke-DesktopAgentOtaHandoffHost.ps1","ota/Invoke-DesktopAgentOtaHeartbeat.ps1","ota/Start-DesktopAgentOtaReplacement.ps1","ota/Get-DesktopAgentOtaBootObservation.ps1"}
+ if not handoff_files.issubset(required): raise ValueError("agent-triggered one-shot OTA is not wired; do not ship this installer")
  if not required.issubset(names) or "settlement/settlement_actual_adapter.py" not in required: raise ValueError("pinned revision lacks the real Desktop Agent")
  return {name:shell(["git","show",commit+":"+BASE+name],repo) for name in required}
 def config(raw,artifacts):
