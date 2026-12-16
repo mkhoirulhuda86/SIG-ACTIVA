@@ -276,10 +276,6 @@ function Start-Worker {
  if(Test-Path -LiteralPath $stopFile){Remove-Item -LiteralPath $stopFile}
  $runtimeEnvironment=Join-Path $d 'Use-SignedRuntimeEnvironment.ps1'
  if(Test-Path -LiteralPath $runtimeEnvironment -PathType Leaf){. $runtimeEnvironment;Use-SigActivaRuntimeEnvironment -Root $d}
- if(Test-Path -LiteralPath (Join-Path $d 'ota-activation.json') -PathType Leaf){
-  & (Join-Path $d 'Start-ManagedDesktopAgentOta.ps1') -RuntimeRoot $d | Out-Null
-  return
- }
  $argsValue=@('-NoLogo','-NoProfile','-NonInteractive','-File',$runner,'-BaseUrl',$origin,'-CatalogPath',$catalog,'-TokenFile',$tokenFile,'-SapProfilePath',$profile)
  $psi=[Diagnostics.ProcessStartInfo]::new()
  $psi.FileName=$exe
@@ -337,14 +333,7 @@ $save.Add_Click({
   $script:feedback='Perangkat berhasil dipasangkan.'
   if($firstPair -and (Test-AgentSapProfileReady) -and -not(Test-Path -LiteralPath $stopFile)){
    try{
-    $environment=Join-Path $d 'Use-SignedRuntimeEnvironment.ps1'
-    if(Test-Path -LiteralPath $environment -PathType Leaf){. $environment;Use-SigActivaRuntimeEnvironment -Root $d}
-    $setup=Join-Path $d 'Enable-DesktopAgentOtaAfterPairing.ps1'
-    if((Test-Path -LiteralPath $setup -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $d 'ota-bootstrap') -PathType Container)){
-     if($x.deviceId -cnotmatch '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$'){throw 'ID perangkat tidak tersedia'}
-     $script:feedback='Menyiapkan Desktop Agent.'
-     & $setup -RuntimeRoot $d -DeviceId ([guid]$x.deviceId) | Out-Null
-    }else{Start-Worker}
+    Start-Worker
     $script:feedback='Perangkat terpasang dan agent dimulai.'
    }catch{$script:feedback='Perangkat terpasang. Agent belum bisa dimulai.'}
   }elseif($firstPair -and -not(Test-AgentSapProfileReady)){$script:feedback='Perangkat terpasang. Lengkapi profil SAP untuk memulai agent.'}

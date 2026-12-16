@@ -28,3 +28,11 @@ Setelah admin mem-pair PC, tidak ada daftar perangkat per fitur yang perlu diisi
 - Langkah per tim tetap ada sekali saat rilis: siapkan versi engine yang disetujui, profil organisasi, dan rilis bertanda tangan. Ini bukan pengaturan per PC. SAP GUI/Scripting adalah prasyarat TI. Periode TB yang didukung masing-masing engine tidak diubah oleh installer.
 
 Status draf: belum ada paket semua fitur yang dirilis. Jangan mengaktifkan konfigurasi fleet OTA sebelum migrasi persiapan, registry dan pengaman antrean, serta seed privat yang tepat tersedia.
+
+### Batas peluncuran OTA
+
+Windows Startup hanya menjalankan Desktop Agent. Pairing dan tombol Mulai Agent memakai jalur yang sama, tanpa memulai proses updater. Desktop Agent memeriksa status melalui koneksi perangkat yang sudah ada. Hanya penugasan OTA yang ditujukan ke perangkat itu oleh SIG Activa yang dapat memicu updater sekali jalan. Agent tidak menerima perintah shell atau path executable dari server.
+
+Alur yang harus dipenuhi sebelum rilis: agent menerima penugasan saat tidak mengerjakan job, memasang pengunci agar tidak mengambil job baru, memanggil updater lokal yang berasal dari paket bertanda tangan, lalu melakukan serah terima tanpa menghentikan paksa pekerjaan. Updater memverifikasi paket, menjalankan kembali Desktop Agent, melaporkan hasil atau memulihkan versi lama, lalu keluar. Pada login Windows berikutnya, agent berjalan sendiri dengan identitas pairing yang sama. Jangan aktifkan jalur supervisor lama dari Startup, panel, atau pairing untuk menyiasati serah terima ini.
+
+Draf ini baru menghilangkan pemanggilan saat logon/start/pairing. Penugasan dari heartbeat, serah terima ke updater sekali jalan, serta verifikasi restart dan rollback belum terintegrasi.
