@@ -9,8 +9,8 @@ Run-TbSapLiveAdapter.ps1 SapSessionGate.vbs Show-AgentStatus.ps1""".split()
 LOCK_GROUPS={
  "hpp":("engines/hpp/","RUN_DASHBOARD_HPP.ps1"),
  "tbEngine":("engines/tb/compact/","build-cost-structure-package.mjs"),
- "tb2000":("engines/tb/live/","Tb2000-"),
- "tb7000":("engines/tb/live/","Tb7000-"),
+ "tb2000":("engines/tb/live/","Tb2000-AdibFinal.ps1"),
+ "tb7000":("engines/tb/live/","Tb7000-AdibFinal.ps1"),
  "tb2000Runtime":("engines/tb/live/adib/runtime/","sap_pull_runtime.vbs"),
  "tb2000Processor":("engines/tb/live/adib/","tb_processor.ps1"),
  "tb2000Template":("engines/tb/live/adib/","TB_TEMPLATE_2000.xlsx"),
@@ -106,7 +106,7 @@ def main():
   if sha(b)!=row["sha256"]: raise ValueError("asset hash mismatch: "+n)
   artifacts[n]=b
  for group,(prefix,leaf) in LOCK_GROUPS.items():
-  hits=[n for n in artifacts if n.startswith(prefix) and (n.rsplit("/",1)[-1].startswith(leaf) and n.endswith(".ps1") if group in ("tb2000","tb7000") else n.rsplit("/",1)[-1]==leaf)]
+  hits=[n for n in artifacts if n.startswith(prefix) and n.rsplit("/",1)[-1]==leaf]
   if len(hits)!=1: raise ValueError("missing or ambiguous approved asset group: "+group)
  src=x.installer_source.resolve(strict=True)
  for helper in ("Start-AtLogon.vbs","Start-AtLogon.ps1","Use-SignedRuntimeEnvironment.ps1","Complete-DesktopAgentSapProfile.ps1","Enable-DesktopAgentOtaAfterPairing.ps1","Start-ManagedDesktopAgentOta.ps1"):
