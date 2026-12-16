@@ -6,7 +6,7 @@ import {makeProdOtaHandlers} from './ota-prod-route-candidate.mjs';
 import {makeProdArtifactRoute} from './ota-prod-artifact-candidate.mjs';
 import {bindProductionOta} from './ota-prod-production-bindings.mjs';
 import {createProcessProofVerifier} from './ota-prod-process-proof.mjs';
-import {otaProfile} from './ota-environment.mjs';
+import {otaProfile,otaScope} from './ota-environment.mjs';
 import {makePairedOtaEnrollment} from './ota-paired-enrollment.mjs';
 const env = process.env;
 const profile = otaProfile(env);
@@ -25,3 +25,10 @@ const {store,objectGrant,approvedSeed} = bindProductionOta({profile,env,prisma,v
 export const enroll=makePairedOtaEnrollment({prisma,profile,device,approvedSeed,reply,fail});
 export const otap=makeProdOtaHandlers({profile,user,device,reply,store,authFailure:fail});
 export const artifact=makeProdArtifactRoute({profile,device,fail,store,objectGrant});
+
+// Caller supplies only an identity already authenticated by device(req).
+// This is discovery, not a package or permission to stop the agent.
+export async function normalHeartbeatOta(req:{nextUrl:{origin:string}}, deviceId:string){
+ if(!store||!otaScope(profile,req.nextUrl.origin,deviceId))return null;
+ try{return await store.heartbeatHint(deviceId);}catch{return null;}
+}

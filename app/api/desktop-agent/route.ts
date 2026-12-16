@@ -14,6 +14,7 @@ import { advertisedProductionTbCompanies, productionTbArchiveConfig } from '@/li
 import { desktopQueueDecision } from '@/lib/cost-structure/agent/tb-queue-order';
 import {scopeSettlementDevice} from '@/lib/settlement/actual-device-policy';
 import {hasActiveSapLogin,recordSapLoginHeartbeat} from '@/lib/desktop-agent/sap-login-server';
+import { normalHeartbeatOta } from '@/lib/desktop-agent/ota-prod-disabled-bindings';
 import type { Prisma } from '@prisma/client';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
@@ -82,7 +83,11 @@ export async function POST(req:NextRequest){
     const loginPending=await recordSapLoginHeartbeat(tx,id,b.state,b.sapLoginCapable);
     return {ok:true,deviceId:id,...desktopQueueDecision({hpp:{oldest:hpp?.createdAt,active:hppRunning},settlement:actual,tb:tbQueue,tbCapable}),...(loginPending?{hasSapLoginCommand:true}:{})};
    });
-   return reply(result);
+   // OTA discovery is optional and cannot roll back the regular heartbeat.
+   // The agent declares the protocol only when its local signed updater is installed.
+   const ota=b.otaProtocol===1&&(b.state==='READY'||b.state==='WAITING_LOGIN')
+     ?await normalHeartbeatOta(req,id):null;
+   return reply(ota?{...result,ota}:result);
   }
   if(b.action==='poll'){
    const result=await prisma.$transaction(async tx=>{
