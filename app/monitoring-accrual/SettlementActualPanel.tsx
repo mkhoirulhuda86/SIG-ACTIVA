@@ -10,8 +10,8 @@ const boundWidth=(v:number,index:number)=>Math.min(maximumColumnWidth,Math.max(c
 
 type Scope={company:string;year:number;period:number;deviceId:string};
 type Outcome={status:string;processedOrders?:number|null;orders?:number|null;executed?:boolean|null};
-type Job=Scope&{id:string;status:string;source?:string;createdAt?:string;result?:Outcome;preparedOrderCount?:number|null};
-type Actual={postingEnabled:boolean;defaultDeviceId:string;companies:string[];devices:SelectableAgentDevice[];jobs:Job[]};
+type Job=Scope&{id:string;status:string;source?:string;createdAt?:string;updatedAt?:string;result?:Outcome;preparedOrderCount?:number|null};
+type Actual={history?:{available:boolean;hiddenBefore:string|null;canClear:boolean};postingEnabled:boolean;defaultDeviceId:string;companies:string[];devices:SelectableAgentDevice[];jobs:Job[]};
 const HISTORY_PAGE_SIZE=6;
 const pageButton='min-h-11 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-700 disabled:opacity-50';
 const label:Record<string,string>={QUEUED:'Antrean',RUNNING:'Berjalan',POSTING:'Izin posting diberikan',DONE:'Hasil diterima',EXPIRED:'Kedaluwarsa tanpa posting',UNVERIFIED:'Perlu verifikasi SAP',HELD:'Ditahan sebelum posting',NO_ORDERS:'Tidak ada order',ACTUAL_COMPLETED:'KO8G selesai',ACTUAL_EXCEPTION:'Ada exception',ACTUAL_UNVERIFIED:'Posting belum terverifikasi'};
@@ -53,6 +53,28 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
  const [message,setMessage]=useState('');
  const [readFailed,setReadFailed]=useState(false);
  const [historyPage,setHistoryPage]=useState(0);
+ const [historyBusy,setHistoryBusy]=useState(false);
+ const historyGeneration=useRef(0);
+ async function changeHistory(action:'CLEAR'|'RESTORE'){
+  if(historyBusy||!data?.history?.available)return;
+  if(action==='CLEAR'&&!window.confirm('Sembunyikan job Settlement yang sudah selesai untuk akun ini di semua browser? Job aktif atau yang masih perlu verifikasi tetap tampil. Data dan jadwal Settlement tidak dihapus.'))return;
+  ++historyGeneration.current;
+  setHistoryBusy(true);setMessage('');
+  let updated=false;
+  try{
+   const result=await fetch('/api/settlement-actual/history',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})});
+   if(!result.ok){const out=await result.json() as {error?:string};throw Error(out.error||'Pengaturan histori tidak dapat disimpan.');}
+   updated=true;
+   const loaded=await fetch('/api/settlement-actual',{cache:'no-store'});
+   if(!loaded.ok)throw Error('Pengaturan tersimpan. Histori akan diperbarui otomatis.');
+   const snapshot=await loaded.json() as Actual;
+   ++historyGeneration.current;
+   setData(snapshot);
+   setHistoryPage(0);setReadFailed(false);
+   setMessage(action==='CLEAR'?'Riwayat selesai disembunyikan untuk akun ini.':'Riwayat Settlement ditampilkan kembali.');
+  }catch(e){setMessage(e instanceof Error?e.message:updated?'Pengaturan tersimpan. Histori akan diperbarui otomatis.':'Pengaturan histori tidak dapat disimpan.');}
+  finally{setHistoryBusy(false);}
+ }
  const reviewDialog=useRef<HTMLDialogElement>(null);
  const cancelReview=useRef<HTMLButtonElement>(null);
  useEffect(()=>{
@@ -68,12 +90,13 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
   async function refresh(){
    if(loading||ctrl.signal.aborted)return;
    loading=true;
+   const generation=historyGeneration.current;
    try{
     const r=await fetch('/api/settlement-actual',{cache:'no-store',signal:ctrl.signal});
     if(r.status===404){setData(null);clearInterval(timer);return;}
     if(!r.ok)throw Error();
     const value=await r.json() as Actual;
-    if(ctrl.signal.aborted)return;
+    if(ctrl.signal.aborted||generation!==historyGeneration.current)return;
     setData(value);
     setReadFailed(false);
     setCompany(c=>value.companies.includes(c)?c:value.companies[0]||'');
@@ -84,7 +107,7 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
   return()=>{clearInterval(timer);ctrl.abort();};
  },[open]);
  async function post(scope:Scope){
-  if(!data?.postingEnabled){
+  if(historyBusy||!data?.postingEnabled){
    setMessage('Preview tidak dapat posting ke SAP.');
    return;
   }
@@ -104,10 +127,12 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
   finally{setBusy(false);}
  }
  if(!data)return <section id="settlement-actual-queue" className="rounded-lg border border-slate-200 p-3" aria-label="Antrean dan histori Settlement"><h3 className="font-semibold">Antrean &amp; histori job</h3><p className="text-sm text-slate-600">{message||(readFailed?'Antrean tidak dapat dimuat. Sistem akan mencoba lagi.':'Antrean Production Run belum tersedia.')}</p></section>;
- const pages=Math.max(1,Math.ceil(data.jobs.length/HISTORY_PAGE_SIZE));
+ const historyBefore=Boolean(data.history?.hiddenBefore);
+ const visibleJobs=data.jobs;
+ const pages=Math.max(1,Math.ceil(visibleJobs.length/HISTORY_PAGE_SIZE));
  const page=Math.min(historyPage,pages-1);
  const first=page*HISTORY_PAGE_SIZE;
- const pageJobs=data.jobs.slice(first,first+HISTORY_PAGE_SIZE);
+ const pageJobs=visibleJobs.slice(first,first+HISTORY_PAGE_SIZE);
  const selectedId=deviceId??(hasSelectedAgentDevice(data.devices,data.defaultDeviceId)?data.defaultDeviceId:'');
  const selected=hasSelectedAgentDevice(data.devices,selectedId);
  const reviewDevice=data.devices.find(device=>device.id===review?.deviceId&&!device.revokedAt);
@@ -127,7 +152,7 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
       <label className="flex flex-col gap-1 text-sm">Periode fiskal<select className="rounded border px-2 py-1" value={Number(period)} onChange={e=>onFiscalChange({year,period:e.target.value})}>{Array.from({length:16},(_,i)=><option key={i+1} value={i+1}>{String(i+1).padStart(2,'0')}</option>)}</select></label>
       <label className="flex flex-col gap-1 text-sm">Tahun fiskal<input className="w-24 rounded border px-2 py-1" inputMode="numeric" maxLength={4} value={year} onChange={e=>onFiscalChange({year:e.target.value,period})}/></label>
     </> : <span className="text-sm">Periode {period.padStart(2,'0')}/{year}</span>}
-    <button type="button" aria-haspopup={data.postingEnabled?undefined:'dialog'} className="min-h-11 rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" disabled={busy||selectedScopeBusy||(data.postingEnabled?data.devices.length===0:!selected)||!company||!/^20\d{2}$/.test(year)||!Number.isInteger(Number(period))||Number(period)<1||Number(period)>16}
+    <button type="button" aria-haspopup={data.postingEnabled?undefined:'dialog'} className="min-h-11 rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" disabled={busy||historyBusy||selectedScopeBusy||(data.postingEnabled?data.devices.length===0:!selected)||!company||!/^20\d{2}$/.test(year)||!Number.isInteger(Number(period))||Number(period)<1||Number(period)>16}
       onClick={()=>{const scope={company,year:Number(year),period:Number(period),deviceId:selectedId};setMessage('');if(data.postingEnabled)void post(scope);else setReview(scope);}}>{data.postingEnabled?'Run Settlement':'Tinjau perangkat'}</button>
   </div>
   <dialog ref={reviewDialog} aria-labelledby="settlement-posting-review-title" className="m-auto w-[min(28rem,calc(100vw-2rem))] rounded-xl border border-slate-200 bg-white p-5 text-sm shadow-xl backdrop:bg-slate-900/40"
@@ -152,7 +177,11 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
     <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2">
       <div><h4 id="settlement-history-heading" className="text-sm font-semibold">Antrean &amp; histori job</h4>
         <p className="text-xs text-slate-600">Diperbarui otomatis setiap 10 detik.</p></div>
-      <button type="button" className={pageButton} aria-disabled={!columnWidths} onClick={()=>setColumnWidths(null)}>Sesuaikan otomatis</button>
+      <div className="flex flex-wrap gap-1.5">
+        {data.history?.available&&<button type="button" className={pageButton} disabled={!data.history.canClear||historyBusy||busy} onClick={()=>void changeHistory('CLEAR')}>Bersihkan histori</button>}
+        {historyBefore&&<button type="button" className={pageButton} disabled={busy||historyBusy} onClick={()=>void changeHistory('RESTORE')}>Tampilkan lagi</button>}
+        <button type="button" className={pageButton} aria-disabled={!columnWidths} onClick={()=>setColumnWidths(null)}>Sesuaikan otomatis</button>
+      </div>
       <span id="settlement-column-help" className="sr-only">Geser batas kolom atau tekan panah kiri dan kanan untuk mengatur lebar. Tekan Enter untuk kembali ke lebar otomatis.</span>
     </header>
     <div aria-labelledby="settlement-history-heading" role="region" tabIndex={0}
@@ -206,12 +235,12 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
                 j.status==='QUEUED'?'Menunggu Desktop Agent':j.status==='RUNNING'?'Menyiapkan order SAP':j.status==='POSTING'?'Menunggu hasil SAP':j.status==='UNVERIFIED'?'Cek log SAP sebelum melanjutkan':'–'}
             </td>
           </tr>})}
-          {!data.jobs.length&&<tr><td className="px-3 py-4 text-center text-slate-600" colSpan={7}>Belum ada job Settlement.</td></tr>}
+          {!visibleJobs.length&&<tr><td className="px-3 py-4 text-center text-slate-600" colSpan={7}>{historyBefore?'Tidak ada job baru atau yang perlu ditindaklanjuti.':'Belum ada job Settlement.'}</td></tr>}
         </tbody>
       </table>
     </div>
     {pages>1&&<nav aria-label="Halaman histori Settlement" className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-slate-200 px-3 py-1">
-      <p className="text-xs text-slate-600" aria-live="polite">{first+1}–{first+pageJobs.length} dari {data.jobs.length} job</p>
+      <p className="text-xs text-slate-600" aria-live="polite">{first+1}–{first+pageJobs.length} dari {visibleJobs.length} job</p>
       <div className="flex flex-wrap gap-1.5">
         <button type="button" className={pageButton} disabled={page===0} onClick={()=>setHistoryPage(page-1)}>Sebelumnya</button>
         <button type="button" className={pageButton} disabled={page>=pages-1} onClick={()=>setHistoryPage(page+1)}>Berikutnya</button>

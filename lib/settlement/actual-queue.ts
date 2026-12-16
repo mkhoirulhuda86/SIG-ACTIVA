@@ -112,11 +112,16 @@ async function expire(deviceId:string|null){
     WHERE (${deviceId}::text IS NULL OR "deviceId"=${deviceId}) AND status='QUEUED' AND "workDate"<(now() AT TIME ZONE 'Asia/Jakarta')::date`;
 
 }
-export async function readActual() {
-  await expire(null);
-  return prisma.$queryRaw`SELECT id,"deviceId",company,year,period,source,status,"preparedOrderCount",result - ARRAY['fiReceiptHash','fiRetryAttempts','fiRetryPending','fiEvidence','exceptionOrders']::text[] AS result,"createdAt","updatedAt"
+export async function readActual(eligibleDeviceIds:readonly string[], hiddenBefore:string|null=null) {
+  if(!eligibleDeviceIds.length)return [];
+  await Promise.all(eligibleDeviceIds.map(deviceId=>expire(deviceId)));
+  const terminal=Prisma.sql`status IN ('DONE','EXPIRED') AND COALESCE(result->>'status','') NOT IN ('ACTUAL_UNVERIFIED','UNVERIFIED')`;
+  const cutoff=hiddenBefore ? Prisma.sql`AND NOT (${terminal} AND "updatedAt" <= ${hiddenBefore}::timestamptz)` : Prisma.empty;
+  return prisma.$queryRaw<{historyClearable:boolean}[]>`SELECT id,"deviceId",company,year,period,source,status,"preparedOrderCount",(${terminal}) AS "historyClearable",result - ARRAY['fiReceiptHash','fiRetryAttempts','fiRetryPending','fiEvidence','exceptionOrders']::text[] AS result,"createdAt","updatedAt"
     FROM public."SettlementActualJob"
-    ORDER BY "createdAt" DESC LIMIT 30`;
+    WHERE "deviceId" IN (SELECT jsonb_array_elements_text(${JSON.stringify(eligibleDeviceIds)}::jsonb))
+    ${cutoff}
+    ORDER BY CASE WHEN status IN ('QUEUED','RUNNING','POSTING','UNVERIFIED') THEN 0 ELSE 1 END, "createdAt" DESC LIMIT 30`;
 }
 export async function enqueueActual(cfg:ActualConfig, actor:number, scope:ActualScope){
   checkPeriod(cfg,scope);await expire(cfg.deviceId);

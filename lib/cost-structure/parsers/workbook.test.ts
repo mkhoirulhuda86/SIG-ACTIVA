@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import ExcelJS from 'exceljs';
 import { parseWorkbook } from './workbook';
+import { parseWorkbook as parseDesktopWorkbook } from './workbook-desktop';
 import { reconcileCcGroup } from '../reconciliation/reconcile-cc-group';
 
 describe('parseWorkbook raw support-source lineage', () => {
@@ -179,3 +180,29 @@ describe('parseWorkbook raw support-source lineage', () => {
   });
 
 });
+
+// Synthetic historical TB fixture: no private source amounts or workbook data.
+for (const [parserName, parser] of [['upload', parseWorkbook], ['desktop', parseDesktopWorkbook]] as const) {
+  for (const company of ['2000', '7000']) {
+    it(`${parserName} ${company}: chooses full TB GL over account family regardless of column order`, async () => {
+      for (const familyFirst of [true, false]) {
+        const workbook = new ExcelJS.Workbook();
+        const tb = workbook.addWorksheet('tb');
+        tb.addRows(familyFirst
+          ? [['kode akun', 'kode', 'descr', 'amount'], ['6', '60000001', 'Example', 25], ['5', '50000001', 'Example HPP', -12], ['R', 'RGEBNIS*', 'Calculated profit', 8]]
+          : [['kode', 'descr', 'amount', 'kode akun'], ['60000001', 'Example', 25, '6'], ['50000001', 'Example HPP', -12, '5'], ['RGEBNIS*', 'Calculated profit', 8, 'R']]);
+        const parsed = await parser(new Uint8Array(await workbook.xlsx.writeBuffer() as ArrayBuffer), company);
+        const rows = parsed.rows.filter(row => row.logicalSourceCode === 'TB');
+        assert.deepEqual(rows.map(row => row.coaCodeRaw), ['60000001', '50000001', 'RGEBNIS*']);
+        assert.deepEqual(rows.map(row => row.amount), ['25', '-12', '8']);
+        assert.equal(parsed.issues.some(issue => issue.issueCode === 'SOURCE_ROW_INVALID_COA'), false);
+      }
+    });
+    it(`${parserName} ${company}: blocks a one-digit family masquerading as TB GL`, async () => {
+      const workbook = new ExcelJS.Workbook();
+      workbook.addWorksheet('tb').addRows([['kode akun', 'descr', 'amount'], ['6', 'Example', 25]]);
+      const parsed = await parser(new Uint8Array(await workbook.xlsx.writeBuffer() as ArrayBuffer), company);
+      assert.ok(parsed.issues.some(issue => issue.issueCode === 'SOURCE_ROW_INVALID_COA' && issue.severity === 'ERROR'));
+    });
+  }
+}
