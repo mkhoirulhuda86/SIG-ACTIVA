@@ -18,6 +18,7 @@ enum UserRole {
 }
 
 model User {
+  settlementHistoryPreference SettlementHistoryPreference?
   id                Int      @id @default(autoincrement())
   username          String   @unique
   email             String   @unique
@@ -1770,6 +1771,12 @@ model SettlementDailyIntent {
   status           String    @default("QUEUED")
   createdAt        DateTime  @default(now()) @db.Timestamptz(6)
   claimedAt        DateTime? @db.Timestamptz(6)
+}
+
+model SettlementHistoryPreference {
+  userId       Int       @id
+  hiddenBefore DateTime? @db.Timestamptz(6)
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model SettlementActualJob {

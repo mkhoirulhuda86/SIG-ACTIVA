@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { AgentError, body, fail, reply, user } from '@/lib/hpp/agent-server';
 import { prisma } from '@/lib/prisma';
 import { actualConfig, enqueueActual, readActual } from '@/lib/settlement/actual-queue';
+import { readSettlementHistoryPreference } from '@/lib/settlement/history-preference';
 import { scopeSettlementDevice } from '@/lib/settlement/actual-device-policy';
 
 export const runtime='nodejs';
@@ -22,15 +23,16 @@ export async function GET(req:NextRequest){
     }
     const cfg=config();
     const viewer=await user(req);
+    const preference=await readSettlementHistoryPreference(viewer.id);
     const [devices,jobs]=await Promise.all([
       prisma.desktopAgentDevice.findMany({
         where:{id:{in:cfg.eligibleDeviceIds}},
         select:{id:true,name:true,revokedAt:true},
         orderBy:{name:'asc'},
       }),
-      readActual(cfg),
+      readActual(cfg,preference.hiddenBefore),
     ]);
-    return reply({postingEnabled:true,historyViewerId:viewer.id,defaultDeviceId:cfg.deviceId,companies:cfg.companies,devices,jobs});
+    return reply({postingEnabled:true,defaultDeviceId:cfg.deviceId,companies:cfg.companies,devices,jobs,history:{...preference,canClear:jobs.some(job=>job.historyClearable)}});
   }catch(e){return fail(e);}
 }
 export async function POST(req:NextRequest){
