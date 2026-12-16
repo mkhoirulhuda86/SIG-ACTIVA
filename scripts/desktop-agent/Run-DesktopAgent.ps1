@@ -129,8 +129,15 @@ if(-not $Once -and -not $SaveToken -and -not $PreviewBypassFile -and $TokenFile 
   if($otaParent -and $otaParent.PSIsContainer -and -not ($otaParent.Attributes -band [IO.FileAttributes]::ReparsePoint)){
    $otaHelper=Get-Item -LiteralPath (Join-Path $otaParent.FullName 'Invoke-DesktopAgentOtaHeartbeat.ps1') -ErrorAction SilentlyContinue
    if($otaHelper -and -not $otaHelper.PSIsContainer -and -not ($otaHelper.Attributes -band [IO.FileAttributes]::ReparsePoint)){
-    . $otaHelper.FullName
-    $otaContext=Get-DesktopAgentOtaContext -RuntimeRoot $agentRuntimeRoot -BaseUrl $uri.AbsoluteUri -TokenFile $TokenFile -CatalogPath $CatalogPath -SapProfilePath $SapProfilePath
+    $otaHost=Get-Item -LiteralPath (Join-Path $otaParent.FullName 'Invoke-DesktopAgentOtaHandoffHost.ps1') -ErrorAction SilentlyContinue
+    if($otaHost -and -not $otaHost.PSIsContainer -and -not ($otaHost.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+     . $otaHelper.FullName
+     . $otaHost.FullName
+     $adapters=Get-DesktopAgentOtaHandoffAdapters -RuntimeRoot $agentRuntimeRoot -RunnerPath $PSCommandPath -BaseUrl $uri.AbsoluteUri -TokenFile $TokenFile -CatalogPath $CatalogPath -SapProfilePath $SapProfilePath
+     if($adapters -is [System.Collections.IDictionary] -and $adapters['Send'] -is [scriptblock] -and $adapters['Observe'] -is [scriptblock] -and $adapters['StartOnce'] -is [scriptblock]){
+      $otaContext=Get-DesktopAgentOtaContext -RuntimeRoot $agentRuntimeRoot -BaseUrl ($uri.GetLeftPart([UriPartial]::Authority)) -TokenFile $TokenFile -CatalogPath $CatalogPath -SapProfilePath $SapProfilePath -Send $adapters['Send'] -Observe $adapters['Observe'] -StartOnce $adapters['StartOnce']
+     }
+    }
    }
   }
  }catch{$otaContext=$null;Write-Warning 'OTA is unavailable; normal Desktop Agent work remains enabled.'}
