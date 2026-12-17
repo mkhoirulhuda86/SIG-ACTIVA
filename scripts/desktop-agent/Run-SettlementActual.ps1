@@ -98,7 +98,7 @@ try{
  $presenceFile=Get-Variable -Name statusPath -Scope 1 -ValueOnly -ErrorAction SilentlyContinue
  $presenceUri=[Uri]::new($BaseUrl,'/api/desktop-agent')
  $nextSettlementHeartbeat=0.0
- $attemptedGrant=$false;$grantCount=$null
+ $attemptedGrant=$false;$grantCount=$null;$acceptedFailureManifest=$null
  try {
   do {
    if($proc.HasExited){break}
@@ -117,6 +117,8 @@ try{
       $grantCount=[int]$r.orderCount
       $ack=Send-Actual @{action='authorize';jobId=$job.id;lease=$job.lease;manifest=$r.manifest;orderCount=$grantCount}
       if($ack.authorized -ne $true -or $ack.id -cne $job.id){throw 'No authorized one-time posting grant.'}
+      $cap=$ack.PSObject.Properties['preExecuteFailureReporting']
+      if($null -ne $cap -and $cap.Value -is [bool] -and $cap.Value){$acceptedFailureManifest=$r.manifest}
       Publish-PostingPermit (Join-Path $dir 'posting-permit.json') @{id=$job.id;manifest=$r.manifest;authorized=$true}
      }
     }
@@ -135,6 +137,10 @@ try{
   foreach($k in @('mode','company','year','period','status','orders','processedOrders','reason')){
    if($o.PSObject.Properties[$k]){$result[$k]=$o.$k}
   }
+ }
+ if($result.status -ceq 'PRE_EXECUTE_FAILED'){
+  if($null -ne $acceptedFailureManifest){$result['permitManifest']=$acceptedFailureManifest}
+  else{$result.status='HELD'}
  }
  if($attemptedGrant -and $result.status -in @('HELD','NO_ORDERS')){$result.status='ACTUAL_UNVERIFIED';$result.orders=$grantCount}
  $ack=Send-Actual @{action='complete';jobId=$job.id;lease=$job.lease;result=$result}

@@ -9,14 +9,17 @@ const maximumColumnWidth=1024;
 const boundWidth=(v:number,index:number)=>Math.min(maximumColumnWidth,Math.max(columnMinimums[index],v));
 
 type Scope={company:string;year:number;period:number;deviceId:string};
-type Outcome={status:string;processedOrders?:number|null;orders?:number|null;executed?:boolean|null};
+type Outcome={status:string;reconciliation?:{failureBeforeExecute?:boolean};processedOrders?:number|null;orders?:number|null;executed?:boolean|null};
 type Job=Scope&{id:string;status:string;source?:string;createdAt?:string;updatedAt?:string;result?:Outcome;preparedOrderCount?:number|null};
 type Actual={history?:{available:boolean;hiddenBefore:string|null;canClear:boolean};postingEnabled:boolean;defaultDeviceId:string;companies:string[];devices:SelectableAgentDevice[];jobs:Job[]};
 const HISTORY_PAGE_SIZE=6;
 const pageButton='min-h-11 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-700 disabled:opacity-50';
-const label:Record<string,string>={QUEUED:'Antrean',RUNNING:'Berjalan',POSTING:'Izin posting diberikan',DONE:'Hasil diterima',EXPIRED:'Kedaluwarsa tanpa posting',UNVERIFIED:'Perlu verifikasi SAP',HELD:'Ditahan sebelum posting',NO_ORDERS:'Tidak ada order',ACTUAL_COMPLETED:'KO8G selesai',ACTUAL_EXCEPTION:'Ada exception',ACTUAL_UNVERIFIED:'Posting belum terverifikasi'};
+const label:Record<string,string>={QUEUED:'Antrean',RUNNING:'Berjalan',POSTING:'Izin posting diberikan',DONE:'Hasil diterima',EXPIRED:'Kedaluwarsa tanpa posting',UNVERIFIED:'Perlu verifikasi SAP',HELD:'Ditahan sebelum posting',NO_ORDERS:'Tidak ada order',ACTUAL_COMPLETED:'KO8G selesai',ACTUAL_EXCEPTION:'Ada exception',ACTUAL_UNVERIFIED:'Posting belum terverifikasi',PRE_EXECUTE_FAILED:'Gagal sebelum posting'};
+function failedBeforeExecute(result?:Outcome){
+ return result?.executed===false&&(result.status==='PRE_EXECUTE_FAILED'||(result.status==='HELD'&&result.reconciliation?.failureBeforeExecute===true));
+}
 function outcomeInStatus(result?:Outcome){
- return result?.status==='ACTUAL_COMPLETED'||result?.status==='ACTUAL_EXCEPTION'||result?.status==='NO_ORDERS';
+ return failedBeforeExecute(result)||result?.status==='ACTUAL_COMPLETED'||result?.status==='ACTUAL_EXCEPTION'||result?.status==='NO_ORDERS';
 }
 function when(value?:string){
   const time=value?new Date(value):null;
@@ -27,6 +30,7 @@ export function settlementScopeQueueStatus(jobs:Job[],scope:Pick<Scope,'company'
  return openPriority.find(status=>jobs.some(j=>j.status===status&&j.company===scope.company&&j.year===scope.year&&j.period===scope.period));
 }
 export function SettlementHistoryNote({result,preparedOrderCount}:{result:Outcome;preparedOrderCount?:number|null}){
+ if(failedBeforeExecute(result))return <span>Gagal sebelum posting</span>;
  const count=settlementSuccessCount(result,preparedOrderCount);
  if(result.status==='NO_ORDERS')return <span>Tidak ada order · 0 order</span>;
  if(result.status==='ACTUAL_COMPLETED'||result.status==='ACTUAL_EXCEPTION'){
@@ -224,7 +228,7 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
             <td className="break-words px-3 py-2">{device?.name??"Tidak aktif"}</td>
             <td className="break-words px-3 py-2">
               {j.result&&outcomeInStatus(j.result)
-                ? <span className={'inline-block rounded-lg px-2 py-1 font-medium '+(j.result.status==='ACTUAL_EXCEPTION'?'bg-amber-100 text-amber-900':'bg-emerald-50 text-emerald-900')}><SettlementHistoryNote result={j.result} preparedOrderCount={j.preparedOrderCount}/></span>
+                ? <span className={'inline-block rounded-lg px-2 py-1 font-medium '+(j.result.status==='ACTUAL_EXCEPTION'||failedBeforeExecute(j.result)?'bg-amber-100 text-amber-900':'bg-emerald-50 text-emerald-900')}><SettlementHistoryNote result={j.result} preparedOrderCount={j.preparedOrderCount}/></span>
                 : <span className={'rounded-full px-2 py-1 font-medium '+(j.status==='UNVERIFIED'?'bg-amber-100 text-amber-900':j.status==='DONE'?'bg-emerald-50 text-emerald-900':'bg-slate-100 text-slate-800')}>{label[j.status]||j.status}</span>}
             </td>
             <td className="px-3 py-2">{j.source==='SCHEDULE'?'Jadwal':j.source==='MANUAL'?'Manual':'–'}</td>

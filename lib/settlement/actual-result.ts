@@ -1,6 +1,6 @@
 export type ActualCompany = '2000' | '7000';
 export type ActualScope = {company: ActualCompany; year:number; period:number};
-export type ActualStatus = 'NO_ORDERS' | 'HELD' | 'ACTUAL_COMPLETED' | 'ACTUAL_EXCEPTION' | 'ACTUAL_UNVERIFIED';
+export type ActualStatus = 'NO_ORDERS' | 'HELD' | 'PRE_EXECUTE_FAILED' | 'ACTUAL_COMPLETED' | 'ACTUAL_EXCEPTION' | 'ACTUAL_UNVERIFIED';
 
 const prePosting = new Set<unknown>(['NO_ORDERS','HELD']);
 const postPosting = new Set<unknown>(['ACTUAL_COMPLETED','ACTUAL_EXCEPTION','ACTUAL_UNVERIFIED']);
@@ -70,10 +70,19 @@ export function normalizeFiEvidence(scope:ActualScope,value:unknown,prepared:num
   }
   return {rows:clean};
 }
-export function actualSummary(scope:ActualScope, raw:unknown, prepared:number|null) {
+export function actualSummary(scope:ActualScope, raw:unknown, prepared:number|null, grantedManifest:string|null=null) {
   if(!raw || typeof raw!=='object' || Array.isArray(raw)) throw Error('Invalid actual result');
   const r=raw as Record<string,unknown>;
   if (r.mode!=='ACTUAL_RUN'||r.company!==scope.company||r.year!==scope.year||r.period!==scope.period) throw Error('Settlement scope mismatch');
+  // An authenticated, leased agent may attest only this narrow failure before SAP Execute.
+  if(r.status==='PRE_EXECUTE_FAILED'){
+    if(!isCount(prepared)||prepared===0||r.orders!==prepared||grantedManifest===null||
+      !/^[a-f0-9]{64}$/.test(grantedManifest)||r.permitManifest!==grantedManifest||
+      r.reason!=='LOCAL_POSTING_PERMIT_READ_FAILED'||r.processedOrders!=null)
+      throw Error('Invalid pre-execute failure evidence');
+    return {...scope,status:'PRE_EXECUTE_FAILED' as const,orders:prepared,processedOrders:null,
+      reason:'LOCAL_POSTING_PERMIT_READ_FAILED',executed:false};
+  }
   if (!(prepared===null ? prePosting : postPosting).has(r.status)) throw Error('Actual state mismatch');
   if (!(r.orders===null || isCount(r.orders)) || (prepared!==null && r.orders!==prepared) ||
       (r.status==='NO_ORDERS' && r.orders!==0)) throw Error('Invalid order count');
