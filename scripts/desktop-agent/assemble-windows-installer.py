@@ -50,6 +50,8 @@ def source_tree(repo,commit):
  # must actually bridge the running agent, authenticated server arm, and one-shot worker.
  handoff_files={"ota/Invoke-DesktopAgentOtaOnce.ps1","ota/Invoke-DesktopAgentOtaHandoffHost.ps1","ota/Invoke-DesktopAgentOtaHeartbeat.ps1","ota/Start-DesktopAgentOtaReplacement.ps1","ota/Get-DesktopAgentOtaBootObservation.ps1","ota/Invoke-DesktopAgentOtaOneShotProcess.ps1"}
  if not handoff_files.issubset(required): raise ValueError("agent-triggered one-shot OTA is not wired; do not ship this installer")
+ if "ota/Invoke-DesktopAgentOtaOneShot.mjs" not in required: raise ValueError("one-shot OTA transport is missing")
+ if "ota/Start-VerifiedDesktopAgentSlot.ps1" not in required: raise ValueError("signed OTA boot selection and bootstrap are not wired; do not ship this installer")
  if not required.issubset(names) or "settlement/settlement_actual_adapter.py" not in required: raise ValueError("pinned revision lacks the real Desktop Agent")
  return {name:shell(["git","show",commit+":"+BASE+name],repo) for name in required}
 def config(raw,artifacts):

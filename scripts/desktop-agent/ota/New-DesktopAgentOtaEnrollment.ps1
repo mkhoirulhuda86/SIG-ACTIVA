@@ -15,7 +15,10 @@ param(
  [Parameter(Mandatory)][string]$PublisherPublicKeyPath,
  [Parameter(Mandatory)][ValidatePattern('^ota-(prod|staging)-[a-f0-9]{12,64}$')][string]$SignerKeyId,
  [string]$PreviewOidcFile,[guid]$SeedReleaseId = [guid]::Empty,
- [ValidatePattern('^[a-f0-9]{64}$')][string]$OneShotProcessSha256
+ [ValidatePattern('^[a-f0-9]{64}$')][string]$OneShotProcessSha256,
+ [string]$Node,
+ [ValidatePattern('^[a-f0-9]{64}$')][string]$NodeSha256,
+ [ValidatePattern('^[a-f0-9]{64}$')][string]$OneShotDriverSha256
 )
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'NativeLauncher.ps1')
@@ -35,12 +38,23 @@ if($isProd){
 $PowerShell=Get-OtaSafeAbsoluteFile $PowerShell
 if([IO.Path]::GetFileName($PowerShell) -ine 'pwsh.exe' -or (Get-FileHash -Algorithm SHA256 -LiteralPath $PowerShell).Hash -ine $PowerShellSha256){throw 'OTA_HOST_PIN'}
 # Accept only a pin supplied by the trusted installer from its verified publisher manifest.
-if($PSBoundParameters.ContainsKey('OneShotProcessSha256')){
+$pinCount=0
+foreach($pin in 'OneShotProcessSha256','Node','NodeSha256','OneShotDriverSha256'){
+ if($PSBoundParameters.ContainsKey($pin)){$pinCount++}
+}
+if($pinCount -ne 0 -and $pinCount -ne 4){throw 'OTA_ONESHOT_PIN_INCOMPLETE'}
+if($pinCount -eq 4){
  if(-not $isProd -or $OneShotProcessSha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'OTA_ONESHOT_PIN_SCOPE'}
  $otaDirectory=Join-Path $runtime 'ota'
  Assert-OtaLocalDirectory $otaDirectory
  $oneShot=Get-OtaSafeAbsoluteFile (Join-Path $otaDirectory 'Invoke-DesktopAgentOtaOneShotProcess.ps1')
  if((Get-FileHash -LiteralPath $oneShot -Algorithm SHA256).Hash -ine $OneShotProcessSha256){throw 'OTA_ONESHOT_PIN_MISMATCH'}
+ $Node=Get-OtaSafeAbsoluteFile $Node
+ if($NodeSha256 -cnotmatch '^[a-f0-9]{64}$' -or [IO.Path]::GetFileName($Node) -ine 'node.exe' -or
+    (Get-FileHash -LiteralPath $Node -Algorithm SHA256).Hash -ine $NodeSha256){throw 'OTA_NODE_PIN_MISMATCH'}
+ $driver=Get-OtaSafeAbsoluteFile (Join-Path $otaDirectory 'Invoke-DesktopAgentOtaOneShot.mjs')
+ if($OneShotDriverSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+    (Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash -ine $OneShotDriverSha256){throw 'OTA_DRIVER_PIN_MISMATCH'}
 }
 if(Test-Path -LiteralPath $RuntimeStatusPath -PathType Leaf){
  $status=Get-OtaSafeAbsoluteFile $RuntimeStatusPath
@@ -86,7 +100,12 @@ try{
   SignerKeyId=$SignerKeyId;InstallId=$install;EnrollmentStartId=$boot
   SeedReleaseId=if($SeedReleaseId -ne [guid]::Empty){$SeedReleaseId.ToString()}else{''}
  }
- if($PSBoundParameters.ContainsKey('OneShotProcessSha256')){$profileState.OneShotProcessSha256=$OneShotProcessSha256}
+ if($pinCount -eq 4){
+  $profileState.OneShotProcessSha256=$OneShotProcessSha256
+  $profileState.Node=$Node
+  $profileState.NodeSha256=$NodeSha256
+  $profileState.OneShotDriverSha256=$OneShotDriverSha256
+ }
  Write-OtaState $profile $profileState
  $complete=$true
  [pscustomobject]@{ProfilePath=$profile;DeviceId=$DeviceId.ToString();EnrollmentStartId=$boot;DeviceProofPublicKey=$public}
