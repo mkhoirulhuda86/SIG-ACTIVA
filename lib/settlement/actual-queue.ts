@@ -11,7 +11,7 @@ import type { ActualCompany, ActualScope } from './actual-result';
 
 export type ActualConfig = {deviceId:string; companies:ActualCompany[]; dailyEnabled?:boolean; scheduleCompanies?:ActualCompany[]};
 export type ActualOperatorConfig = ActualConfig & {eligibleDeviceIds:string[]};
-type Row = ActualScope & {id:string; status:string; preparedOrderCount:number|null; postingGrantedAt:Date|null};
+type Row = ActualScope & {id:string; status:string; preparedOrderCount:number|null; postingGrantedAt:Date|null; manifestHash:string|null};
 type Queryable = Pick<typeof prisma,'$queryRaw'>;
 
 // permitPosting persists these fields atomically before the agent can Execute.
@@ -222,17 +222,17 @@ export async function permitPosting(cfg:ActualConfig,id:string,lease:string,mani
       AND company IN (SELECT jsonb_array_elements_text(${allowed}::jsonb))
     RETURNING id`;
   if(!row) throw new AgentError('Izin eksekusi tidak aktif atau sudah diberikan. Jangan mengulang posting.',409);
-  return {id:row.id,authorized:true};
+  return {id:row.id,authorized:true,preExecuteFailureReporting:true};
 }
 export async function finishActual(cfg:ActualConfig,id:string,lease:string,result:unknown){
   if(!validId(id)||!validHash(lease))throw new AgentError('Job atau lease tidak valid.',400);
   return prisma.$transaction(async tx=>{
-    const [row]=await tx.$queryRaw<Row[]>`SELECT id,company,year,period,status,"preparedOrderCount","postingGrantedAt"
+    const [row]=await tx.$queryRaw<Row[]>`SELECT id,company,year,period,status,"preparedOrderCount","postingGrantedAt","manifestHash"
       FROM public."SettlementActualJob" WHERE id=${id}::uuid AND "deviceId"=${cfg.deviceId}
         AND status IN ('RUNNING','POSTING') AND "leaseHash"=${sha(lease)} AND "leaseUntil">now() FOR UPDATE`;
     if(!row)throw new AgentError('Lease tidak aktif. Periksa SAP sebelum tindakan lain.',409);
     let out;
-    try {out=actualSummary(row,result,row.status==='POSTING'?row.preparedOrderCount:null);}
+    try {out=actualSummary(row,result,row.status==='POSTING'?row.preparedOrderCount:null,row.status==='POSTING'?row.manifestHash:null);}
     catch {throw new AgentError('Hasil tidak sesuai job atau izin posting.',400);}
     const status=out.status==='ACTUAL_UNVERIFIED'?'UNVERIFIED':'DONE';
     await tx.$executeRaw`UPDATE public."SettlementActualJob" SET status=${status},result=${JSON.stringify(out)}::jsonb,

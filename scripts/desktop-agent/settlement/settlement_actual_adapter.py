@@ -154,7 +154,13 @@ def run(args):
         manifest=hashlib.sha256(json.dumps({"scope":request,"orders":sorted(map(int,orders))},
                                           separators=(",",":"),sort_keys=True).encode()).hexdigest()
         write_once(args.work/"posting-ready.json",{"id":raw["id"],"manifest":manifest,"orderCount":len(orders)})
-        read_permit(args.work,raw["id"],manifest)
+        try:
+            read_permit(args.work,raw["id"],manifest)
+        except PermissionError:
+            # The only Execute call is below this return; this is not a SAP result.
+            report["status"]="PRE_EXECUTE_FAILED"
+            report["reason"]="LOCAL_POSTING_PERMIT_READ_FAILED"
+            return 2
         # Re-read the shared variant after waiting for the server grant, just before Execute.
         verify_saved(read(args.work/"variant-before.private.json"),sap.read_variant(),orders,
                      request["company"],allow_company_change=True)

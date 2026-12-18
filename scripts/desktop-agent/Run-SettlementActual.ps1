@@ -50,6 +50,17 @@ function Send-Actual([hashtable]$payload) {
  $payload.protocol=1
  Invoke-RestMethod -Method Post -Uri $endpoint -Headers @{Authorization=('Bearer '+$token)} -MaximumRedirection 0 -TimeoutSec 15 -ContentType 'application/json; charset=utf-8' -Body (ConvertTo-Json -InputObject $payload -Depth 7 -Compress)
 }
+# Publish the permit only after the same-directory staging file is fully written and closed.
+# The non-overwriting move preserves the one-time permit and never exposes partial JSON.
+function Publish-PostingPermit([string]$path,$value) {
+ $pending=$path+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
+ try {
+  Write-OnceJson $pending $value
+  [IO.File]::Move($pending,$path)
+ }finally{
+  if([IO.File]::Exists($pending)){[IO.File]::Delete($pending)}
+ }
+}
 function Write-OnceJson([string]$path,$value) {
  $file=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
  try {
@@ -87,7 +98,7 @@ try{
  $presenceFile=Get-Variable -Name statusPath -Scope 1 -ValueOnly -ErrorAction SilentlyContinue
  $presenceUri=[Uri]::new($BaseUrl,'/api/desktop-agent')
  $nextSettlementHeartbeat=0.0
- $attemptedGrant=$false;$grantCount=$null
+ $attemptedGrant=$false;$grantCount=$null;$acceptedFailureManifest=$null
  try {
   do {
    if($proc.HasExited){break}
@@ -106,7 +117,9 @@ try{
       $grantCount=[int]$r.orderCount
       $ack=Send-Actual @{action='authorize';jobId=$job.id;lease=$job.lease;manifest=$r.manifest;orderCount=$grantCount}
       if($ack.authorized -ne $true -or $ack.id -cne $job.id){throw 'No authorized one-time posting grant.'}
-      Write-OnceJson (Join-Path $dir 'posting-permit.json') @{id=$job.id;manifest=$r.manifest;authorized=$true}
+      $cap=$ack.PSObject.Properties['preExecuteFailureReporting']
+      if($null -ne $cap -and $cap.Value -is [bool] -and $cap.Value){$acceptedFailureManifest=$r.manifest}
+      Publish-PostingPermit (Join-Path $dir 'posting-permit.json') @{id=$job.id;manifest=$r.manifest;authorized=$true}
      }
     }
    }
@@ -124,6 +137,10 @@ try{
   foreach($k in @('mode','company','year','period','status','orders','processedOrders','reason')){
    if($o.PSObject.Properties[$k]){$result[$k]=$o.$k}
   }
+ }
+ if($result.status -ceq 'PRE_EXECUTE_FAILED'){
+  if($null -ne $acceptedFailureManifest){$result['permitManifest']=$acceptedFailureManifest}
+  else{$result.status='HELD'}
  }
  if($attemptedGrant -and $result.status -in @('HELD','NO_ORDERS')){$result.status='ACTUAL_UNVERIFIED';$result.orders=$grantCount}
  $ack=Send-Actual @{action='complete';jobId=$job.id;lease=$job.lease;result=$result}
