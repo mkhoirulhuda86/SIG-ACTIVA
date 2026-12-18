@@ -20,7 +20,8 @@ const fleetVerifier=async (request:ProofInput)=>{
  const verifier=createProcessProofVerifier({deviceId:request.d,publicKey});
  return verifier?await verifier({d:request.d,mode:request.mode,request:request.request,attempt:request.attempt,requestedSeq:request.requestedSeq,target:request.target,baselineBoot:request.baselineBoot,presence:request.presence}):false;
 };
-const verifyProcessProof=profile?.fleet?fleetVerifier:legacyVerifier;
+const usePairedProof=profile?.fleet||!!(profile?.deviceId&&env.SIG_OTA_BOOTSTRAP_RELEASE_ID);
+const verifyProcessProof=usePairedProof?fleetVerifier:legacyVerifier;
 const {store,objectGrant,approvedSeed} = bindProductionOta({profile,env,prisma,verifyProcessProof});
 export const enroll=makePairedOtaEnrollment({prisma,profile,device,approvedSeed,reply,fail});
 export const otap=makeProdOtaHandlers({profile,user,device,reply,store,authFailure:fail});
