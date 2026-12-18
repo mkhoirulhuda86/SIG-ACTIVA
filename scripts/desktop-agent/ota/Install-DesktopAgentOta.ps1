@@ -20,7 +20,8 @@ $mutex=[Threading.Mutex]::new($false,'Local\SIGActiva-DesktopAgent-Worker')
 try{if(-not $mutex.WaitOne(0)){throw 'LEGACY_WORKER_PRESENT'};$mutex.ReleaseMutex()}finally{$mutex.Dispose()}
 $null=New-Item -Path $root -ItemType Directory -Force
 Assert-OtaLocalDirectory $root
-foreach($part in 'slots','inbox','stop'){$p=Find-CheckedChild $root $part;$null=New-Item -Path $p -ItemType Directory -Force;Assert-OtaLocalDirectory $p}
+foreach($part in 'slots','inbox'){$p=Find-CheckedChild $root $part;$null=New-Item -Path $p -ItemType Directory -Force;Assert-OtaLocalDirectory $p}
+$null=Initialize-OtaPrivateStopDirectory $root
 $pointer=Find-CheckedChild $root 'current.json';$ack=Find-CheckedChild $root 'startup-ack.json'
 if(Test-Path -LiteralPath $pointer){throw 'OTA_EXISTING_INSTALLATION_NOT_OVERWRITTEN'}
 if(Test-Path -LiteralPath $ack){throw 'OTA_OLD_ACK'}

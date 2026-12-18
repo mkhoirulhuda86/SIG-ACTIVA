@@ -35,6 +35,29 @@ function Get-OtaPrivateStopDirectory([string]$StateRoot){
  }finally{$identity.Dispose()}
  return $d.FullName
 }
+# Provision the initial stop directory with an explicit personal SID and protected ACL.
+# Elevated Windows sessions may otherwise assign the Administrators group as owner.
+function Initialize-OtaPrivateStopDirectory([string]$StateRoot){
+ if(-not [OperatingSystem]::IsWindows() -or -not [IO.Path]::IsPathFullyQualified($StateRoot) -or $StateRoot.StartsWith('\\')){throw 'OTA_STOP_ROOT'}
+ $root=Get-Item -LiteralPath ([IO.Path]::GetFullPath($StateRoot)) -Force -ErrorAction Stop
+ if($root -isnot [IO.DirectoryInfo]){throw 'OTA_STOP_ROOT'}
+ for($d=$root;$null -ne $d;$d=$d.Parent){if($d.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'OTA_STOP_REPARSE'}}
+ $stop=[IO.Path]::Combine($root.FullName,'stop')
+ if(Test-Path -LiteralPath $stop){return Get-OtaPrivateStopDirectory $root.FullName}
+ $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+ try{
+  $acl=[Security.AccessControl.DirectorySecurity]::new()
+  $acl.SetAccessRuleProtection($true,$false)
+  $acl.SetOwner($identity.User)
+  $rule=[Security.AccessControl.FileSystemAccessRule]::new($identity.User,
+   [Security.AccessControl.FileSystemRights]::FullControl,
+   ([Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit),
+   [Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow)
+  $acl.AddAccessRule($rule)
+  [void][IO.FileSystemAclExtensions]::CreateDirectory($acl,$stop)
+ }finally{$identity.Dispose()}
+ Get-OtaPrivateStopDirectory $root.FullName
+}
 function Start-OtaWindowsWorker {
  [CmdletBinding()]
  param([Parameter(Mandatory)][hashtable]$Config,[Parameter(Mandatory)][hashtable]$Slot,[string]$EnrollmentStartId)

@@ -3,9 +3,11 @@ $ErrorActionPreference='Stop'
 . $Source
 function Check([bool]$ok,[string]$label){if(-not $ok){throw $label}}
 $base=Join-Path ([IO.Path]::GetTempPath()) ('sigactiva-pause-fixture-'+[guid]::NewGuid().ToString('N'))
-$stop=Join-Path $base 'stop'
+[void][IO.Directory]::CreateDirectory($base)
+$stop=Initialize-OtaPrivateStopDirectory $base
+$permissions=Get-Acl -LiteralPath $stop
+Check $permissions.AreAccessRulesProtected 'stop directory must not inherit a shared ACL'
 $run=Join-Path $base 'runtime'
-[void][IO.Directory]::CreateDirectory($stop)
 [void][IO.Directory]::CreateDirectory($run)
 $pause=Join-Path $run 'pause-agent.flag'
 [IO.File]::WriteAllText($pause,'operator-pause-fixture')
