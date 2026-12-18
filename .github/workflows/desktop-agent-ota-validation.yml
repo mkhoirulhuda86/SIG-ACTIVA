@@ -43,6 +43,7 @@ jobs:
           & ./scripts/desktop-agent/ota/desktop-agent-ota-windows-handoff.test.ps1
           & ./scripts/desktop-agent/ota/ota-cooperative-stop.test.ps1 -Source ./scripts/desktop-agent/ota/NativeLauncher.ps1
           & ./scripts/desktop-agent/ota/ota-receipt-recovery.test.ps1
+          & ./scripts/desktop-agent/ota/ota-production-no-business.test.ps1
   neutral-ota-payload:
     needs: [synthetic-server, synthetic-windows]
     runs-on: ubuntu-latest

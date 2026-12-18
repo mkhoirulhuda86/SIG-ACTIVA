@@ -81,6 +81,13 @@ function Start-OtaWindowsWorker {
  $profile=Get-OtaSafeAbsoluteFile $Config.SapProfile
  foreach($arg in @('-NoLogo','-NoProfile','-NonInteractive','-File',$runner,'-BaseUrl',$Config.Origin,
  '-CatalogPath',$catalog,'-TokenFile',$token,'-SapProfilePath',$profile,'-OtaStartupProbe','-OtaPinnedOrigin',$Config.PinnedOrigin,'-OtaRuntimeRoot',$Config.RuntimeRoot)){[void]$pipes.ArgumentList.Add($arg)}
+ if($Config.ContainsKey('PilotNoBusiness')){
+  if($Config.PilotNoBusiness -isnot [bool]){throw 'OTA_PILOT_CONFIG'}
+  if($Config.PilotNoBusiness){
+   if($Config.ExpectedChannel -cne 'production'){throw 'OTA_PILOT_SCOPE'}
+   [void]$pipes.ArgumentList.Add('-OtaPilotNoBusiness')
+  }
+ }
  if($Config.ExpectedChannel -ceq 'staging' -and $Config.PreviewOidcFile){
   foreach($arg in @('-OtaPreviewOidcFile',(Get-OtaSafeAbsoluteFile $Config.PreviewOidcFile))){[void]$pipes.ArgumentList.Add($arg)}
  }
