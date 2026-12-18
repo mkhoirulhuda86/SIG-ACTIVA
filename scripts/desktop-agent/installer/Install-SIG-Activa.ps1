@@ -10,7 +10,7 @@ $MaxZip=192MB;$MaxData=384MB
 $base=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SIGActiva'
 $live=Join-Path $base 'DesktopAgentProduction'
 if($pinChannel -ceq 'staging'){$live=Join-Path $base 'DesktopAgentStaging'}
-if($pinChannel -cnotin 'production','staging' -or -not $server.StartsWith('https://') -or $pinModulus.StartsWith('__')){throw 'Paket installer belum dirilis.'}
+if($pinChannel -cnotin 'production','staging' -or ($pinChannel -ceq 'production' -and $server -cne 'https://sigactiva.vercel.app') -or ($pinChannel -ceq 'staging' -and $server -cnotmatch '^https://sig-activa-[a-z0-9]{9}-hudas-projects-b6a5213c\.vercel\.app$') -or $pinModulus.StartsWith('__')){throw 'Paket installer belum dirilis.'}
 if(-not [Environment]::Is64BitOperatingSystem){throw 'Windows x64 diperlukan.'}
 function SafeDir([string]$P){
  $d=Get-Item -LiteralPath $P -ErrorAction Stop
@@ -52,7 +52,7 @@ try{
 }finally{$rsa.Dispose()}
 $j=[Text.Encoding]::UTF8.GetString($raw)|ConvertFrom-Json
 $now=[DateTimeOffset]::UtcNow
-if($j.schemaVersion -ne 1 -or $j.platform -cne 'windows' -or $j.architecture -cne 'x64' -or $j.channel -cne $pinChannel -or $j.purpose -cne 'desktop-agent-install' -or @($j.files).Count -gt 7000 -or @($j.files).Count -lt 1 -or $j.sequence -lt 1 -or $now -lt [datetimeoffset]$j.notBefore -or $now -ge [datetimeoffset]$j.expiresAt -or $j.packageBytes -ne (Get-Item -LiteralPath $z).Length -or (Digest-File $z) -cne $j.packageSha256){throw 'Manifest paket tidak sah atau sudah kedaluwarsa.'}
+if($j.schemaVersion -ne 1 -or $j.platform -cne 'windows' -or $j.architecture -cne 'x64' -or $j.channel -cne $pinChannel -or $j.origin -cne $server -or $j.purpose -cne 'desktop-agent-install' -or @($j.files).Count -gt 7000 -or @($j.files).Count -lt 1 -or $j.sequence -lt 1 -or $now -lt [datetimeoffset]$j.notBefore -or $now -ge [datetimeoffset]$j.expiresAt -or $j.packageBytes -ne (Get-Item -LiteralPath $z).Length -or (Digest-File $z) -cne $j.packageSha256){throw 'Manifest paket tidak sah atau sudah kedaluwarsa.'}
 $null=[IO.Directory]::CreateDirectory($base);SafeDir $base
 $installMutex=[Threading.Mutex]::new($false,'Local\SIGActiva-Fresh-Install');$installLock=$false
 $stage=Join-Path $base ('install-tmp-'+[guid]::NewGuid().ToString('N'));$backup=$null
@@ -111,13 +111,22 @@ try{
  if($default.environment){Save-Config (Join-Path $stage 'runtime-environment.json') $default.environment}
  Save-Config (Join-Path $stage 'catalog.production.json') $default.catalog
  Save-Config (Join-Path $stage 'sap-profile.production.json') $default.sapProfile
+ # Record exact verified hashes, not PATH lookup or values from the device.
+ $nodeRel=([string]$default.environment.NodeExe).Replace('${AGENT_ROOT}\','').Replace('\','/')
+ $pins=[ordered]@{Channel=$pinChannel;Origin=$server;NodeRelative=$nodeRel}
+ $pinEntries=@{OneShotProcessSha256='ota/Invoke-DesktopAgentOtaOneShotProcess.ps1';OneShotDriverSha256='ota/Invoke-DesktopAgentOtaOneShot.mjs';SeedPublisherSha256='ota-bootstrap/publisher.pub';SeedManifestSha256='ota-bootstrap/manifest.json';SeedSignatureSha256='ota-bootstrap/manifest.sig';SeedPackageSha256='ota-bootstrap/package.zip';NodeSha256=$nodeRel}
+ foreach($key in $pinEntries.Keys){
+  if(-not $allowed.ContainsKey($pinEntries[$key])){throw 'Pin OTA belum tercantum dalam manifest installer.'}
+  $pins[$key]=[string]$allowed[$pinEntries[$key]].sha256
+ }
+ Add-Text (Join-Path $stage 'ota-installer-pins.json') (ConvertTo-Json -InputObject $pins -Compress)
  $installedPwsh=Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
  $bundled='prerequisites/pwsh/pwsh.exe'
  if(Test-Path -LiteralPath (Join-Path $stage $bundled) -PathType Leaf){$pwsh=Join-Path $live $bundled}
  elseif(Test-Path -LiteralPath $installedPwsh -PathType Leaf){$pwsh=$installedPwsh}
  else{throw 'PowerShell 7 belum ada dan paket ini tidak membawa runtime portabel.'}
  Add-Text (Join-Path $stage 'pwsh-path.txt') ($pwsh+[Environment]::NewLine)
- Add-Text (Join-Path $stage 'installed-release.json') (ConvertTo-Json -Compress @{sequence=$j.sequence;packageSha256=$j.packageSha256;version=$j.version;Origin=$server})
+ Add-Text (Join-Path $stage 'installed-release.json') (ConvertTo-Json -Compress @{sequence=$j.sequence;packageSha256=$j.packageSha256;version=$j.version;Origin=$server;Channel=$pinChannel})
  if($hasOld){
   foreach($n in 'device-token.dpapi','sap-profile.production.json','stay-online.flag','pause-agent.flag'){
    $p=Join-Path $live $n

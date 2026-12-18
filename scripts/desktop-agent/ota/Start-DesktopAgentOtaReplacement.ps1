@@ -7,10 +7,10 @@ function New-DesktopAgentOtaReplacementBridge {
   [Parameter(Mandatory)][hashtable]$FinishContext
  )
  $ErrorActionPreference='Stop'
- if($Config.Origin -cne 'https://sigactiva.vercel.app' -or $Config.PinnedOrigin -cne $Config.Origin -or $DeviceKey.KeySize -ne 256){throw 'OTA_RESTART_SCOPE'}
+ if(-not (Test-OtaChannelOrigin $Config.ExpectedChannel $Config.Origin) -or $Config.PinnedOrigin -cne $Config.Origin -or $DeviceKey.KeySize -ne 256){throw 'OTA_RESTART_SCOPE'}
  $native=Get-Command Start-OtaWindowsWorker -CommandType Function -ErrorAction Stop
  $finish=Get-Command New-OtaFinishProof -CommandType Function -ErrorAction Stop
- if($Config.ExpectedChannel -cne 'production' -or $Config.OneShotProcessSha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'OTA_RESTART_NOT_ENROLLED'}
+ if($Config.OneShotProcessSha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'OTA_RESTART_NOT_ENROLLED'}
  $localConfig=@{}+$Config
  $localConfig.OneShotCooperativeStop=$true
  $localContext=@{}+$FinishContext

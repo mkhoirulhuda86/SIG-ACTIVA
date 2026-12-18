@@ -21,6 +21,26 @@ $profile=Join-Path $d 'sap-profile.production.json'
 $stopFile=Join-Path $d 'pause-agent.flag'
 $statusFile=Join-Path (Split-Path -Parent $d) 'DesktopAgent\status.json'
 $origin='https://sigactiva.vercel.app'
+$installerOtaPins=Join-Path $d 'ota-installer-pins.json'
+$otaPins=$null
+if(Test-Path -LiteralPath $installerOtaPins -PathType Leaf){
+ . (Join-Path $d 'ota\NativeLauncher.ps1')
+ . (Join-Path $d 'ota\Invoke-DesktopAgentActivation.ps1')
+ $otaPins=Read-OtaState (Get-OtaSafeAbsoluteFile $installerOtaPins)
+ if(-not (Test-OtaChannelOrigin $otaPins.Channel $otaPins.Origin)){throw 'OTA_INSTALLER_SCOPE'}
+ $origin=$otaPins.Origin
+ if($otaPins.Channel -ceq 'staging'){$statusFile=Join-Path (Split-Path -Parent $d) 'DesktopAgentOtaStagingStatus\status.json'}
+}
+function Get-AgentServerHeaders([string]$Token){
+ $h=@{Authorization=('Bearer '+$Token)}
+ if($otaPins -and $otaPins.Channel -ceq 'staging'){
+  $oidc=Join-Path $d 'ota-preview-oidc.local'
+  if(Test-Path -LiteralPath $oidc -PathType Leaf){
+   $h['x-vercel-trusted-oidc-idp-token']=Read-OtaPreviewMachineCredential @{ExpectedChannel='staging';PreviewOidcFile=$oidc}
+  }
+ }
+ $h
+}
 $exe=Join-Path $PSHOME 'pwsh.exe'
 $script:newWorker=$null
 $script:launchAt=[DateTime]::MinValue
@@ -276,6 +296,25 @@ function Start-Worker {
  if(Test-Path -LiteralPath $stopFile){Remove-Item -LiteralPath $stopFile}
  $runtimeEnvironment=Join-Path $d 'Use-SignedRuntimeEnvironment.ps1'
  if(Test-Path -LiteralPath $runtimeEnvironment -PathType Leaf){. $runtimeEnvironment;Use-SigActivaRuntimeEnvironment -Root $d}
+ if($otaPins -and -not (Test-Path -LiteralPath (Join-Path $d 'ota-activation.json'))){
+  $secure=([IO.File]::ReadAllText($tokenFile)).Trim()|ConvertTo-SecureString
+  $ptr=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+  try{
+   $pairedToken=[Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)
+   if($pairedToken -cnotmatch '^[a-f0-9]{64}$'){throw 'OTA_DEVICE_TOKEN'}
+   $paired=Invoke-RestMethod -Uri ($origin+'/api/desktop-agent') -Method Post -Headers (Get-AgentServerHeaders $pairedToken) -ContentType 'application/json' -Body '{"protocol":1,"action":"heartbeat","state":"WAITING_LOGIN"}' -MaximumRedirection 0 -TimeoutSec 8
+   if($paired.ok -ne $true -or [string]$paired.deviceId -cnotmatch '^[a-f0-9-]{36}$'){throw 'OTA_DEVICE_ID_NOT_CONFIRMED'}
+   $null=& (Join-Path $d 'Enable-DesktopAgentOtaAfterPairing.ps1') -DeviceId ([guid]$paired.deviceId) -RuntimeRoot $d
+  }finally{[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr);$secure.Dispose();$pairedToken=$null}
+ }
+ if(Test-Path -LiteralPath (Join-Path $d 'ota-activation.json')){
+  . (Join-Path $d 'ota\Start-VerifiedDesktopAgentSlot.ps1')
+  $active=Start-VerifiedDesktopAgentSlot -RuntimeRoot $d -ExpectedOrigin $origin
+  $script:newWorker=$active.Process
+  $script:launchAt=[DateTime]::UtcNow
+  return
+ }
+ if($otaPins -and $otaPins.Channel -ceq 'staging'){throw 'Siapkan pairing OTA staging sebelum menjalankan agent.'}
  $argsValue=@('-NoLogo','-NoProfile','-NonInteractive','-File',$runner,'-BaseUrl',$origin,'-CatalogPath',$catalog,'-TokenFile',$tokenFile,'-SapProfilePath',$profile)
  $psi=[Diagnostics.ProcessStartInfo]::new()
  $psi.FileName=$exe
@@ -318,7 +357,7 @@ $save.Add_Click({
  $target=$tokenFile+'.new'
  $firstPair=(-not(Test-Path -LiteralPath $tokenFile -PathType Leaf))
  try{
-  $x=Invoke-RestMethod -Uri ($origin+'/api/desktop-agent') -Method Post -Headers @{Authorization=('Bearer '+$secret)} -ContentType 'application/json' -Body '{"protocol":1,"action":"heartbeat","state":"WAITING_LOGIN"}' -MaximumRedirection 0 -TimeoutSec 8
+  $x=Invoke-RestMethod -Uri ($origin+'/api/desktop-agent') -Method Post -Headers (Get-AgentServerHeaders $secret) -ContentType 'application/json' -Body '{"protocol":1,"action":"heartbeat","state":"WAITING_LOGIN"}' -MaximumRedirection 0 -TimeoutSec 8
   if($x.ok -ne $true){throw 'Rejected'}
   $secure=ConvertTo-SecureString -String $secret -AsPlainText -Force
   [IO.File]::WriteAllText($target,(ConvertFrom-SecureString -SecureString $secure))
@@ -331,7 +370,7 @@ $save.Add_Click({
   $inputBox.Clear()
   try{if([Windows.Forms.Clipboard]::GetText() -ceq $secret){[Windows.Forms.Clipboard]::Clear()}}catch{}
   $script:feedback='Perangkat berhasil dipasangkan.'
-  if($firstPair -and (Test-AgentSapProfileReady) -and -not(Test-Path -LiteralPath $stopFile)){
+  if(($firstPair -or $otaPins) -and (Test-AgentSapProfileReady) -and -not(Test-Path -LiteralPath $stopFile)){
    try{
     Start-Worker
     $script:feedback='Perangkat terpasang dan agent dimulai.'

@@ -7,7 +7,9 @@ function New-DesktopAgentOtaBootObservation {
   [Parameter(Mandatory)][string]$ManifestPath,
   [Parameter(Mandatory)][string]$SignaturePath,
   [Parameter(Mandatory)][string]$PublisherModulus,
-  [Parameter(Mandatory)][string]$PublisherExponent
+  [Parameter(Mandatory)][string]$PublisherExponent,
+  [ValidateSet('staging','production')][string]$ExpectedChannel='production',
+  [hashtable]$BootIdentity
  )
  $ErrorActionPreference='Stop'
  if(-not [OperatingSystem]::IsWindows()){throw 'OTA_WINDOWS_REQUIRED'}
@@ -56,7 +58,7 @@ function New-DesktopAgentOtaBootObservation {
  }finally{$rsa.Dispose()}
  # Expiry governs new activation, not observation of an already-installed release.
  $m=[Text.UTF8Encoding]::new($false,$true).GetString($manifest) | ConvertFrom-Json -AsHashtable
- if($m.schemaVersion -ne 1 -or $m.platform -cne 'windows' -or $m.architecture -cne 'x64' -or $m.channel -cne 'production' -or
+ if($m.schemaVersion -ne 1 -or $m.platform -cne 'windows' -or $m.architecture -cne 'x64' -or $m.channel -cne $ExpectedChannel -or
   $m.sequence -isnot [long] -and $m.sequence -isnot [int] -or $m.sequence -lt 1 -or $m.sequence -gt [int]::MaxValue -or
   $m.version -cnotmatch '^\d{1,5}\.\d{1,5}\.\d{1,5}(?:-[a-z0-9.-]{1,24})?$' -or $m.packageSha256 -cnotmatch '^[a-f0-9]{64}$' -or
   $m.version -cne $p.version -or $m.sequence -ne $p.sequence -or $m.packageSha256 -cne $p.packageSha256){throw 'OTA_OBSERVATION_TUPLE'}
@@ -70,6 +72,11 @@ function New-DesktopAgentOtaBootObservation {
  return {
   param($Context)
   if((Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hash){return $null}
-  @{startId=$id;sequence=$sequence;version=$version;packageSha256=$packageSha256}
+  $startId=$id
+  if($null -ne $BootIdentity){
+   if($BootIdentity.bootId -cnotmatch '^[a-f0-9-]{36}$' -or $BootIdentity.seq -ne $sequence -or $BootIdentity.digest -cne $packageSha256){return $null}
+   $startId=$BootIdentity.bootId
+  }
+  @{startId=$startId;sequence=$sequence;version=$version;packageSha256=$packageSha256}
  }.GetNewClosure()
 }

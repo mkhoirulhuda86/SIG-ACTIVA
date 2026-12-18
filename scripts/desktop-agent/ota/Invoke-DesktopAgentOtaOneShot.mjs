@@ -23,15 +23,15 @@ async function config(path){
  const p=await safePath(path,false),st=await lstat(p);if(st.size<1||st.size>MAX)fail('OTA_LOCAL_PROFILE');
  const c=JSON.parse((await readFile(p,'utf8')).replace(/^\uFEFF/,''));
  const channel=c?.ExpectedChannel;
- if(!plain(c)||channel!=='production'||c.Origin!==c.PinnedOrigin||
+ if(!plain(c)||!['production','staging'].includes(channel)||c.Origin!==c.PinnedOrigin||
   !/^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(c.Origin??'')||!id(c.DeviceId)||!(/^[a-f0-9]{32}$/.test(c.InstallId??''))||
-  typeof c.SignerKeyId!=='string'||!c.SignerKeyId.startsWith('ota-prod-'))fail('OTA_LOCAL_PROFILE');
- if(channel==='production'&&c.Origin!=='https://sigactiva.vercel.app')fail('OTA_LOCAL_ORIGIN');
+  typeof c.SignerKeyId!=='string'||!c.SignerKeyId.startsWith(channel==='production'?'ota-prod-':'ota-staging-'))fail('OTA_LOCAL_PROFILE');
+ if(channel==='production'?c.Origin!=='https://sigactiva.vercel.app':!/^https:\/\/sig-activa-[a-z0-9]{9}-hudas-projects-b6a5213c\.vercel\.app$/.test(c.Origin))fail('OTA_LOCAL_ORIGIN');
  const state=await safePath(c.Root,true),spool=await safePath(join(c.Root,'inbox'),true),ps=await safePath(c.PowerShell,false);
  const runtime=await safePath(c.RuntimeRoot,true);
  if(lower(dirname(spool))!==lower(state)||basename(ps).toLowerCase()!=='pwsh.exe'||
     lower(p)!==lower(join(state,'ota-profile.json'))||lower(here)!==lower(join(runtime,'ota'))||
-    lower(state)!==lower(join(dirname(runtime),'DesktopAgentOta-production-'+c.InstallId))||
+    lower(state)!==lower(join(dirname(runtime),'DesktopAgentOta-'+channel+'-'+c.InstallId))||
     !/^[a-f0-9]{64}$/.test(c.PowerShellSha256??'')||!(/^[a-f0-9]{64}$/.test(c.OneShotProcessSha256??''))||
     await digest(ps)!==c.PowerShellSha256)fail('OTA_LOCAL_PROFILE');
  const rsa=createPublicKey({key:{kty:'RSA',n:Buffer.from(c.PublisherModulus,'base64').toString('base64url'),e:Buffer.from(c.PublisherExponent,'base64').toString('base64url')},format:'jwk'});
@@ -91,7 +91,8 @@ async function main(){
  const spooled=[];
  try{
   const deviceToken=await host.call('readDeviceToken');
-  const transport=createDesktopAgentOtaTransport({origin:c.Origin,pinnedOrigin:c.PinnedOrigin,channel:'production',
+  const machineOidc=c.channel==='staging'?await host.call('readPreviewOidc'):undefined;
+  const transport=createDesktopAgentOtaTransport({origin:c.Origin,pinnedOrigin:c.PinnedOrigin,channel:c.channel,machineOidc,
    deviceToken,keyId:c.SignerKeyId,publicKeyPem:c.publisherPem,signBaseline:wire=>host.call('signBaseline',wire)});
   const local={
    observe:async()=>{

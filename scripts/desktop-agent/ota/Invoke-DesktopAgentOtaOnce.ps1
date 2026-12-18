@@ -16,7 +16,7 @@ function Invoke-DesktopAgentOtaOnce {
   [Parameter(Mandatory)][scriptblock]$CheckAgentHealth,[Parameter(Mandatory)][scriptblock]$FinishExactAttempt)
  $ErrorActionPreference='Stop'
  if($TargetId -eq [guid]::Empty -or $ReleaseId -eq [guid]::Empty -or $Generation -eq [guid]::Empty -or $Sequence -lt 1){throw 'OTA_ASSIGNMENT_IDENTITY'}
- if($Profile.ExpectedChannel -cne 'production' -or $Profile.Origin -cne 'https://sigactiva.vercel.app' -or
+ if(-not (Test-OtaChannelOrigin $Profile.ExpectedChannel $Profile.Origin) -or
     $Profile.PinnedOrigin -cne $Profile.Origin){throw 'OTA_SCOPE'}
  $root=[IO.Path]::GetFullPath($Profile.Root); $runtime=[IO.Path]::GetFullPath($Profile.RuntimeRoot)
  Assert-OtaLocalDirectory $root; Assert-OtaLocalDirectory $runtime
@@ -53,7 +53,7 @@ function Invoke-DesktopAgentOtaOnce {
    ManifestBytes=[IO.File]::ReadAllBytes($mf);SignatureBytes=[IO.File]::ReadAllBytes($sig)
    LocalTrustedKeyModulusBase64=$Profile.PublisherModulus;LocalTrustedKeyExponentBase64=$Profile.PublisherExponent
    ExpectedReleaseId=$ReleaseId;ExpectedSequence=$Sequence;ExpectedVersion=$Version
-   ExpectedManifestSha256=$ManifestSha256;ExpectedChannel='production'
+   ExpectedManifestSha256=$ManifestSha256;ExpectedChannel=$Profile.ExpectedChannel
    LocalPackagePath=$zip;LocalStagingRoot=$temp;LastInstalledSequence=$high
   }
   $staged=Test-DesktopAgentOtaPackage @verify

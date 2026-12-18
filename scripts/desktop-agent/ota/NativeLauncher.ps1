@@ -1,5 +1,17 @@
 # Shared Windows process adapter: one code path, pinned origin/config supplied locally.
 Set-StrictMode -Version Latest
+function Test-OtaChannelOrigin([string]$Channel,[string]$Origin) {
+ if($Channel -ceq 'production'){return $Origin -ceq 'https://sigactiva.vercel.app'}
+ return $Channel -ceq 'staging' -and $Origin -cmatch '^https://sig-activa-[a-z0-9]{9}-hudas-projects-b6a5213c\.vercel\.app$'
+}
+function Read-OtaPreviewMachineCredential([hashtable]$Config) {
+ if($Config.ExpectedChannel -cne 'staging' -or -not $Config.PreviewOidcFile){return}
+ $p=Get-OtaSafeAbsoluteFile $Config.PreviewOidcFile
+ if((Get-Item -LiteralPath $p).Length -gt 16384){throw 'OTA_PREVIEW_CREDENTIAL_SIZE'}
+ $value=([IO.File]::ReadAllText($p)).Trim()
+ if($value -cnotmatch '^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$' -or $value.Length -gt 8192){throw 'OTA_PREVIEW_CREDENTIAL'}
+ $value
+}
 function Get-OtaSafeAbsoluteFile([string]$Path){
  if(-not [IO.Path]::IsPathFullyQualified($Path) -or $Path.StartsWith('\\')){throw 'OTA_LOCAL_PATH_REQUIRED'}
  $f=Get-Item -LiteralPath $Path -ErrorAction Stop
@@ -46,9 +58,12 @@ function Start-OtaWindowsWorker {
  $profile=Get-OtaSafeAbsoluteFile $Config.SapProfile
  foreach($arg in @('-NoLogo','-NoProfile','-NonInteractive','-File',$runner,'-BaseUrl',$Config.Origin,
  '-CatalogPath',$catalog,'-TokenFile',$token,'-SapProfilePath',$profile,'-OtaStartupProbe','-OtaPinnedOrigin',$Config.PinnedOrigin,'-OtaRuntimeRoot',$Config.RuntimeRoot)){[void]$pipes.ArgumentList.Add($arg)}
+ if($Config.ExpectedChannel -ceq 'staging' -and $Config.PreviewOidcFile){
+  foreach($arg in @('-OtaPreviewOidcFile',(Get-OtaSafeAbsoluteFile $Config.PreviewOidcFile))){[void]$pipes.ArgumentList.Add($arg)}
+ }
  $stopRoot=$null;$stopPath=$null;$stopNonce=$null
  if($Config.ContainsKey('OneShotCooperativeStop') -and $Config.OneShotCooperativeStop -is [bool] -and $Config.OneShotCooperativeStop){
-  if($Config.ExpectedChannel -cne 'production' -or $Config.Origin -cne 'https://sigactiva.vercel.app'){throw 'OTA_STOP_SCOPE'}
+  if(-not (Test-OtaChannelOrigin $Config.ExpectedChannel $Config.Origin)){throw 'OTA_STOP_SCOPE'}
   $directory=Get-OtaPrivateStopDirectory $Config.Root
   $stopRoot=[IO.Path]::GetDirectoryName($directory)
   $stopNonce=[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(16)).ToLowerInvariant()

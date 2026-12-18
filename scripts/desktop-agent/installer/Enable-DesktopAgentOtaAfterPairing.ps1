@@ -19,7 +19,12 @@ $pub=Get-OtaSafeAbsoluteFile (Join-Path $seed 'publisher.pub')
 $mf=Get-OtaSafeAbsoluteFile (Join-Path $seed 'manifest.json')
 if((Get-Item -LiteralPath $mf).Length -gt 65536){throw 'OTA_SEED_SIZE'}
 $m=[IO.File]::ReadAllText($mf)|ConvertFrom-Json -AsHashtable
-if($m.channel -cne 'production'){throw 'OTA_SEED_SCOPE'}
+$pins=Read-OtaState (Get-OtaSafeAbsoluteFile (Join-Path $root 'ota-installer-pins.json'))
+if($m.channel -cne $pins.Channel -or -not (Test-OtaChannelOrigin $pins.Channel $pins.Origin)){throw 'OTA_SEED_SCOPE'}
+foreach($pair in @(@('publisher.pub','SeedPublisherSha256'),@('manifest.json','SeedManifestSha256'),@('manifest.sig','SeedSignatureSha256'),@('package.zip','SeedPackageSha256'))){
+ $asset=Get-OtaSafeAbsoluteFile (Join-Path $seed $pair[0])
+ if((Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash -ine $pins[$pair[1]]){throw 'OTA_INSTALLER_SEED_PIN'}
+}
 $rsa=[Security.Cryptography.RSA]::Create()
 try{
  $rsa.ImportFromPem([IO.File]::ReadAllText($pub))
@@ -27,15 +32,20 @@ try{
 }finally{$rsa.Dispose()}
 $pwsh=Get-OtaSafeAbsoluteFile (Join-Path $PSHOME 'pwsh.exe')
 $parent=(Split-Path -Parent $root)
-$runtimeStatus=Join-Path $parent 'DesktopAgent\status.json'
+$runtimeStatus=Join-Path $parent $(if($pins.Channel -ceq 'production'){'DesktopAgent\status.json'}else{'DesktopAgentOtaStagingStatus\status.json'})
 # Worker creates this status document on first start. Pairing must not create a fake status.
 if(-not (Test-Path -LiteralPath (Split-Path -Parent $runtimeStatus) -PathType Container)){ $null=New-Item -Path (Split-Path -Parent $runtimeStatus) -ItemType Directory }
 $privateStatus=Join-Path (Split-Path -Parent $runtimeStatus) 'status.json'
-$node=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
-$enrollment=& (Join-Path $ota 'New-DesktopAgentOtaEnrollment.ps1') -Channel production -Origin 'https://sigactiva.vercel.app' -DeviceId $DeviceId -RuntimeRoot $root -RuntimeStatusPath $privateStatus -StateParent $parent -PowerShell $pwsh -PowerShellSha256 (Get-FileHash -Algorithm SHA256 -LiteralPath $pwsh).Hash.ToLowerInvariant() -Catalog (Join-Path $root 'catalog.production.json') -PairingTokenFile (Join-Path $root 'device-token.dpapi') -SapProfile (Join-Path $root 'sap-profile.production.json') -PublisherPublicKeyPath $pub -SignerKeyId ('ota-prod-'+$fingerprint.Substring(0,24)) -SeedReleaseId ([guid]$m.releaseId)
+if($pins.NodeRelative -cnotmatch '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*/node\.exe$' -or $pins.NodeRelative.Split('/') -contains '..'){throw 'OTA_NODE_PATH'}
+$node=Get-OtaSafeAbsoluteFile (Join-Path $root $pins.NodeRelative)
+$preview=@{}
+$oidc=Join-Path $root 'ota-preview-oidc.local'
+if($pins.Channel -ceq 'staging' -and (Test-Path -LiteralPath $oidc -PathType Leaf)){$preview.PreviewOidcFile=Get-OtaSafeAbsoluteFile $oidc}
+$keyPrefix=if($pins.Channel -ceq 'production'){'ota-prod-'}else{'ota-staging-'}
+$enrollment=& (Join-Path $ota 'New-DesktopAgentOtaEnrollment.ps1') -Channel $pins.Channel -Origin $pins.Origin -DeviceId $DeviceId -RuntimeRoot $root -RuntimeStatusPath $privateStatus -StateParent $parent -PowerShell $pwsh -PowerShellSha256 (Get-FileHash -Algorithm SHA256 -LiteralPath $pwsh).Hash.ToLowerInvariant() -Catalog (Join-Path $root 'catalog.production.json') -PairingTokenFile (Join-Path $root 'device-token.dpapi') -SapProfile (Join-Path $root 'sap-profile.production.json') -PublisherPublicKeyPath $pub -SignerKeyId ($keyPrefix+$fingerprint.Substring(0,24)) -SeedReleaseId ([guid]$m.releaseId) -Node $node -NodeSha256 $pins.NodeSha256 -OneShotProcessSha256 $pins.OneShotProcessSha256 -OneShotDriverSha256 $pins.OneShotDriverSha256 @preview
 Write-OtaState $pendingMarker @{profilePath=$enrollment.ProfilePath}
-$installed=& (Join-Path $ota 'Install-DesktopAgentOta.ps1') -LocalProfilePath $enrollment.ProfilePath -SignedSeedDirectory $seed -PublisherPublicKeyPath $pub -NodeExe $node -NodeEntrypoint (Join-Path $ota 'Start-DesktopAgentOta.mjs')
-if($installed.Status -ne 'BOOTSTRAP_CONFIRMED_STARTUP_UNCHANGED'){throw 'OTA_BOOTSTRAP_NOT_CONFIRMED'}
+$installed=& (Join-Path $ota 'Install-DesktopAgentOta.ps1') -LocalProfilePath $enrollment.ProfilePath -SignedSeedDirectory $seed -PublisherPublicKeyPath $pub -NodeExe $node -NodeEntrypoint (Join-Path $ota 'Start-DesktopAgentOta.mjs') -PrepareOnly
+if($installed.Status -ne 'VERIFIED_SEED_PREPARED'){throw 'OTA_BOOTSTRAP_NOT_CONFIRMED'}
 Write-OtaState $activeMarker @{profilePath=$enrollment.ProfilePath}
 [IO.File]::Delete($pendingMarker)
 return 'ACTIVE'

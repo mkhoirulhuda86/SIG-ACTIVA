@@ -5,7 +5,7 @@ function Get-DesktopAgentOtaContext {
  param([string]$RuntimeRoot,[string]$BaseUrl,[string]$TokenFile,[string]$CatalogPath,[string]$SapProfilePath,
   [scriptblock]$Send,[scriptblock]$Observe,[scriptblock]$StartOnce)
  try {
-  if($BaseUrl -cne 'https://sigactiva.vercel.app' -or -not $Send -or -not $Observe -or -not $StartOnce){return $null}
+  if(-not $Send -or -not $Observe -or -not $StartOnce){return $null}
   . (Join-Path $PSScriptRoot 'NativeLauncher.ps1')
   $marker=Get-OtaSafeAbsoluteFile (Join-Path $RuntimeRoot 'ota-activation.json')
   if((Get-Item -LiteralPath $marker).Length -gt 2048){return $null}
@@ -17,12 +17,12 @@ function Get-DesktopAgentOtaContext {
   $profileRoot=Split-Path -Parent $profile
   $id='^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
   if($p.InstallId -cnotmatch '^[a-f0-9]{32}$' -or $p.DeviceId -cnotmatch $id -or $p.DeviceId -ceq [guid]::Empty.ToString() -or
-     $p.Origin -cne $BaseUrl -or $p.PinnedOrigin -cne $BaseUrl -or $p.ExpectedChannel -cne 'production' -or
+     $p.Origin -cne $BaseUrl -or $p.PinnedOrigin -cne $BaseUrl -or -not (Test-OtaChannelOrigin $p.ExpectedChannel $BaseUrl) -or
      $p.Root -ine $profileRoot -or $p.RuntimeRoot -ine $root -or
-     $profileRoot -ine (Join-Path (Split-Path -Parent $root) ('DesktopAgentOta-production-'+$p.InstallId)) -or
+     $profileRoot -ine (Join-Path (Split-Path -Parent $root) ('DesktopAgentOta-'+$p.ExpectedChannel+'-'+$p.InstallId)) -or
      [IO.Path]::GetFileName($profile) -cne 'ota-profile.json' -or
-     $p.DeviceCngKeyName -cne ('SIGActiva-OTA-production-'+$p.InstallId) -or
-     $p.SignerKeyId -cnotmatch '^ota-prod-[a-f0-9]{24}$'){return $null}
+     $p.DeviceCngKeyName -cne ('SIGActiva-OTA-'+$p.ExpectedChannel+'-'+$p.InstallId) -or
+     $p.SignerKeyId -cnotmatch $(if($p.ExpectedChannel -ceq 'production'){'^ota-prod-[a-f0-9]{24}$'}else{'^ota-staging-[a-f0-9]{24}$'})){return $null}
   foreach($pair in @(@($p.PairingTokenFile,$TokenFile),@($p.Catalog,$CatalogPath),@($p.SapProfile,$SapProfilePath))){
    if((Get-OtaSafeAbsoluteFile $pair[0]) -ine (Get-OtaSafeAbsoluteFile $pair[1])){return $null}
   }
@@ -35,12 +35,56 @@ function Get-DesktopAgentOtaField($Object,[string]$Name){
  $property=$Object.PSObject.Properties[$Name]
  if($null -ne $property){return $property.Value}
 }
+# Returns true while an exact local recovery record exists. Do not claim a
+# new update while the old outcome is unresolved; no activation is invoked here.
+function Resume-DesktopAgentOtaReceipt([hashtable]$Context){
+ $p=$Context.Profile
+ if(-not $p -or -not $p['Root'] -or $p['InstallId'] -cnotmatch '^[a-f0-9]{32}$'){return $true}
+ $path=Join-Path $p.Root 'supervisor-journal.json'
+ if(-not [IO.File]::Exists($path)){return $false}
+ $guard=[Threading.Mutex]::new($false,('Local\SIGActiva-OtaOnce-'+$p.InstallId))
+ $held=$false
+ try{
+  try{$held=$guard.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
+  if(-not $held){return $true}
+  if(-not [IO.File]::Exists($path)){return $false}
+  $path=Get-OtaSafeAbsoluteFile $path
+  if((Get-Item -LiteralPath $path).Length -gt 65536){return $true}
+  $j=[IO.File]::ReadAllText($path)|ConvertFrom-Json -AsHashtable -Depth 10
+  if($j.phase -cne 'RESULT'){return $true}
+  $r=$j.result;$m=$j.prepared;$after=$r.observed
+  $id='^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
+  if($r.status -cnotin 'HEALTHY','ROLLED_BACK' -or $after.healthy -ne $true -or
+     $r.proof -cnotmatch '^[A-Za-z0-9_-]{86}$' -or $j.restartNonce -cnotmatch '^[a-f0-9]{64}$' -or
+     $m.targetId -cnotmatch $id -or $m.generation -cnotmatch $id -or
+     $after.startId -cnotmatch $id -or $after.startId -ceq $j.before.startId -or
+     $m.attempt -lt 1 -or $after.sequence -lt 1 -or $after.packageSha256 -cnotmatch '^[a-f0-9]{64}$'){return $true}
+  $expected=if($r.status -ceq 'HEALTHY'){$m}else{$j.before}
+  $current=& $Context.Observe $Context
+  # The recorded proof is bound to the original completed launch. The new
+  # observation only confirms that the same signed version is still active.
+  if($current.healthy -ne $true){return $true}
+  foreach($k in 'sequence','version','packageSha256'){
+   if($after[$k] -cne $expected[$k] -or $current[$k] -cne $after[$k]){return $true}
+  }
+  $outcome=if($r.status -ceq 'HEALTHY'){'SUCCEEDED'}else{'ROLLED_BACK'}
+  $reply=& $Context.Send '/api/desktop-agent/ota' @{
+   protocol=1;action='finish';targetId=$m.targetId;generation=$m.generation;attempt=$m.attempt;
+   restartNonce=$j.restartNonce;outcome=$outcome;healthy=$true;startId=$after.startId;
+   sequence=$after.sequence;packageSha256=$after.packageSha256;proof=$r.proof
+  }
+  if((Get-DesktopAgentOtaField $reply 'status') -ceq $outcome){[IO.File]::Delete($path)}
+  return $true
+ }catch{return $true}
+ finally{if($held){$guard.ReleaseMutex()};$guard.Dispose()}
+}
 function Invoke-DesktopAgentOtaHeartbeat {
  [CmdletBinding()]
  param([hashtable]$Context,$Heartbeat,[string]$State)
  if(-not $Context -or $State -cnotin 'READY','WAITING_LOGIN' -or (Get-DesktopAgentOtaField $Heartbeat 'ok') -ne $true){return}
  $p=$Context.Profile
  if((Get-DesktopAgentOtaField $Heartbeat 'deviceId') -cne $p.DeviceId){return}
+ if(Resume-DesktopAgentOtaReceipt $Context){return 'RECOVERY_PENDING'}
  $hint=Get-DesktopAgentOtaField $Heartbeat 'ota'
  $id='^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
  try{
@@ -67,7 +111,7 @@ function Invoke-DesktopAgentOtaHeartbeat {
      $challenge=& $Context.Send '/api/desktop-agent/ota/enroll' ($seed+@{action='challenge'})
      $challengeNonce=Get-DesktopAgentOtaField $challenge 'nonce'
      if((Get-DesktopAgentOtaField $challenge 'status') -ceq 'ALREADY_ENROLLED' -or $challengeNonce -cnotmatch '^[A-Za-z0-9_-]{43}$'){return}
-     $message=@('sigactiva-ota-paired-enrollment-v1',$p.DeviceId,'production',$p.SeedReleaseId,[long]$obs.sequence,$obs.packageSha256,$obs.startId,$fingerprint,$challengeNonce)
+     $message=@('sigactiva-ota-paired-enrollment-v1',$p.DeviceId,$p.ExpectedChannel,$p.SeedReleaseId,[long]$obs.sequence,$obs.packageSha256,$obs.startId,$fingerprint,$challengeNonce)
      $sig=$key.SignData([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $message -Compress)),[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.DSASignatureFormat]::IeeeP1363FixedFieldConcatenation)
      $null=& $Context.Send '/api/desktop-agent/ota/enroll' ($seed+@{action='confirm';nonce=$challengeNonce;proof=(&$b64 $sig)})
      return

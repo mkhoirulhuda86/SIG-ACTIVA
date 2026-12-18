@@ -13,7 +13,8 @@ param(
  [string]$OtaPinnedOrigin,
  [string]$OtaRuntimeRoot,
  [string]$OtaStopRequestPath,
- [string]$OtaStopNonce
+ [string]$OtaStopNonce,
+ [string]$OtaPreviewOidcFile
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -22,9 +23,11 @@ $uri=[Uri]$BaseUrl
 if($uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -ne '/') { throw 'Use the exact approved HTTPS application origin, without path or query.' }
 $endpoint=$uri.GetLeftPart([UriPartial]::Authority)+'/api/desktop-agent'
 $agentRuntimeRoot=$PSScriptRoot
+$otaStaging=$false
 $otaProofSent=$false
 $otaInput=$null
-if(-not $OtaStartupProbe -and ($OtaPinnedOrigin -or $OtaRuntimeRoot -or $OtaStopRequestPath -or $OtaStopNonce)){throw 'OTA_PROBE_SCOPE'}
+$otaBootIdentity=@{bootId=$null;seq=$null;digest=$null}
+if(-not $OtaStartupProbe -and ($OtaPinnedOrigin -or $OtaRuntimeRoot -or $OtaStopRequestPath -or $OtaStopNonce -or $OtaPreviewOidcFile)){throw 'OTA_PROBE_SCOPE'}
 if($OtaStartupProbe){
  if($Once -or $SaveToken -or -not $TokenFile -or -not $OtaPinnedOrigin -or
     $uri.GetLeftPart([UriPartial]::Authority) -cne $OtaPinnedOrigin -or
@@ -33,7 +36,8 @@ if($OtaStartupProbe){
  $runtime=Get-Item -LiteralPath $OtaRuntimeRoot -ErrorAction Stop
  if(-not $runtime.PSIsContainer -or ($runtime.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'OTA_RUNTIME_ROOT'}
  $agentRuntimeRoot=$runtime.FullName
- $proofHelper=Get-Item -LiteralPath (Join-Path $PSScriptRoot 'Publish-OtaWorkerStartupProof.ps1') -ErrorAction Stop
+ $otaStaging=$uri.GetLeftPart([UriPartial]::Authority) -cmatch '^https://sig-activa-[a-z0-9]{9}-hudas-projects-b6a5213c\.vercel\.app$'
+ $proofHelper=Get-Item -LiteralPath (Join-Path $agentRuntimeRoot 'ota\Publish-OtaWorkerStartupProof.ps1') -ErrorAction Stop
  if($proofHelper.PSIsContainer -or ($proofHelper.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'OTA_PROBE_SOURCE'}
  . $proofHelper.FullName
  $otaInput=[IO.StreamReader]::new([Console]::OpenStandardInput())
@@ -84,7 +88,7 @@ $tbEntry=$catalog.handlers.PSObject.Properties['COST_TB_EXTRACT']
 $tbCapable=$false
 $tbCompactCapable=$false
 $tbCompanyCodes=@()
-if($null -ne $tbEntry){
+if(-not $otaStaging -and $null -ne $tbEntry){
  $tbConfig=$tbEntry.Value
  try {
  if($tbConfig.productionOrigin -cne $uri.AbsoluteUri -or $uri.AbsoluteUri -cne 'https://sigactiva.vercel.app/' -or $PreviewBypassFile -or -not $TokenFile -or -not $SapProfilePath){
@@ -137,6 +141,10 @@ function Reveal([Security.SecureString]$s){
 $token=Reveal $secure
 if($token -cnotmatch '^[a-f0-9]{64}$'){throw 'Invalid token format.'}
 $headers=@{Authorization=('Bearer '+$token)}
+if($OtaPreviewOidcFile){
+ . (Join-Path $agentRuntimeRoot 'ota\NativeLauncher.ps1')
+ if($PreviewBypassFile -or -not (Test-OtaChannelOrigin 'staging' ($uri.GetLeftPart([UriPartial]::Authority)))){throw 'OTA_PREVIEW_SCOPE'}
+}
 if($PreviewBypassFile){
  # Optional Vercel protection bypass, provided by authorized deployment owner.
  # Local DPAPI-encrypted SecureString file, never Git or command line secret.
@@ -150,6 +158,9 @@ function Send-Request($payload){
  $payload.tbRevisionCapable=$tbCompactCapable
  if($tbCapable){$payload.tbCapable=$true;$payload.tbCompanyCode='7000';$payload.tbCompanyCodes=@($tbCompanyCodes)}
  $json=ConvertTo-Json -InputObject $payload -Depth 15 -Compress
+ if($OtaPreviewOidcFile){
+  $headers['x-vercel-trusted-oidc-idp-token']=Read-OtaPreviewMachineCredential @{ExpectedChannel='staging';PreviewOidcFile=$OtaPreviewOidcFile}
+ }
  Invoke-RestMethod -Method Post -Uri $endpoint -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 15 -MaximumRedirection 0
 }
 function Send-Result($payload){
@@ -159,13 +170,13 @@ function Send-Result($payload){
  }
 }
 
-$workRoot=Join-Path $env:LOCALAPPDATA 'SIGActiva\DesktopAgent'
+$workRoot=Join-Path $env:LOCALAPPDATA $(if($otaStaging){'SIGActiva\DesktopAgentOtaStagingStatus'}else{'SIGActiva\DesktopAgent'})
 $null=New-Item -Path $workRoot -ItemType Directory -Force
 $statusPath=Join-Path $workRoot 'status.json'
 # OTA is optional and only uses the local, installer-supplied handler. It never starts at logon.
 $otaContext=$null
 if(-not $Once -and -not $SaveToken -and -not $PreviewBypassFile -and $TokenFile -and
-   $uri.AbsoluteUri -ceq 'https://sigactiva.vercel.app/'){
+   ($uri.AbsoluteUri -ceq 'https://sigactiva.vercel.app/' -or $OtaStartupProbe)){
  try{
   $otaParent=Get-Item -LiteralPath (Join-Path $agentRuntimeRoot 'ota') -ErrorAction SilentlyContinue
   if($otaParent -and $otaParent.PSIsContainer -and -not ($otaParent.Attributes -band [IO.FileAttributes]::ReparsePoint)){
@@ -175,7 +186,7 @@ if(-not $Once -and -not $SaveToken -and -not $PreviewBypassFile -and $TokenFile 
     if($otaHost -and -not $otaHost.PSIsContainer -and -not ($otaHost.Attributes -band [IO.FileAttributes]::ReparsePoint)){
      . $otaHelper.FullName
      . $otaHost.FullName
-     $adapters=Get-DesktopAgentOtaHandoffAdapters -RuntimeRoot $agentRuntimeRoot -RunnerPath $PSCommandPath -BaseUrl $uri.AbsoluteUri -TokenFile $TokenFile -CatalogPath $CatalogPath -SapProfilePath $SapProfilePath
+     $adapters=Get-DesktopAgentOtaHandoffAdapters -RuntimeRoot $agentRuntimeRoot -RunnerPath $PSCommandPath -BaseUrl $uri.AbsoluteUri -TokenFile $TokenFile -CatalogPath $CatalogPath -SapProfilePath $SapProfilePath -BootIdentity $(if($OtaStartupProbe){$otaBootIdentity})
      if($adapters -is [System.Collections.IDictionary] -and $adapters['Send'] -is [scriptblock] -and $adapters['Observe'] -is [scriptblock] -and $adapters['StartOnce'] -is [scriptblock]){
       $otaContext=Get-DesktopAgentOtaContext -RuntimeRoot $agentRuntimeRoot -BaseUrl ($uri.GetLeftPart([UriPartial]::Authority)) -TokenFile $TokenFile -CatalogPath $CatalogPath -SapProfilePath $SapProfilePath -Send $adapters['Send'] -Observe $adapters['Observe'] -StartOnce $adapters['StartOnce']
      }
@@ -282,24 +293,27 @@ try{
   if((Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')) -or (Test-OtaReplacementStop)){break}
   $job=$null
   try{
-   $state=Get-SapReadiness
+   # The isolated OTA pilot must never invoke SAP or claim finance work.
+   $state=if($otaStaging){'READY'}else{Get-SapReadiness}
    $ping=Heartbeat $state
    if((Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')) -or (Test-OtaReplacementStop)){break}
    if($OtaStartupProbe -and -not $otaProofSent){
-    $otaProofSent=Publish-OtaWorkerStartupProof -Enabled $true -OwnsWorkerMutex $owns -AcceptedHeartbeat $ping -State $state -ContactUtc $script:lastContact -InputPipe $otaInput -OutputPipe ([Console]::Out)
+    $otaProofSent=Publish-OtaWorkerStartupProof -Enabled $true -OwnsWorkerMutex $owns -AcceptedHeartbeat $ping -State $state -ContactUtc $script:lastContact -InputPipe $otaInput -OutputPipe ([Console]::Out) -BootIdentity $otaBootIdentity
     if(-not $otaProofSent){throw 'OTA_PROBE_NOT_READY'}
    }
    # This is the only OTA handoff point: no job has been claimed and the worker still owns its mutex.
    $otaHint=$ping.PSObject.Properties['ota']
-   if($null -ne $otaContext -and $state -cin @('READY','WAITING_LOGIN') -and $null -ne $otaHint -and $null -ne $otaHint.Value){
+   $handoff=$null
+   if($null -ne $otaContext -and $state -cin @('READY','WAITING_LOGIN')){
     try{
      $handoff=Invoke-DesktopAgentOtaHeartbeat -Context $otaContext -Heartbeat $ping -State $state
-     $assignment=$otaHint.Value.PSObject.Properties['assigned']
+     $assignment=if($null -ne $otaHint -and $null -ne $otaHint.Value){$otaHint.Value.PSObject.Properties['assigned']}
      if($assignment -and $assignment.Value -is [bool] -and $assignment.Value -and
         $handoff -is [string] -and $handoff -ceq 'HANDOFF_ACCEPTED'){break}
     }catch{Write-Warning 'OTA handoff not confirmed; desktop worker continues.'}
    }
    if(Test-OtaReplacementStop){break}
+   if(-not $otaStaging -and $handoff -cne 'RECOVERY_PENDING'){
    $loginCommand=$ping.PSObject.Properties['hasSapLoginCommand']
    if($state -eq 'WAITING_LOGIN' -and $loginCommand -and $loginCommand.Value -is [bool] -and $loginCommand.Value -and
       $null -ne $profile -and $null -ne (Get-RemoteSapLoginConfig)){
@@ -507,6 +521,7 @@ try{
      Write-Host "Job $($job.id): $($ack.status)"
      $null=Heartbeat (Get-SapReadiness)
     }
+   }
    }
   }catch{
    if($OtaStartupProbe -and -not $otaProofSent){throw}

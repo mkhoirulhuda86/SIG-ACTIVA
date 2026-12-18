@@ -44,7 +44,7 @@ foreach($pin in 'OneShotProcessSha256','Node','NodeSha256','OneShotDriverSha256'
 }
 if($pinCount -ne 0 -and $pinCount -ne 4){throw 'OTA_ONESHOT_PIN_INCOMPLETE'}
 if($pinCount -eq 4){
- if(-not $isProd -or $OneShotProcessSha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'OTA_ONESHOT_PIN_SCOPE'}
+ if($OneShotProcessSha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'OTA_ONESHOT_PIN_SCOPE'}
  $otaDirectory=Join-Path $runtime 'ota'
  Assert-OtaLocalDirectory $otaDirectory
  $oneShot=Get-OtaSafeAbsoluteFile (Join-Path $otaDirectory 'Invoke-DesktopAgentOtaOneShotProcess.ps1')
@@ -61,7 +61,7 @@ if(Test-Path -LiteralPath $RuntimeStatusPath -PathType Leaf){
 }else{
  if(-not [IO.Path]::IsPathFullyQualified($RuntimeStatusPath) -or [IO.Path]::GetFileName($RuntimeStatusPath) -cne 'status.json'){throw 'OTA_STATUS_PATH'}
  $statusDir=Split-Path -Parent $RuntimeStatusPath
- $expectedStatusDir=Join-Path (Split-Path -Parent $runtime) 'DesktopAgent'
+ $expectedStatusDir=Join-Path (Split-Path -Parent $runtime) $(if($isProd){'DesktopAgent'}else{'DesktopAgentOtaStagingStatus'})
  Assert-OtaLocalDirectory $statusDir
  if((Get-Item -LiteralPath $statusDir).FullName -ine $expectedStatusDir){throw 'OTA_STATUS_PATH'}
  $status=$RuntimeStatusPath

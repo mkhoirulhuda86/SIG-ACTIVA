@@ -97,9 +97,12 @@ def main():
  keys=a.add_mutually_exclusive_group(required=True)
  keys.add_argument("--key",type=pathlib.Path);keys.add_argument("--cng-key-name")
  a.add_argument("--commit",required=True);a.add_argument("--channel",required=True,choices=("staging","production"))
+ a.add_argument("--origin",required=True)
  a.add_argument("--version",required=True);a.add_argument("--sequence",type=int,required=True)
  x=a.parse_args()
  if not re.fullmatch(r"[a-f0-9]{40}",x.commit) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",x.version) or not 1<=x.sequence<=2147483647: raise ValueError("invalid release metadata")
+ if (x.channel=="production" and x.origin!="https://sigactiva.vercel.app") or (x.channel=="staging" and not re.fullmatch(r"https://sig-activa-[a-z0-9]{9}-hudas-projects-b6a5213c\.vercel\.app",x.origin)):
+  raise ValueError("exact environment origin required")
  artifacts=source_tree(x.repo,x.commit)
  lock=json.loads(x.lock.read_text(encoding="utf8"))
  if not isinstance(lock,list) or not 1<=len(lock)<=4000: raise ValueError("invalid reviewed input lock")
@@ -115,10 +118,13 @@ def main():
   hits=[n for n in artifacts if n.startswith(prefix) and n.rsplit("/",1)[-1]==leaf]
   if len(hits)!=1: raise ValueError("missing or ambiguous approved asset group: "+group)
  src=x.installer_source.resolve(strict=True)
- for helper in ("Start-AtLogon.vbs","Start-AtLogon.ps1","Use-SignedRuntimeEnvironment.ps1","Complete-DesktopAgentSapProfile.ps1"):
+ for helper in ("Start-AtLogon.vbs","Start-AtLogon.ps1","Use-SignedRuntimeEnvironment.ps1","Complete-DesktopAgentSapProfile.ps1","Enable-DesktopAgentOtaAfterPairing.ps1"):
   artifacts[helper]=source_file(src,helper)
  required_seed={"ota-bootstrap/manifest.json","ota-bootstrap/manifest.sig","ota-bootstrap/package.zip","ota-bootstrap/publisher.pub"}
  if not required_seed.issubset(artifacts): raise ValueError("approved signed OTA seed missing; do not distribute a reduced-feature installer")
+ seed=json.loads(artifacts["ota-bootstrap/manifest.json"])
+ if seed.get("channel")!=x.channel or seed.get("packageSha256")!=sha(artifacts["ota-bootstrap/package.zip"]):
+  raise ValueError("seed channel/digest differs from this installer")
  artifacts["deployment-defaults.json"]=config(x.defaults.read_bytes(),artifacts)
  seen=set(); entries=[];total=0
  if x.cng_key_name:
@@ -154,7 +160,7 @@ def main():
     z.writestr(info,b);entries.append(dict(path=n,bytes=len(b),sha256=sha(b)))
   if package.stat().st_size>CAP: raise ValueError("install ZIP size limit exceeded")
   now=dt.datetime.now(dt.timezone.utc);iso=lambda t:t.replace(microsecond=0).isoformat().replace("+00:00","Z")
-  doc=dict(schemaVersion=1,platform="windows",architecture="x64",channel=x.channel,purpose="desktop-agent-install",releaseId=str(uuid.uuid4()),version=x.version,sequence=x.sequence,notBefore=iso(now-dt.timedelta(minutes=2)),expiresAt=iso(now+dt.timedelta(hours=48)),packageSha256=sha(package.read_bytes()),packageBytes=package.stat().st_size,files=entries)
+  doc=dict(schemaVersion=1,platform="windows",architecture="x64",channel=x.channel,origin=x.origin,purpose="desktop-agent-install",releaseId=str(uuid.uuid4()),version=x.version,sequence=x.sequence,notBefore=iso(now-dt.timedelta(minutes=2)),expiresAt=iso(now+dt.timedelta(hours=48)),packageSha256=sha(package.read_bytes()),packageBytes=package.stat().st_size,files=entries)
   raw=jsonbytes(doc)
   (bundle/"manifest.json").write_bytes(raw)
   if x.cng_key_name:
@@ -166,7 +172,7 @@ def main():
   for name in ("Install-SIG-Activa.bat","Install-SIG-Activa.ps1"):
    b=source_file(src,name)
    if name=="Install-SIG-Activa.ps1":
-    pins={"__SIG_INSTALL_CHANNEL__":x.channel,"__SIG_INSTALL_RSA_MODULUS_B64__":mod,"__SIG_INSTALL_RSA_EXPONENT_B64__":exp,"__SIG_INSTALL_ORIGIN__":"https://sigactiva.vercel.app"}
+    pins={"__SIG_INSTALL_CHANNEL__":x.channel,"__SIG_INSTALL_RSA_MODULUS_B64__":mod,"__SIG_INSTALL_RSA_EXPONENT_B64__":exp,"__SIG_INSTALL_ORIGIN__":x.origin}
     for placeholder,value in pins.items():
      marker=placeholder.encode("ascii")
      if b.count(marker)!=1: raise ValueError("bootstrap must have one exact pin placeholder: "+placeholder)

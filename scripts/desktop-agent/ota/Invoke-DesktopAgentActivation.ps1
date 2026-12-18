@@ -154,16 +154,14 @@ function Invoke-DesktopAgentOtaActivation {
         $argsForVerifier.LastInstalledSequence=$highWater
         $argsForVerifier.LocalStagingRoot=$slots
         $argsForVerifier.Remove('Now')
-        $retain=$argsForVerifier.ExpectedChannel -ceq 'production'
-        if ($retain) {
-            $argsForVerifier.ManifestBytes=([byte[]]$argsForVerifier.ManifestBytes).Clone()
-            $argsForVerifier.SignatureBytes=([byte[]]$argsForVerifier.SignatureBytes).Clone()
-        }
+        # Both channels must retain the identical evidence needed for verified logon.
+        $argsForVerifier.ManifestBytes=([byte[]]$argsForVerifier.ManifestBytes).Clone()
+        $argsForVerifier.SignatureBytes=([byte[]]$argsForVerifier.SignatureBytes).Clone()
         $verified=Test-DesktopAgentOtaPackage @argsForVerifier
         if ($verified.status -cne 'STAGED') { throw 'RELEASE_NOT_STAGED' }
         $next=@{slot=[IO.Path]::GetFileName($verified.path);version=$verified.version;sequence=$verified.sequence;manifestSha256=$verified.manifestSha256;packageSha256=$verified.PackageSha256;runnerSha256=$verified.RunnerSha256}
         Assert-OtaSlotIdentity $next $slots
-        if ($retain) { Save-OtaVerifiedManifest $root $next.manifestSha256 $argsForVerifier.ManifestBytes $argsForVerifier.SignatureBytes }
+        Save-OtaVerifiedManifest $root $next.manifestSha256 $argsForVerifier.ManifestBytes $argsForVerifier.SignatureBytes
         $plan=@{status='SWITCHING';previous=$current;next=$next;highWater=$next.sequence}
         Write-OtaState $journal $plan
         try {

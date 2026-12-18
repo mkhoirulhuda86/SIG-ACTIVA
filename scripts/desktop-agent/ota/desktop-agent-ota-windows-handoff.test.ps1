@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $SourceRoot 'Invoke-DesktopAgentOtaOnce.ps1')
 . (Join-Path $SourceRoot 'Invoke-DesktopAgentOtaHeartbeat.ps1')
 function Check([bool]$Ok,[string]$Why){if(-not $Ok){throw "Assertion failed: $Why"}}
-function Run-Fixture([string]$Scenario) {
+function Run-Fixture([string]$Scenario,[string]$Channel) {
  $fs=Join-Path ([IO.Path]::GetTempPath()) ('sig-ota-fixture-'+[guid]::NewGuid().ToString('N'))
  $ota=Join-Path $fs 'ota'; $runtime=Join-Path $fs 'runtime'
  $spool='c'*32;$old='a'*32;$new='b'*32
@@ -15,19 +15,21 @@ function Run-Fixture([string]$Scenario) {
   $oldHash=(Get-FileHash -LiteralPath $token -Algorithm SHA256).Hash
   $cur=@{slot=$old;version='1.0.0';sequence=[long]1;manifestSha256='a'*64;packageSha256='a'*64;runnerSha256='a'*64}
   Write-OtaState (Join-Path $ota 'current.json') $cur
-  $profile=@{Root=$ota;RuntimeRoot=$runtime;ExpectedChannel='production';Origin='https://sigactiva.vercel.app';PinnedOrigin='https://sigactiva.vercel.app';PairingTokenFile=$token;SapProfile=$sap;PublisherModulus='fixture';PublisherExponent='fixture'}
+  $origin=if($Channel -ceq 'production'){'https://sigactiva.vercel.app'}else{'https://sig-activa-a1b2c3d4e-hudas-projects-b6a5213c.vercel.app'}
+  $profile=@{Root=$ota;RuntimeRoot=$runtime;ExpectedChannel=$Channel;Origin=$origin;PinnedOrigin=$origin;PairingTokenFile=$token;SapProfile=$sap;PublisherModulus='fixture';PublisherExponent='fixture'}
   $release=[guid]::NewGuid();$generation=[guid]::NewGuid();$target=[guid]::NewGuid()
   [IO.File]::WriteAllBytes("$ota/inbox/$spool.zip",[byte[]](1))
-  [IO.File]::WriteAllBytes("$ota/inbox/$spool.manifest.sig",[byte[]](2))
+  [IO.File]::WriteAllBytes("$ota/inbox/$spool.manifest.sig",[byte[]]::new(384))
   [IO.File]::WriteAllText("$ota/inbox/$spool.manifest.json",'{}')
+  $manifestDigest=(Get-FileHash -LiteralPath "$ota/inbox/$spool.manifest.json" -Algorithm SHA256).Hash.ToLowerInvariant()
   $events=[Collections.Generic.List[string]]::new()
   function Test-DesktopAgentOtaPackage {
     $events.Add('verify')
     if($Scenario -eq 'untrusted'){throw 'TEST_UNTRUSTED_PACKAGE'}
-    @{status='STAGED';path="$ota/slots/$new";version='1.0.1';sequence=[long]2;manifestSha256='b'*64;PackageSha256='b'*64;RunnerSha256='b'*64;releaseId=$release.ToString()}
+    @{status='STAGED';path="$ota/slots/$new";version='1.0.1';sequence=[long]2;manifestSha256=$manifestDigest;PackageSha256='b'*64;RunnerSha256='b'*64;releaseId=$release.ToString()}
   }
   $argsOnce=@{
-   Profile=$profile;TargetId=$target;ReleaseId=$release;Generation=$generation;Sequence=[long]2;Version='1.0.1';SpoolId=$spool;ManifestSha256='b'*64
+   Profile=$profile;TargetId=$target;ReleaseId=$release;Generation=$generation;Sequence=[long]2;Version='1.0.1';SpoolId=$spool;ManifestSha256=$manifestDigest
    ReserveLocalIdle={param($assignment)$events.Add('reserve');[IO.MemoryStream]::new()}
    ConfirmServerArm={param($assignment,$current)$events.Add('arm');$Scenario -ne 'denied'}
    StopLocal={param($assignment)$events.Add('stop');$true}
@@ -56,6 +58,7 @@ function Run-Fixture([string]$Scenario) {
    Check (($Scenario -eq 'denied') -eq $events.Contains('arm')) 'untrusted input never asks for arm'
   }else{
    Check (($events.IndexOf('verify') -lt $events.IndexOf('arm')) -and ($events.IndexOf('arm') -lt $events.IndexOf('stop'))) 'verify -> arm -> cooperative stop'
+   Check (Test-Path -LiteralPath (Join-Path $ota "verified-manifests/$manifestDigest/manifest.sig")) 'verified sidecar persists in this channel'
    Check ($events.Contains('check-1.0.1')) 'replacement receives health check'
    if($Scenario -eq 'rollback'){
     Check ($state.slot -ceq $old) 'failed health restores previous slot'
@@ -64,12 +67,12 @@ function Run-Fixture([string]$Scenario) {
     Check ($state.slot -ceq $new) 'healthy replacement becomes current'
    }
   }
-  "PASS: $Scenario"
+  "PASS: $Channel / $Scenario"
  } finally { [IO.Directory]::Delete($fs,$true) }
 }
 $id=[guid]::NewGuid().ToString()
 $observations=[Collections.Generic.List[string]]::new()
-$ctx=@{Profile=@{DeviceId=$id};Observe=({param($context)$observations.Add('observe')}).GetNewClosure();StartOnce=({param($context,$target,$release)$observations.Add('launch')}).GetNewClosure()}
+$ctx=@{Profile=@{DeviceId=$id;Root=(Join-Path ([IO.Path]::GetTempPath()) ('unused-ota-'+[guid]::NewGuid().ToString('N')));InstallId=[guid]::NewGuid().ToString('N')};Observe=({param($context)$observations.Add('observe')}).GetNewClosure();StartOnce=({param($context,$target,$release)$observations.Add('launch')}).GetNewClosure()}
 foreach($reply in @(
  @{ok=$true;deviceId=$id},
  @{ok=$true;deviceId=$id;ota=@{protocol=1;baseline='READY';assigned=$false}},
@@ -81,5 +84,5 @@ foreach($reply in @(
 }
 Check ($observations.Count -eq 0) 'unassigned or invalid hints never trigger local updater'
 'PASS: absent, invalid, and foreign assignment'
-foreach($case in 'untrusted','denied','healthy','rollback'){Run-Fixture $case}
+foreach($channel in 'staging','production'){foreach($case in 'untrusted','denied','healthy','rollback'){Run-Fixture $case $channel}}
 

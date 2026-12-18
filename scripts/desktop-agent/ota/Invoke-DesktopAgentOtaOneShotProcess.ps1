@@ -31,9 +31,9 @@ $runtime=[IO.Path]::GetFullPath($cfg.RuntimeRoot)
 $slots=Join-Path $root 'slots'
 $inbox=Join-Path $root 'inbox'
 foreach($d in @($root,$runtime,$slots,$inbox)){Assert-OtaLocalDirectory $d}
-if($cfg.Origin -cne 'https://sigactiva.vercel.app' -or $cfg.PinnedOrigin -cne $cfg.Origin -or
-   $cfg.ExpectedChannel -cne 'production' -or $cfg.InstallId -cnotmatch '^[a-f0-9]{32}$' -or
-   $root -ine (Join-Path ([IO.Path]::GetDirectoryName($runtime)) ('DesktopAgentOta-production-'+$cfg.InstallId)) -or
+if(-not (Test-OtaChannelOrigin $cfg.ExpectedChannel $cfg.Origin) -or $cfg.PinnedOrigin -cne $cfg.Origin -or
+    $cfg.InstallId -cnotmatch '^[a-f0-9]{32}$' -or
+   $root -ine (Join-Path ([IO.Path]::GetDirectoryName($runtime)) ('DesktopAgentOta-'+$cfg.ExpectedChannel+'-'+$cfg.InstallId)) -or
    $pf -ine (Join-Path $root 'ota-profile.json') -or $PSScriptRoot -ine (Join-Path $runtime 'ota')){
  throw 'OTA_PROFILE_SCOPE'
 }
@@ -86,6 +86,7 @@ try{
    $id=$x.id;$a=$x.args
    if($id -cnotmatch '^[a-f0-9-]{36}$'){throw 'OTA_RPC_ID'}
    switch -CaseSensitive ($x.action){
+    'readPreviewOidc' {$v=Read-OtaPreviewMachineCredential $cfg}
     'readDeviceToken' {
      $p=Get-OtaSafeAbsoluteFile $cfg.PairingTokenFile
      if((Get-Item -LiteralPath $p).Length -gt 8192){throw 'OTA_TOKEN_SIZE'}
@@ -130,7 +131,7 @@ try{
       LocalTrustedKeyModulusBase64=$cfg.PublisherModulus;LocalTrustedKeyExponentBase64=$cfg.PublisherExponent
       ExpectedReleaseId=$ReleaseId;ExpectedSequence=[long]$m.sequence;ExpectedVersion=$m.version
       ExpectedManifestSha256=$m.manifestSha256;LocalPackagePath=$zip;LocalStagingRoot=$slots
-      LastInstalledSequence=$highest;ExpectedChannel='production'}
+      LastInstalledSequence=$highest;ExpectedChannel=$cfg.ExpectedChannel}
      $result=Test-DesktopAgentOtaPackage @verify
      if($result.status -cne 'STAGED'){throw 'OTA_STAGE_UNVERIFIED'}
      try{Save-OtaVerifiedManifest $root $verify.ExpectedManifestSha256 $verify.ManifestBytes $verify.SignatureBytes}finally{
@@ -191,6 +192,14 @@ try{
      $r=Invoke-DesktopAgentOtaActivation -LocalStateRoot $root -PackageVerifierArguments $stage.Args -AcquireLocalIdleReservation { [IO.MemoryStream]::new() } -StopLocal $stop -LaunchLocal $launch -CheckLocal $bridge.CheckLocal
      $observed=$bridge.Receipt.Observation
      $v=@{status=$r.status;observed=$observed;proof=$bridge.Receipt.Proof}
+     # Persist the worker-signed receipt before returning over the child pipe.
+     # A successor can finish the same attempt without repeating activation.
+     if($r.status -cin 'HEALTHY','ROLLED_BACK' -and $observed.healthy -eq $true -and
+        $v.proof -cmatch '^[A-Za-z0-9_-]{86}$'){
+      $arm.phase='RESULT'
+      $arm.result=$v
+      Write-OtaState $journal $arm
+     }
     }
     # An interrupted, armed attempt requires explicit recovery. Never replay execution.
     'recover' {$v=@{status='RECOVERY_REQUIRED'}}
