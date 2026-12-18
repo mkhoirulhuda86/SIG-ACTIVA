@@ -1,0 +1,19 @@
+name: OTA adoption preflight
+on:
+  pull_request:
+    paths:
+      - scripts/desktop-agent/ota-adoption-preflight.py
+      - scripts/desktop-agent/ota-adoption-preflight.test.py
+      - scripts/desktop-agent/ota-release.py
+      - .github/workflows/ota-adoption-preflight.yml
+permissions:
+  contents: read
+jobs:
+  offline-preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 scripts/desktop-agent/ota-adoption-preflight.test.py -v
