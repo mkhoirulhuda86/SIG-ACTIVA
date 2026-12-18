@@ -1,7 +1,7 @@
 #Requires -Version 7.2
 # Start only the signed current worker. This path never claims an OTA assignment.
 . (Join-Path $PSScriptRoot 'NativeLauncher.ps1')
-. (Join-Path $PSScriptRoot 'Invoke-DesktopAgentOtaActivation.ps1')
+. (Join-Path $PSScriptRoot 'Invoke-DesktopAgentActivation.ps1')
 . (Join-Path $PSScriptRoot 'Get-DesktopAgentOtaBootObservation.ps1')
 . (Join-Path $PSScriptRoot 'ReceiveWorkerProbe.ps1')
 function Start-VerifiedDesktopAgentSlot {
