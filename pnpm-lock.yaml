@@ -135,6 +135,9 @@ importers:
         specifier: ^0.18.5
         version: 0.18.5
     devDependencies:
+      '@electric-sql/pglite':
+        specifier: 0.3.2
+        version: 0.3.2
       '@tailwindcss/postcss':
         specifier: ^4
         version: 4.1.18

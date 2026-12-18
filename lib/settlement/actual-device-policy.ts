@@ -6,7 +6,7 @@ export function settlementDeviceIds(primary:string, additional?:string):string[]
   return [...new Set([primary,...values])];
 }
 
-export function scopeSettlementDevice<T extends {deviceId:string; dailyEnabled?:boolean; eligibleDeviceIds:readonly string[]}>(cfg:T, deviceId:string):T|null {
-  if(!cfg.eligibleDeviceIds.includes(deviceId))return null;
-  return {...cfg,deviceId,dailyEnabled:cfg.dailyEnabled===true&&deviceId===cfg.deviceId};
+// Callers must either authenticate the device bearer or verify the selected paired row.
+export function scopeSettlementDevice<T extends {deviceId:string}>(cfg:T, deviceId:string):T|null {
+  return validId(deviceId)?{...cfg,deviceId}:null;
 }

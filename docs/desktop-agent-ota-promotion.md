@@ -7,4 +7,21 @@ Existing Windows environment-specific launcher/profile/token must remain OUTSIDE
 
 ### Shared server deployment settings
 
-The same app code accepts only the exact SIG Activa Production alias on `main`, or the immutable Vercel Preview origin on `feat/desktop-agent-ota-promotable`. Set the same environment variable names, with separate values: `SIG_OTA_ENABLED`, `SIG_OTA_CANARY_DEVICE`, `SIG_OTA_SIGNER_ID`, `SIG_OTA_SIGNER_PUBLIC_KEY`, `SIG_OTA_DEVICE_PROOF_PUBLIC_KEY`, `SIG_OTA_RELEASE_CATALOG`, `SUPABASE_URL` and `DATABASE_URL`. Keep OTA off until each environment has its own private signed catalog and the intended enrolled device. Preview may use Vercel Deployment Protection; the application does not add a Preview login bypass. Both call the same OTA paths and verify the same worker proof/lease contract.
+The same app code accepts only the exact SIG Activa Production alias on `main`, or the immutable Vercel Preview origin on the reviewed OTA branches `feat/desktop-agent-ota-promotable` and `feat/desktop-agent-windows-oneclick`. Set the same environment variable names, with separate values: `SIG_OTA_ENABLED`, `SIG_OTA_CANARY_DEVICE`, `SIG_OTA_SIGNER_ID`, `SIG_OTA_SIGNER_PUBLIC_KEY`, `SIG_OTA_DEVICE_PROOF_PUBLIC_KEY`, `SIG_OTA_RELEASE_CATALOG`, `SUPABASE_URL` and `DATABASE_URL`. Keep OTA off until each environment has its own private signed catalog and the intended enrolled device. Preview may use Vercel Deployment Protection; the application does not add a Preview login bypass. Both call the same OTA paths and verify the same worker proof/lease contract.
+
+### Single-agent pilot prerequisites
+
+Take an inventory of the existing OTA schema first. Use the same vetted migration files
+`lib/desktop-agent/ota-pilot-foundation.sql` then `lib/desktop-agent/ota-paired-enrollment-migration.sql`
+through the Supabase migration ledger; do not apply historical Prisma migrations.
+These files add no release or target records. Verify ordinary queue/claim behavior with
+no enrolled devices before enabling OTA. The in-memory PostgreSQL CI case proves an active
+settlement blocks arming, while an armed or uncertain outcome blocks new work admission only
+on the associated agent. Queued work and result reconciliation remain available.
+
+For a single agent use its existing paired ID via `SIG_OTA_CANARY_DEVICE`; leave fleet mode off.
+Set `SIG_OTA_BOOTSTRAP_RELEASE_ID` only to the approved seed already verified by the signed
+catalog, with a different approved update release/sequence for the live test. Do not replace
+an unmanaged install or alter pairing without a verified migration and rollback. Take a
+program backup, keep user-specific configuration in place, and obtain signing through the
+approved publisher process only. Do not infer trust from an unregistered ZIP in storage.

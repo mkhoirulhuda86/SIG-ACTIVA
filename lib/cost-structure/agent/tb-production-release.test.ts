@@ -8,7 +8,6 @@ const config = {
   VERCEL_ENV: 'production',
   COST_TB_PRODUCTION_ENABLED: 'true',
   COST_TB_PRODUCTION_PROJECT: ref,
-  COST_TB_PRODUCTION_DEVICE_ID: '00000000-0000-4000-8000-000000000001',
   COST_TB_PRODUCTION_ARCHIVE_ACCESS: 'a'.repeat(64),
   COST_TB_PRODUCTION_ARCHIVE_BUCKET: 'cost-tb-workbooks-production',
   SUPABASE_URL: `https://${ref}.supabase.co`,
@@ -17,6 +16,7 @@ const config = {
 
 test('explicit production release uses only the pinned production database and archive', () => {
   assert.equal(productionTbArchiveConfig(config)?.origin, config.SUPABASE_URL);
+  assert.deepEqual(productionTbArchiveConfig({...config,COST_TB_PRODUCTION_DEVICE_ID:'obsolete'}),productionTbArchiveConfig(config));
   assert.equal(productionTbArchiveConfig(config)?.bucket, config.COST_TB_PRODUCTION_ARCHIVE_BUCKET);
   for (const override of [
     { VERCEL_ENV:'preview' }, { COST_TB_PRODUCTION_ENABLED:'false' }, { COST_TB_PREVIEW:'true' },

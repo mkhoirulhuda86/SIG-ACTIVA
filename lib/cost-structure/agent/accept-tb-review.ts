@@ -20,7 +20,9 @@ export async function acceptTbReview(id: string, actorId: number, replace?:{runI
     const [job]=await tx.$queryRaw<{companyCode:'7000'|'2000';fiscalYear:number;fiscalPeriod:number;compactPlan:Plan|null;
       compactPacket:string|null;resultHash:string|null;summary:{sourceMode?:string;workbook?:Archive;comparison?:{runId:number|null;uploadId:number|null;disposition:string};comparisonDecision?:string}|null}[]>`SELECT "companyCode","fiscalYear","fiscalPeriod",
       "compactPlan","compactPacket","resultHash",summary FROM public.cost_tb_agent_jobs
-      WHERE id=${id}::uuid AND "deviceId"=${config.deviceId} AND status='REVIEW' FOR UPDATE`;
+      WHERE id=${id}::uuid AND status='REVIEW' AND EXISTS (
+        SELECT 1 FROM public.desktop_agent_devices d WHERE d.id=cost_tb_agent_jobs."deviceId" AND d."revokedAt" IS NULL
+      ) FOR UPDATE`;
     const plan=job?.compactPlan, archive=job?.summary?.workbook;
     if(!job||!plan||!archive||!job.compactPacket||!job.resultHash||job.summary?.sourceMode!=='SAP_LIVE'||
         !matchesProductionTbScope(job)||!matchesProductionTbScope(plan.scope)||!digestPattern.test(archive.sha256)||
@@ -113,7 +115,9 @@ export async function keepActiveTbReview(id:string,actorId:number,expected:{runI
   return prisma.$transaction(async tx=>{
     const [job]=await tx.$queryRaw<{compactPlan:Plan|null; summary:{comparison?:{disposition:string;runId:number;uploadId:number};comparisonDecision?:string;sourceMode?:string}|null}[]>`
       SELECT "compactPlan",summary FROM public.cost_tb_agent_jobs
-      WHERE id=${id}::uuid AND "deviceId"=${cfg.deviceId} AND status='REVIEW' FOR UPDATE`;
+      WHERE id=${id}::uuid AND status='REVIEW' AND EXISTS (
+        SELECT 1 FROM public.desktop_agent_devices d WHERE d.id=cost_tb_agent_jobs."deviceId" AND d."revokedAt" IS NULL
+      ) FOR UPDATE`;
     const viewed=job?.summary?.comparison;
     const plan=job?.compactPlan;
     if(!job||!plan||!matchesProductionTbScope(plan.scope)||job.summary?.sourceMode!=='SAP_LIVE'||viewed?.disposition!=='REPLACE_CONFIRMATION'||

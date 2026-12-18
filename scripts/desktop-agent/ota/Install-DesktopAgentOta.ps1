@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$LocalProfilePath,[Parameter(Mandatory)][string]$SignedSeedDirectory,
       [Parameter(Mandatory)][string]$PublisherPublicKeyPath,[Parameter(Mandatory)][string]$NodeExe,
-      [Parameter(Mandatory)][string]$NodeEntrypoint,[string]$LegacyStartupShortcut)
+      [Parameter(Mandatory)][string]$NodeEntrypoint,[string]$LegacyStartupShortcut,[switch]$PrepareOnly)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'Verify-DesktopAgentPackage.ps1')
 . (Join-Path $PSScriptRoot 'Invoke-DesktopAgentActivation.ps1')
@@ -21,6 +21,7 @@ try{if(-not $mutex.WaitOne(0)){throw 'LEGACY_WORKER_PRESENT'};$mutex.ReleaseMute
 $null=New-Item -Path $root -ItemType Directory -Force
 Assert-OtaLocalDirectory $root
 foreach($part in 'slots','inbox'){$p=Find-CheckedChild $root $part;$null=New-Item -Path $p -ItemType Directory -Force;Assert-OtaLocalDirectory $p}
+$null=Initialize-OtaPrivateStopDirectory $root
 $pointer=Find-CheckedChild $root 'current.json';$ack=Find-CheckedChild $root 'startup-ack.json'
 if(Test-Path -LiteralPath $pointer){throw 'OTA_EXISTING_INSTALLATION_NOT_OVERWRITTEN'}
 if(Test-Path -LiteralPath $ack){throw 'OTA_OLD_ACK'}
@@ -38,7 +39,12 @@ try{
 }finally{$key.Dispose()}
 $hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
 $seed=Test-DesktopAgentOtaPackage -ManifestBytes $bytes -SignatureBytes $signature -LocalTrustedKeyModulusBase64 $config.PublisherModulus -LocalTrustedKeyExponentBase64 $config.PublisherExponent -ExpectedReleaseId ([guid]$manifest.releaseId) -ExpectedSequence ([long]$manifest.sequence) -LastInstalledSequence 0 -ExpectedVersion $manifest.version -ExpectedManifestSha256 $hash -LocalPackagePath $zip -LocalStagingRoot (Join-Path $root 'slots') -ExpectedChannel $config.ExpectedChannel
+Save-OtaVerifiedManifest $root $seed.manifestSha256 $bytes $signature
 Write-OtaState $pointer @{slot=[IO.Path]::GetFileName($seed.path);version=$seed.version;sequence=$seed.sequence;manifestSha256=$seed.manifestSha256;packageSha256=$seed.PackageSha256;runnerSha256=$seed.RunnerSha256}
+if($PrepareOnly){
+ [pscustomobject]@{Status='VERIFIED_SEED_PREPARED';Version=$seed.version}
+ return
+}
 $launch=[Diagnostics.ProcessStartInfo]::new($NodeExe);$launch.UseShellExecute=$false;$launch.CreateNoWindow=$true
 foreach($arg in @($NodeEntrypoint,'--profile',$LocalProfilePath)){[void]$launch.ArgumentList.Add($arg)}
 $launched=[Diagnostics.Process]::Start($launch)

@@ -107,8 +107,8 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
   return()=>{clearInterval(timer);ctrl.abort();};
  },[open]);
  async function post(scope:Scope){
-  if(historyBusy||!data?.postingEnabled||!hasSelectedAgentDevice(data.devices,scope.deviceId)){
-   setMessage('Perangkat tidak tersedia atau preview tidak dapat posting.');
+  if(historyBusy||!data?.postingEnabled){
+   setMessage('Preview tidak dapat posting ke SAP.');
    return;
   }
   if(settlementScopeQueueStatus(data.jobs,scope)){
@@ -117,10 +117,10 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
   }
   setBusy(true);setMessage('');
   try{
-   const r=await fetch('/api/settlement-actual',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...scope,ack:'POST'})});
+   const r=await fetch('/api/settlement-actual',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({company:scope.company,year:scope.year,period:scope.period,ack:'POST'})});
    const out=await r.json() as {error?:string};
    if(!r.ok)throw Error(out.error||'Permintaan tidak diterima.');
-   setReview(null);setHistoryPage(0);setMessage('Job Production Run masuk antrean. Jangan kirim ulang.');
+   setReview(null);setHistoryPage(0);setMessage('Settlement masuk antrean. Agent dipilih otomatis.');
    const refresh=await fetch('/api/settlement-actual',{cache:'no-store'});
    if(refresh.ok){setData(await refresh.json() as Actual);setReadFailed(false);}
   }catch(e){setMessage(e instanceof Error?e.message:'Koneksi terputus. Periksa antrean sebelum mengulang.');}
@@ -144,16 +144,16 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
   {!data.postingEnabled&&<p className="text-sm text-slate-700">{onFiscalChange?'Posting SAP belum tersedia. Riwayat tetap dapat dilihat.':'Ini data contoh. Preview ini tidak memasukkan job dan tidak dapat posting ke SAP.'}</p>}
   <div className="flex flex-wrap items-end gap-2">
     <label className="flex flex-col gap-1 text-sm">Company code<select className="rounded border px-2 py-1" value={company} onChange={e=>setCompany(e.target.value)}>{data.companies.map(c=><option key={c}>{c}</option>)}</select></label>
-    <label className="flex flex-col gap-1 text-sm">Perangkat SAP
+    {!data.postingEnabled&&<label className="flex flex-col gap-1 text-sm">Perangkat SAP
       <DesktopAgentDevicePicker className="rounded border px-2 py-1" devices={data.devices} value={selectedId}
         onChange={id=>{setDeviceId(id);setReview(null);}} disabled={busy}/>
-    </label>
+    </label>}
     {onFiscalChange ? <>
       <label className="flex flex-col gap-1 text-sm">Periode fiskal<select className="rounded border px-2 py-1" value={Number(period)} onChange={e=>onFiscalChange({year,period:e.target.value})}>{Array.from({length:16},(_,i)=><option key={i+1} value={i+1}>{String(i+1).padStart(2,'0')}</option>)}</select></label>
       <label className="flex flex-col gap-1 text-sm">Tahun fiskal<input className="w-24 rounded border px-2 py-1" inputMode="numeric" maxLength={4} value={year} onChange={e=>onFiscalChange({year:e.target.value,period})}/></label>
     </> : <span className="text-sm">Periode {period.padStart(2,'0')}/{year}</span>}
-    <button type="button" aria-haspopup="dialog" className="min-h-11 rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" disabled={busy||historyBusy||selectedScopeBusy||!selected||!company||!/^20\d{2}$/.test(year)||!Number.isInteger(Number(period))||Number(period)<1||Number(period)>16}
-      onClick={()=>{setMessage('');setReview({company,year:Number(year),period:Number(period),deviceId:selectedId});}}>{data.postingEnabled?'Run Settlement':'Tinjau perangkat'}</button>
+    <button type="button" aria-haspopup={data.postingEnabled?undefined:'dialog'} className="min-h-11 rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" disabled={busy||historyBusy||selectedScopeBusy||(data.postingEnabled?data.devices.length===0:!selected)||!company||!/^20\d{2}$/.test(year)||!Number.isInteger(Number(period))||Number(period)<1||Number(period)>16}
+      onClick={()=>{const scope={company,year:Number(year),period:Number(period),deviceId:selectedId};setMessage('');if(data.postingEnabled)void post(scope);else setReview(scope);}}>{data.postingEnabled?'Run Settlement':'Tinjau perangkat'}</button>
   </div>
   <dialog ref={reviewDialog} aria-labelledby="settlement-posting-review-title" className="m-auto w-[min(28rem,calc(100vw-2rem))] rounded-xl border border-slate-200 bg-white p-5 text-sm shadow-xl backdrop:bg-slate-900/40"
     onCancel={e=>{e.preventDefault();e.stopPropagation();if(!busy)setReview(null);}}>
@@ -168,6 +168,7 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
   </>}
   </dialog>
   {message&&!review&&<p role="status" className="text-sm">{message}</p>}
+  {data.postingEnabled&&data.devices.length===0&&<p className="text-sm text-slate-600">Pasangkan Desktop Agent terlebih dahulu.</p>}
   {!message&&!review&&selectedStatus&&<p role="status" className="text-sm text-slate-700">
     Job untuk company dan periode ini masih aktif. Tunggu sampai selesai untuk menjalankan lagi.
   </p>}

@@ -1,0 +1,67 @@
+name: Desktop Agent OTA validation
+on:
+  pull_request:
+    paths:
+      - 'app/api/desktop-agent/**'
+      - 'app/api/admin/desktop-agents/**'
+      - 'lib/desktop-agent/**'
+      - 'lib/hpp/**'
+      - 'scripts/desktop-agent/**'
+      - '.github/workflows/desktop-agent-ota-validation.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+permissions:
+  contents: read
+jobs:
+  synthetic-server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run test:hpp
+      - name: Verify OTA contracts without production or SAP
+        run: node --test lib/desktop-agent/ota-*.test.mjs scripts/desktop-agent/ota/*.test.mjs
+  synthetic-windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify synthetic Windows handoff and cooperative stop
+        run: |
+          & ./scripts/desktop-agent/ota/desktop-agent-ota-windows-handoff.test.ps1
+          & ./scripts/desktop-agent/ota/ota-cooperative-stop.test.ps1 -Source ./scripts/desktop-agent/ota/NativeLauncher.ps1
+          & ./scripts/desktop-agent/ota/ota-receipt-recovery.test.ps1
+  neutral-ota-payload:
+    needs: [synthetic-server, synthetic-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build one unsigned, environment-neutral OTA ZIP
+        run: |
+          umask 077
+          mkdir ota-output
+          python3 scripts/desktop-agent/ota-release.py build --root scripts/desktop-agent --out ota-output/package.zip Run-DesktopAgent.ps1
+          git rev-parse HEAD > ota-output/source-commit.txt
+          (cd ota-output && sha256sum package.zip > package.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-agent-ota-neutral-${{ github.event.pull_request.head.sha }}
+          path: ota-output/
+          if-no-files-found: error
+          retention-days: 30

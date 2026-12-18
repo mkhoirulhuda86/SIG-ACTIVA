@@ -6,13 +6,13 @@ export const isFreshLoginSignal=(seen:Date|null|undefined,now:Date)=>!!seen&&see
 type Env=Record<string,string|undefined>;
 export function remoteSapLoginConfig(env:Env=process.env){
  if(env.VERCEL_ENV!=='production'||env.SIG_SAP_LOGIN_PRODUCTION!=='true'||env.NEXT_PUBLIC_HPP_AGENT_ENABLED!=='true')return null;
- const deviceId=env.SIG_SAP_LOGIN_DEVICE_ID, rawOperator=env.SIG_SAP_LOGIN_OPERATOR_ID;
- if(!isDesktopId(deviceId)||!rawOperator||!/^[1-9][0-9]{0,8}$/.test(rawOperator))return null;
+ const rawOperator=env.SIG_SAP_LOGIN_OPERATOR_ID;
+ if(!rawOperator||!/^[1-9][0-9]{0,8}$/.test(rawOperator))return null;
  try{
   const ref='qkduwopjxagzcdvzsddf',u=new URL(env.DATABASE_URL??''),username=decodeURIComponent(u.username);
   const exact=(u.hostname===`db.${ref}.supabase.co`&&username==='postgres')||
    (/^aws-\d+-ap-southeast-1\.pooler\.supabase\.com$/.test(u.hostname)&&username.endsWith('.'+ref));
   if(!exact||!['postgres:','postgresql:'].includes(u.protocol)||u.pathname!=='/postgres'||!u.password||u.hash)return null;
-  return {deviceId,operatorId:Number(rawOperator)};
+  return {operatorId:Number(rawOperator)};
  }catch{return null;}
 }

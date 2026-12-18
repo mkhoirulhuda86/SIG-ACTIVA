@@ -10,7 +10,7 @@ type Device={id:string;name:string;lastSeenAt:string|null;runtimeState:string|nu
 type State='queued'|'working'|'review'|'complete'|'failed';
 type Job={id:string;deviceId:string;kind:'HPP'|'TB'|'SETTLEMENT';companyCode:string|null;fiscalYear:number;fiscalPeriod:number;state:State;createdAt:string};
 type Login={deviceId:string;capable:boolean;state:string|null;outcome:string|null;createdAt:string|null}|null;
-type Listing={devices:Device[];jobs:Job[];login:Login;registrationEnabled:boolean};
+type Listing={devices:Device[];jobs:Job[];login:Login;logins?:NonNullable<Login>[];registrationEnabled:boolean};
 const endpoint='/api/admin/desktop-agents';
 const labels:Record<State,string>={queued:'Dalam antrean',working:'Sedang berjalan',review:'Perlu review',complete:'Selesai',failed:'Gagal / ditutup'};
 const tones:Record<string,string>={online:'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',waiting:'bg-amber-500/10 text-amber-800 dark:text-amber-300',offline:'bg-red-500/10 text-red-700 dark:text-red-300',muted:'bg-muted text-muted-foreground'};
@@ -109,7 +109,7 @@ export default function DesktopAgentAdmin(){
    <div className={"mt-4 overflow-x-auto"+focus} role="region" aria-label="Tabel perangkat" tabIndex={0}>
     <table className="w-full text-left text-sm"><thead className="bg-muted text-xs"><tr>{['Perangkat','Status / kontak terakhir',...(listing?.login?['Login SAP']:[])].map(x=><th scope="col" className="p-3" key={x}>{x}</th>)}</tr></thead>
     <tbody>{devices.map(d=>{
-     const s=presence(d,Date.now()),l=listing?.login?.deviceId===d.id?listing.login:null,sap=!!l?.capable&&d.runtimeState==='WAITING_LOGIN'&&s.tone==='waiting'&&!error&&!readError&&!showingPriorDevice;
+     const s=presence(d,Date.now()),l=listing?.logins?.find(login=>login.deviceId===d.id)??(listing?.login?.deviceId===d.id?listing.login:null),sap=!!l?.capable&&d.runtimeState==='WAITING_LOGIN'&&s.tone==='waiting'&&!error&&!readError&&!showingPriorDevice;
      const inProgress=l?.state==='QUEUED'||l?.state==='RUNNING';
      const hint=l?loginStatus(l):null;
      const availability=!l?'Belum diizinkan':s.tone==='offline'?'Agent offline':d.runtimeState==='READY'?'SAP sudah siap':d.runtimeState==='RUNNING'?'Agent sedang bekerja':!l.capable?'Belum diaktifkan di PC':null;

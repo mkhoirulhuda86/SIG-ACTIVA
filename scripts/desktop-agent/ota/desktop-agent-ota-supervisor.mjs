@@ -22,7 +22,9 @@ const terminal=o=>o.status==='SUCCEEDED'||o.status==='ROLLED_BACK';
 export function createDesktopAgentOtaSupervisor({transport,local,journal,nonce=()=>randomBytes(32).toString('hex')}){
  let running=false;
  return Object.freeze({
-  async cycle(){
+  async cycle(expectedAssignment=null){
+   if(expectedAssignment!==null&&(!is(ID,expectedAssignment.targetId)||!is(ID,expectedAssignment.releaseId)))return unknown();
+   const matches=x=>expectedAssignment===null||(x.targetId===expectedAssignment.targetId&&x.releaseId===expectedAssignment.releaseId);
    if(running)return {status:'DEFERRED'};
    running=true;
    try{
@@ -31,6 +33,7 @@ export function createDesktopAgentOtaSupervisor({transport,local,journal,nonce=(
     // or clear it automatically. No local activation has run at this point.
     if(saved!==null&&(!record(saved)||saved.phase==='ARM_REQUESTED'))return unknown();
     if(saved){
+     if(!matches(saved.prepared))return unknown();
      const reservation=await local.acquireIdle();
      if(!reservation)return {status:'DEFERRED'};
      try{
@@ -54,9 +57,9 @@ export function createDesktopAgentOtaSupervisor({transport,local,journal,nonce=(
     if(!obs(before))return {status:'DEFERRED'};
     const claimToken=nonce(),restartNonce=nonce();
     if(!is(TOKEN,claimToken)||!is(TOKEN,restartNonce)||restartNonce===claimToken)return unknown();
-    const prepared=await transport.prepare(before,claimToken,bundle=>local.stage(bundle));
+    const prepared=await transport.prepare(before,claimToken,bundle=>matches(bundle.release)?local.stage(bundle):null,expectedAssignment);
     if(prepared?.status==='NO_UPDATE')return prepared;
-    if(!payload(prepared)||prepared.sequence<=before.sequence)return unknown();
+    if(!payload(prepared)||!matches(prepared)||prepared.sequence<=before.sequence)return unknown();
     const reservation=await local.acquireIdle();
     if(!reservation)return {status:'DEFERRED'};
     try{
@@ -83,3 +86,4 @@ export function createDesktopAgentOtaSupervisor({transport,local,journal,nonce=(
   },
  });
 }
+
