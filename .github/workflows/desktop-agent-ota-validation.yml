@@ -40,6 +40,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Verify synthetic Windows handoff and cooperative stop
         run: |
+          $ErrorActionPreference = 'Stop'
+          . ./scripts/desktop-agent/ota/Start-VerifiedDesktopAgentSlot.ps1
+          if (-not (Get-Command Start-VerifiedDesktopAgentSlot -CommandType Function -ErrorAction Stop)) { throw 'OTA_BOOT_ENTRYPOINT_MISSING' }
           & ./scripts/desktop-agent/ota/desktop-agent-ota-windows-handoff.test.ps1
           & ./scripts/desktop-agent/ota/ota-cooperative-stop.test.ps1 -Source ./scripts/desktop-agent/ota/NativeLauncher.ps1
           & ./scripts/desktop-agent/ota/ota-receipt-recovery.test.ps1
