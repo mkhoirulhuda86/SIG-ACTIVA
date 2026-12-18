@@ -14,7 +14,8 @@ param(
  [string]$OtaRuntimeRoot,
  [string]$OtaStopRequestPath,
  [string]$OtaStopNonce,
- [string]$OtaPreviewOidcFile
+ [string]$OtaPreviewOidcFile,
+ [switch]$OtaPilotNoBusiness
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -24,10 +25,11 @@ if($uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -o
 $endpoint=$uri.GetLeftPart([UriPartial]::Authority)+'/api/desktop-agent'
 $agentRuntimeRoot=$PSScriptRoot
 $otaStaging=$false
+$otaNoBusiness=$false
 $otaProofSent=$false
 $otaInput=$null
 $otaBootIdentity=@{bootId=$null;seq=$null;digest=$null}
-if(-not $OtaStartupProbe -and ($OtaPinnedOrigin -or $OtaRuntimeRoot -or $OtaStopRequestPath -or $OtaStopNonce -or $OtaPreviewOidcFile)){throw 'OTA_PROBE_SCOPE'}
+if(-not $OtaStartupProbe -and ($OtaPinnedOrigin -or $OtaRuntimeRoot -or $OtaStopRequestPath -or $OtaStopNonce -or $OtaPreviewOidcFile -or $OtaPilotNoBusiness)){throw 'OTA_PROBE_SCOPE'}
 if($OtaStartupProbe){
  if($Once -or $SaveToken -or -not $TokenFile -or -not $OtaPinnedOrigin -or
     $uri.GetLeftPart([UriPartial]::Authority) -cne $OtaPinnedOrigin -or
@@ -37,6 +39,8 @@ if($OtaStartupProbe){
  if(-not $runtime.PSIsContainer -or ($runtime.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'OTA_RUNTIME_ROOT'}
  $agentRuntimeRoot=$runtime.FullName
  $otaStaging=$uri.GetLeftPart([UriPartial]::Authority) -cmatch '^https://sig-activa-[a-z0-9]{9}-hudas-projects-b6a5213c\.vercel\.app$'
+ if($OtaPilotNoBusiness -and $uri.AbsoluteUri -cne 'https://sigactiva.vercel.app/'){throw 'OTA_PILOT_SCOPE'}
+ $otaNoBusiness=$otaStaging -or $OtaPilotNoBusiness
  $proofHelper=Get-Item -LiteralPath (Join-Path $agentRuntimeRoot 'ota\Publish-OtaWorkerStartupProof.ps1') -ErrorAction Stop
  if($proofHelper.PSIsContainer -or ($proofHelper.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'OTA_PROBE_SOURCE'}
  . $proofHelper.FullName
@@ -88,7 +92,7 @@ $tbEntry=$catalog.handlers.PSObject.Properties['COST_TB_EXTRACT']
 $tbCapable=$false
 $tbCompactCapable=$false
 $tbCompanyCodes=@()
-if(-not $otaStaging -and $null -ne $tbEntry){
+if(-not $otaNoBusiness -and $null -ne $tbEntry){
  $tbConfig=$tbEntry.Value
  try {
  if($tbConfig.productionOrigin -cne $uri.AbsoluteUri -or $uri.AbsoluteUri -cne 'https://sigactiva.vercel.app/' -or $PreviewBypassFile -or -not $TokenFile -or -not $SapProfilePath){
@@ -152,6 +156,7 @@ if($PreviewBypassFile){
  $headers['x-vercel-protection-bypass']=$bypass
 }
 function Send-Request($payload){
+ if($otaNoBusiness -and $payload.action -cne 'heartbeat'){throw 'OTA_PILOT_BLOCKED_BUSINESS_REQUEST'}
  $payload.protocol=1
  $payload.tbCompactCapable=$tbCompactCapable
  $payload.tbArchiveCapable=$tbCompactCapable
@@ -201,7 +206,7 @@ $lastContact=$null
 $profile=$null
 $hpp=$catalog.handlers.PSObject.Properties['HPP_EXTRACT']
 # Optional local opt-in; the existing desktop tray still launches the same worker.
-if(-not $SettlementConfigPath -and $uri.AbsoluteUri -ceq 'https://sigactiva.vercel.app/' -and $TokenFile){
+if(-not $otaNoBusiness -and -not $SettlementConfigPath -and $uri.AbsoluteUri -ceq 'https://sigactiva.vercel.app/' -and $TokenFile){
  $installedConfig=Join-Path $agentRuntimeRoot 'settlement.production.json'
  if(Test-Path -LiteralPath $installedConfig -PathType Leaf){
   $SettlementConfigPath=$installedConfig
@@ -209,7 +214,7 @@ if(-not $SettlementConfigPath -and $uri.AbsoluteUri -ceq 'https://sigactiva.verc
   $null=New-Item -Path $SettlementWorkRoot -ItemType Directory -Force
  }
 }
-$settlementOn=$null -ne $SettlementConfigPath -and $SettlementConfigPath -ne ''
+$settlementOn=-not $otaNoBusiness -and $null -ne $SettlementConfigPath -and $SettlementConfigPath -ne ''
 $settlementQueued=$false
 if($settlementOn -and (-not $TokenFile -or $uri.AbsoluteUri -cne 'https://sigactiva.vercel.app/' -or
  -not [IO.Path]::IsPathFullyQualified($SettlementConfigPath) -or -not [IO.Path]::IsPathFullyQualified($SettlementWorkRoot))){
@@ -230,9 +235,12 @@ function Get-InstalledSettlementCompanies {
  } catch { return }
 }
 $actualCompanyCodes=@(Get-InstalledSettlementCompanies)
-. (Join-Path $agentRuntimeRoot 'RemoteSapLogin.ps1')
-$remoteSapLoginConfigured=$null -ne (Get-RemoteSapLoginConfig)
-$requiresSap=$remoteSapLoginConfigured -or $tbCapable -or $settlementOn -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')
+$requiresSap=$false
+if(-not $otaNoBusiness){
+ . (Join-Path $agentRuntimeRoot 'RemoteSapLogin.ps1')
+ $remoteSapLoginConfigured=$null -ne (Get-RemoteSapLoginConfig)
+ $requiresSap=$remoteSapLoginConfigured -or $tbCapable -or $settlementOn -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')
+}
 if($requiresSap -and -not $SapProfilePath){throw 'Provide -SapProfilePath for SAP extraction.'}
 function Read-LocalSapProfile {
  if(-not (Test-Path -LiteralPath $SapProfilePath -PathType Leaf)){return $null}
@@ -255,7 +263,7 @@ function Write-Status([string]$state,[bool]$sapLoginNeeded=$false){
  }
 }
 function Heartbeat([string]$state){
- $sapLoginCapable=$null -ne $script:profile -and $null -ne (Get-RemoteSapLoginConfig)
+ $sapLoginCapable=-not $otaNoBusiness -and $null -ne $script:profile -and $null -ne (Get-RemoteSapLoginConfig)
  $payload=@{action='heartbeat';state=$state;sapLoginCapable=$sapLoginCapable;actualCompanyCodes=$actualCompanyCodes}
  if($null -ne $otaContext -and $state -cin @('READY','WAITING_LOGIN')){$payload.otaProtocol=1}
  $reply=Send-Request $payload
@@ -294,7 +302,7 @@ try{
   $job=$null
   try{
    # The isolated OTA pilot must never invoke SAP or claim finance work.
-   $state=if($otaStaging){'READY'}else{Get-SapReadiness}
+   $state=if($otaNoBusiness){'READY'}else{Get-SapReadiness}
    $ping=Heartbeat $state
    if((Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')) -or (Test-OtaReplacementStop)){break}
    if($OtaStartupProbe -and -not $otaProofSent){
@@ -313,7 +321,7 @@ try{
     }catch{Write-Warning 'OTA handoff not confirmed; desktop worker continues.'}
    }
    if(Test-OtaReplacementStop){break}
-   if(-not $otaStaging -and $handoff -cne 'RECOVERY_PENDING'){
+   if(-not $otaNoBusiness -and $handoff -cne 'RECOVERY_PENDING'){
    $loginCommand=$ping.PSObject.Properties['hasSapLoginCommand']
    if($state -eq 'WAITING_LOGIN' -and $loginCommand -and $loginCommand.Value -is [bool] -and $loginCommand.Value -and
       $null -ne $profile -and $null -ne (Get-RemoteSapLoginConfig)){
