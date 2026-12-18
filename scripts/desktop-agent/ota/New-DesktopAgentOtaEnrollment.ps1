@@ -14,6 +14,7 @@ param(
  [Parameter(Mandatory)][string]$SapProfile,
  [Parameter(Mandatory)][string]$PublisherPublicKeyPath,
  [Parameter(Mandatory)][ValidatePattern('^ota-(prod|staging)-[a-f0-9]{12,64}$')][string]$SignerKeyId,
+ [switch]$PilotNoBusiness,
  [string]$PreviewOidcFile,[guid]$SeedReleaseId = [guid]::Empty,
  [ValidatePattern('^[a-f0-9]{64}$')][string]$OneShotProcessSha256,
  [string]$Node,
@@ -21,6 +22,7 @@ param(
  [ValidatePattern('^[a-f0-9]{64}$')][string]$OneShotDriverSha256
 )
 $ErrorActionPreference='Stop'
+if($PilotNoBusiness -and $Channel -cne 'production'){throw 'OTA_PILOT_SCOPE'}
 . (Join-Path $PSScriptRoot 'NativeLauncher.ps1')
 . (Join-Path $PSScriptRoot 'Verify-DesktopAgentPackage.ps1')
 . (Join-Path $PSScriptRoot 'Invoke-DesktopAgentActivation.ps1')
@@ -97,7 +99,7 @@ try{
   PowerShell=$PowerShell;PowerShellSha256=$PowerShellSha256;Catalog=$Catalog;PairingTokenFile=$PairingTokenFile;SapProfile=$SapProfile;
   PublisherModulus=[Convert]::ToBase64String($p.Modulus);PublisherExponent=[Convert]::ToBase64String($p.Exponent);
   DeviceId=$DeviceId.ToString();DeviceCngKeyName=$name;PreviewOidcFile=$PreviewOidcFile;
-  SignerKeyId=$SignerKeyId;InstallId=$install;EnrollmentStartId=$boot
+  SignerKeyId=$SignerKeyId;InstallId=$install;EnrollmentStartId=$boot;PilotNoBusiness=[bool]$PilotNoBusiness
   SeedReleaseId=if($SeedReleaseId -ne [guid]::Empty){$SeedReleaseId.ToString()}else{''}
  }
  if($pinCount -eq 4){
