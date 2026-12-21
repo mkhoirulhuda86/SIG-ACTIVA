@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isHandak, isHandakGL } from '@/lib/accrual-journal-text';
+import { handakPartnerPeriod, handakPeriodLabel, isHandakPartnerRow, parseHandakDate, parseHandakAmount } from '@/lib/accrual-handak-import';
 import * as XLSX from 'xlsx';
 import { broadcast } from '@/lib/sse';
 import { sendPushToAll } from '@/lib/webpush';
@@ -113,6 +114,8 @@ const SAP_HEADERS = {
   headerText: 'Document Header Text',
   lineText: 'Text',
   partnerOrder: 'Partner order no.',
+  partnerObject: 'CO partner object name',
+  referenceDocument: 'RefDocNo',
   postingDate: 'Posting Date',
   coAreaAmount: 'Val/COArea Crcy',
   material: 'Material',
@@ -125,20 +128,32 @@ function normalizeHeader(value: unknown): string {
   return String(value ?? '').replace(/^\uFEFF/, '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/\./g, '');
 }
 
-function resolveSapHeaders(header: unknown[], globalImport: boolean) {
+const SAP_HEADER_ALIASES: Partial<Record<SapField, string[]>> = {
+  companyCode: ['CoCd'],
+  poNumber: ['Purchasing Doc.'],
+  postingDate: ['Pstng Date'],
+  referenceDocument: ['Reference Document Number'],
+};
+
+function resolveSapHeaders(header: unknown[], globalImport: boolean, handakTarget = false, handakDateProvided = false) {
   const columns: Partial<Record<SapField, number>> = {};
   const duplicates: string[] = [];
   for (const [field, label] of Object.entries(SAP_HEADERS) as [SapField, string][]) {
-    const normalized = normalizeHeader(label);
-    const matches = header.flatMap((value, index) => normalizeHeader(value) === normalized ? [index] : []);
+    const normalized = [label, ...(SAP_HEADER_ALIASES[field] ?? [])].map(normalizeHeader);
+    const matches = header.flatMap((value, index) => normalized.includes(normalizeHeader(value)) ? [index] : []);
     if (matches.length > 1) duplicates.push(label);
     else if (matches.length === 1) columns[field] = matches[0];
   }
   const missing: string[] = [];
   if (columns.amount === undefined) missing.push(SAP_HEADERS.amount);
-  if (columns.postingDate === undefined) missing.push(SAP_HEADERS.postingDate);
-  if (globalImport && columns.poNumber === undefined && columns.partnerOrder === undefined) {
-    missing.push('Purchasing Document atau Partner order no.');
+  // A file without the normal references can be an authentic HANDAK report.
+  const handakLayout = columns.companyCode !== undefined && columns.costCenter !== undefined &&
+    columns.costElement !== undefined && columns.partnerObject !== undefined;
+  if (columns.postingDate === undefined && !(handakDateProvided && (handakLayout || handakTarget || columns.poNumber !== undefined))) {
+    missing.push('Posting Date (khusus HANDAK, pilih tanggal jurnal jika file tidak memilikinya)');
+  }
+  if (globalImport && columns.poNumber === undefined && columns.partnerOrder === undefined && !handakLayout) {
+    missing.push('Purchasing Document atau Partner order no. (HANDAK: CoCd, Cost Center, Cost Element, CO partner object name)');
   }
   return { columns, missing, duplicates };
 }
@@ -284,12 +299,35 @@ async function findAccrualAndPeriode(params: {
   };
 }
 
+// Unique master and unique posting period only. A text match never creates a new master.
+async function findHandakPeriod(postingDate: Date): Promise<
+  | { accrualId: number; accrualNoPo: string | null; periodeId: number; periodeBulan: string }
+  | { error: string }
+> {
+  const bulan = bulanKeyFromDate(new Date(postingDate.getUTCFullYear(), postingDate.getUTCMonth(), 1));
+  const periodFilter = { bulan, tahun: postingDate.getUTCFullYear() };
+  const candidates = await prisma.accrual.findMany({
+    where: { companyCode: '7000', noPo: 'HANDAK', kdAkr: '21600024' },
+    select: { id: true, noPo: true, periodes: { where: periodFilter, select: { id: true, bulan: true }, take: 2 } },
+    take: 2,
+  });
+  if (candidates.length !== 1 || candidates[0].periodes.length !== 1) {
+    return { error: `HANDAK: master/periode ${bulan} tidak ditemukan atau ambigu.` };
+  }
+  return { accrualId: candidates[0].id, accrualNoPo: candidates[0].noPo,
+    periodeId: candidates[0].periodes[0].id, periodeBulan: candidates[0].periodes[0].bulan };
+}
+
 // POST - Import realisasi from XML or Excel file
 export async function POST(request: NextRequest) {
   try {
     const formData = await request.formData();
     const file = formData.get('file') as File;
     const periodeIdStr = formData.get('periodeId') as string | null;
+    const handakDate = String(formData.get('handakPostingDate') ?? '').trim();
+    if (handakDate && (!/^\d{4}-\d{2}-\d{2}$/.test(handakDate) || !parseHandakDate(handakDate))) {
+      return NextResponse.json({ error: 'Tanggal jurnal HANDAK tidak valid.' }, { status: 400 });
+    }
     
     if (!file) {
       return NextResponse.json(
@@ -372,7 +410,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { columns, missing, duplicates } = resolveSapHeaders(rows[0], !targetPeriode);
+    const { columns, missing, duplicates } = resolveSapHeaders(rows[0], !targetPeriode, isHandak(targetPeriode?.accrual), !!handakDate);
     if (missing.length || duplicates.length) {
       const problems = [
         ...(missing.length ? ['Header wajib tidak ditemukan: ' + missing.join(', ')] : []),
@@ -398,7 +436,7 @@ export async function POST(request: NextRequest) {
       
       // Extract key fields
       const amountStr = sapValue(row, columns, 'amount'); // Value in Obj. Crcy
-      const postingDateStr = sapValue(row, columns, 'postingDate'); // Posting Date
+      const sourceDateStr = sapValue(row, columns, 'postingDate'); // Posting Date
       const costElement = sapValue(row, columns, 'costElement'); // Cost Element (Kode Akun Biaya)
       const costCenter = sapValue(row, columns, 'costCenter'); // Cost Center
       
@@ -409,16 +447,38 @@ export async function POST(request: NextRequest) {
       const material = sapValue(row, columns, 'material'); // Material
       const materialDesc = sapValue(row, columns, 'materialDesc'); // Material Description
 
+      const poNumber = sapValue(row, columns, 'poNumber');
+      const companyCode = sapValue(row, columns, 'companyCode');
+      const partnerOrder = sapValue(row, columns, 'partnerOrder');
+      const partnerObject = sapValue(row, columns, 'partnerObject');
+      const referenceDocument = sapValue(row, columns, 'referenceDocument');
+      const partnerMatch = isHandakPartnerRow({ poNumber, companyCode, partnerOrder, costCenter, partnerObject });
+      const explicitHandak = poNumber.toUpperCase() === 'HANDAK';
+      const handakCandidate = targetPeriode ? isHandak(targetPeriode.accrual) : partnerMatch || explicitHandak;
+      if (handakCandidate && (!isHandakGL(costElement) || !costCenter || (companyCode && companyCode !== '7000'))) {
+        errors.push(`Baris ${i + 2}: HANDAK memerlukan company 7000, Cost Center, dan salah satu dari tiga GL HANDAK yang diizinkan.`);
+        errorCount++;
+        continue;
+      }
+      const sourcePeriod = handakCandidate ? handakPartnerPeriod(partnerObject) : null;
+      const targetHandakPeriod = handakCandidate && targetPeriode ? handakPeriodLabel(targetPeriode.bulan) : null;
+      if (sourcePeriod && targetHandakPeriod && sourcePeriod.label !== targetHandakPeriod.label) {
+        errors.push(`Baris ${i + 2}: periode pada CO partner object name tidak sama dengan periode HANDAK yang dipilih.`);
+        errorCount++;
+        continue;
+      }
+      const postingDateStr = sourceDateStr || (handakCandidate ? handakDate : '');
+
       // Validate required fields
       if (!amountStr || !postingDateStr) {
-        errors.push(`Baris ${i + 2}: Missing required fields (Amount or Posting Date)`);
+        errors.push(`Baris ${i + 2}: ${handakCandidate && !postingDateStr ? 'Tanggal jurnal HANDAK belum diisi; pilih tanggal jika Posting Date kosong.' : 'Missing required fields (Amount or Posting Date)'}`);
         errorCount++;
         continue;
       }
 
       // Parse amount
-      const amount = parseFloat(amountStr.replace(/,/g, ''));
-      if (isNaN(amount) || amount === 0) {
+      const amount = handakCandidate ? parseHandakAmount(amountStr) : parseFloat(amountStr.replace(/,/g, ''));
+      if (amount === null || !Number.isFinite(amount) || amount === 0) {
         errors.push(`Baris ${i + 2}: Invalid amount value: ${amountStr}`);
         errorCount++;
         continue;
@@ -428,7 +488,11 @@ export async function POST(request: NextRequest) {
       let postingDate: Date;
       try {
         // Handle various date formats
-        if (postingDateStr.includes('T')) {
+        if (handakCandidate) {
+          const parsed = parseHandakDate(postingDateStr, sourcePeriod ?? targetHandakPeriod);
+          if (!parsed) throw new Error('Tanggal HANDAK tidak valid, ambigu, atau tidak sesuai periode');
+          postingDate = parsed;
+        } else if (postingDateStr.includes('T')) {
           postingDate = new Date(postingDateStr);
         } else if (postingDateStr.match(/^\d{4}-\d{2}-\d{2}$/)) {
           postingDate = new Date(postingDateStr + 'T00:00:00');
@@ -440,7 +504,7 @@ export async function POST(request: NextRequest) {
           throw new Error('Invalid date');
         }
       } catch (error) {
-        errors.push(`Baris ${i + 2}: Invalid posting date format: ${postingDateStr}`);
+        errors.push(`Baris ${i + 2}: ${handakCandidate ? "Tanggal HANDAK tidak valid, ambigu, atau tidak sesuai periode" : "Invalid posting date format"}: ${postingDateStr}`);
         errorCount++;
         continue;
       }
@@ -457,18 +521,15 @@ export async function POST(request: NextRequest) {
         periodeBulan = targetPeriode.bulan;
         handak = isHandak(targetPeriode.accrual);
       } else {
-        // Global import: PO first, otherwise Partner order no. -> Assignment/Order.
-        const poNumber = sapValue(row, columns, 'poNumber'); // Purchasing Document
-        const companyCode = sapValue(row, columns, 'companyCode'); // Company Code
-        const partnerOrder = sapValue(row, columns, 'partnerOrder'); // Partner order no.
-        
-        if (!poNumber && !partnerOrder) {
+        // Global import: PO first, otherwise Assignment/Order. Only the exact
+        // HANDAK partner object signature is allowed without either reference.
+        if (!poNumber && !partnerOrder && !partnerMatch) {
           errors.push(`Baris ${i + 2}: Purchasing Document dan Partner order no. kosong`);
           errorCount++;
           continue;
         }
 
-        const match = await findAccrualAndPeriode({
+        const match = handakCandidate ? await findHandakPeriod(postingDate) : await findAccrualAndPeriode({
           poNumber: poNumber || '',
           partnerOrder: partnerOrder || undefined,
           companyCode: companyCode || undefined,
@@ -486,13 +547,15 @@ export async function POST(request: NextRequest) {
         periodeId = match.periodeId;
         accrualId = match.accrualId;
         periodeBulan = match.periodeBulan;
-        if (match.accrualNoPo?.trim().toUpperCase() === 'HANDAK') {
+        if (handakCandidate) handak = true;
+        else if (match.accrualNoPo?.trim().toUpperCase() === 'HANDAK') {
           const accrual = await prisma.accrual.findUnique({ where: { id: accrualId }, select: { companyCode: true, noPo: true, kdAkr: true } });
           handak = isHandak(accrual);
         }
       }
 
-      if (handak && (!isHandakGL(costElement) || periodeBulan !== bulanKeyFromDate(postingDate))) {
+      const expectedHandakPeriod = handakCandidate ? bulanKeyFromDate(new Date(postingDate.getUTCFullYear(), postingDate.getUTCMonth(), 1)) : null;
+      if (handak && (!handakCandidate || !isHandakGL(costElement) || periodeBulan !== expectedHandakPeriod)) {
         errors.push(`Baris ${i + 2}: HANDAK memerlukan GL 61310003, 61310001 atau 61310005 dan tanggal pada periode ${periodeBulan}.`);
         errorCount++;
         continue;
@@ -501,6 +564,7 @@ export async function POST(request: NextRequest) {
       // Build keterangan from available fields (kept for backward compat)
       const keteranganParts: string[] = [];
       if (documentNumber) keteranganParts.push(`Doc: ${documentNumber}`);
+      if (handak && referenceDocument) keteranganParts.push(`Ref: ${referenceDocument}`);
       if (material) keteranganParts.push(`Material: ${material}`);
       if (materialDesc) keteranganParts.push(`Desc: ${materialDesc}`);
       
@@ -516,7 +580,7 @@ export async function POST(request: NextRequest) {
             tanggalRealisasi: postingDate,
             amount: amount,
             headerText: headerText || undefined,
-            lineText: text || undefined,
+            lineText: text || (handak ? partnerObject : '') || undefined,
             keterangan: keterangan,
             kdAkunBiaya: costElement || undefined,
             costCenter: costCenter || undefined,
