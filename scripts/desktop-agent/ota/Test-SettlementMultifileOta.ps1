@@ -53,7 +53,7 @@ try {
  function Plan($fixture,[int]$schema){
   $a=$fixture.args
   $p=@{schemaVersion=$schema;channel='production';manifestSha256=$a.ExpectedManifestSha256;baseManagedRunnerSha256=$old.runnerSha256;targetRunnerSha256=$fixture.hashes['Run-DesktopAgent.ps1'];runtimeBefore=$protectedHashes}
-  if($schema -eq 2){$p.targetFiles=@{}+$fixture.hashes}
+  if($schema -in 2,3){$p.targetFiles=@{}+$fixture.hashes}
   $p
  }
  function RunPlan($fixture,$plan,[switch]$BadSignature){
@@ -88,6 +88,16 @@ try {
  $unexpected=Fixture ($files+@('unexpected.py')) 'unexpected'
  $argsForVerify=@{}+$unexpected.args; $argsForVerify.LocalStagingRoot=$staging
  Reject {Test-DesktopAgentOtaPackage @argsForVerify} 'INVALID_MANIFEST_ENTRY'
+ $hpp=Fixture ($files+@('hpp/HppManagedScript.ps1','hpp/Run-HppEngine.ps1','hpp/COOIS_COGM.vbs','hpp/CKM3N_Worker.vbs','hpp/ckm3n_parallel.py')) 'hpp'
+ RunPlan $hpp (Plan $hpp 3)
+ Check $true 'exact signed HPP plan accepted'
+ Reject {RunPlan $hpp (Plan $hpp 2)} 'OTA_DELTA_FILE_SCOPE'
+ Reject {RunPlan $full (Plan $full 3)} 'OTA_DELTA_FILE_SCOPE'
+ $badHpp=Plan $hpp 3; $badHpp.targetFiles['hpp/ckm3n_parallel.py']='f'*64
+ Reject {RunPlan $hpp $badHpp} 'OTA_DELTA_TARGET_FILES'
+ $argsForVerify=@{}+$hpp.args; $argsForVerify.LocalStagingRoot=$staging
+ $verifiedHpp=Test-DesktopAgentOtaPackage @argsForVerify
+ Check ($verifiedHpp.status -eq 'STAGED' -and (Test-Path -LiteralPath (Join-Path $verifiedHpp.path 'hpp/ckm3n_parallel.py'))) 'HPP ZIP verified and staged'
  $offline=Join-Path $root 'simulated-activation'
  $oldPath=Join-Path $offline "slots/$($old.slot)"
  $null=New-Item -ItemType Directory -Path $oldPath

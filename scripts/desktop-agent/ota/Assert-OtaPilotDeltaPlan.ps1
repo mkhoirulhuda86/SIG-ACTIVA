@@ -23,14 +23,14 @@ function Assert-OtaProductionDeltaPlan {
  if($d.channel -cne $Profile.ExpectedChannel -or $d.manifestSha256 -cne $ExpectedManifestHash -or $d.baseManagedRunnerSha256 -cne $Current.runnerSha256 -or $d.targetRunnerSha256 -cne $VerifiedRunnerSha){throw 'OTA_DELTA_RELEASE_MISMATCH'}
  $runner='Run-DesktopAgent.ps1'
  $settlementPaths=@($runner,'Run-SettlementActual.ps1','settlement/settlement_actual_adapter.py','settlement/settlement_test_adapter.py','settlement/settlement_koc4_parallel.py')
- $expectedPaths=if($d.schemaVersion -eq 1){@($runner)}elseif($d.schemaVersion -eq 2){$settlementPaths}else{throw 'OTA_DELTA_SCHEMA'}
+ $expectedPaths=if($d.schemaVersion -eq 1){@($runner)}elseif($d.schemaVersion -eq 2){$settlementPaths}elseif($d.schemaVersion -eq 3){$settlementPaths+@('hpp/HppManagedScript.ps1','hpp/Run-HppEngine.ps1','hpp/COOIS_COGM.vbs','hpp/CKM3N_Worker.vbs','hpp/ckm3n_parallel.py')}else{throw 'OTA_DELTA_SCHEMA'}
  $manifestPaths=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
  foreach($entry in $currentManifest.files){
   if($entry.path -cnotin $expectedPaths -or $entry.sha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'OTA_DELTA_FILE_SCOPE'}
   if(-not $manifestPaths.TryAdd([string]$entry.path,[string]$entry.sha256)){throw 'OTA_DELTA_DUPLICATE_PATH'}
  }
  if($manifestPaths.Count -ne @($expectedPaths).Count -or $manifestPaths[$runner] -cne $VerifiedRunnerSha){throw 'OTA_DELTA_FILE_SCOPE'}
- if($d.schemaVersion -eq 2){
+ if($d.schemaVersion -in 2,3){
   if($d.targetFiles -isnot [System.Collections.IDictionary] -or $d.targetFiles.Count -ne $manifestPaths.Count){throw 'OTA_DELTA_TARGET_FILES'}
   foreach($name in $d.targetFiles.Keys){
    if(-not $manifestPaths.ContainsKey([string]$name) -or $d.targetFiles[$name] -cne $manifestPaths[$name]){throw 'OTA_DELTA_TARGET_FILES'}
