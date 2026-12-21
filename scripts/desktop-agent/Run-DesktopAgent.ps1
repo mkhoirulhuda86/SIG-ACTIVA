@@ -491,7 +491,17 @@ try{
       if([IO.Path]::GetExtension($AdapterPath) -ne '.ps1'){throw 'INVALID_OUTPUT'}
       $params | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $requestPath -Encoding UTF8
       if(Test-Path -LiteralPath $resultPath){Remove-Item -LiteralPath $resultPath -Force}
-      $argList=@('-NoProfile','-NonInteractive','-File',('"'+$AdapterPath+'"'),'-RequestPath',('"'+$requestPath+'"'),'-ResultPath',('"'+$resultPath+'"'))
+      $managedHpp=Join-Path $PSScriptRoot 'hpp\HppManagedScript.ps1'
+      $managedHppArguments=@()
+      if($OtaStartupProbe -and (Test-Path -LiteralPath $managedHpp -PathType Leaf) -and $AdapterPath -ieq (Join-Path $agentRuntimeRoot 'HppExistingScript.ps1')){
+       $pythonConfigPath=Join-Path $agentRuntimeRoot 'settlement.production.json'
+       $pythonConfig=Get-Content -LiteralPath $pythonConfigPath -Raw|ConvertFrom-Json
+       $pythonExe=[string]$pythonConfig.pythonExe
+       if(-not [IO.Path]::IsPathFullyQualified($pythonExe) -or -not (Test-Path -LiteralPath $pythonExe -PathType Leaf)){throw 'HPP_PYTHON_UNAVAILABLE'}
+       $AdapterPath=$managedHpp
+       $managedHppArguments=@('-RuntimeRoot',('"'+$agentRuntimeRoot+'"'),'-PythonExe',('"'+$pythonExe+'"'))
+      }
+      $argList=@('-NoProfile','-NonInteractive','-File',('"'+$AdapterPath+'"'),'-RequestPath',('"'+$requestPath+'"'),'-ResultPath',('"'+$resultPath+'"'))+$managedHppArguments
       $exe=if($PSVersionTable.PSEdition -eq 'Core'){'pwsh.exe'}else{'powershell.exe'}
       $priorProfile=$env:SIG_ACTIVA_HPP_SAP_PROFILE
       try{
