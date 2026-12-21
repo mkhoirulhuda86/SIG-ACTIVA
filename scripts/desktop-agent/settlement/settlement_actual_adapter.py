@@ -1,9 +1,12 @@
 """KO8G actual adapter; only a one-time authenticated worker grant permits Execute."""
 from __future__ import annotations
 import argparse
+import base64
 from collections import defaultdict
 import hashlib
 import json
+import os
+import subprocess
 from pathlib import Path
 import re
 import time
@@ -118,7 +121,33 @@ def nodes(value):
             yield from nodes(item)
 
 
-def user_area_message_rows(tree, scope, *, expected_errors, expected_terminations):
+GL_ACCOUNT = re.compile(
+    r"\b(?:cost element|G\s*/\s*L account|GL account|akun GL)\s*"
+    r"(?:no\.?\s*|number\s*|[:=]\s*)?['\"]?([0-9]{1,10})(?![\w./-])",
+    re.I,
+)
+
+
+def explicit_gl_accounts(message):
+    """Extract only numbers explicitly labelled as GL or cost element in this message."""
+    found = {}
+    for match in GL_ACCOUNT.finditer(message):
+        gl=match[1]
+        if int(gl)>0:
+            found.setdefault(int(gl),gl)
+    return list(found.values()) if len(found)<=8 else []
+
+
+def add_error_accounts(by_order, rows):
+    for row in rows:
+        key=int(row["order"])
+        accounts=by_order.setdefault(key,{})
+        for code in row.get("glAccounts",()):
+            if re.fullmatch(r"[0-9]{1,10}",code) and int(code)>0:
+                accounts.setdefault(int(code),code)
+
+
+def user_area_message_rows(tree, scope, *, expected_errors, expected_terminations, capture_coordinates=False):
     """Exact classic dialog verified in ECC: sender header followed by its message rows."""
     require(type(expected_errors) is int and 0 <= expected_errors <= MAX_REPORTED_ERRORS
             and expected_terminations == 0, "KO8G_ERROR_SCOPE_UNVERIFIED")
@@ -147,7 +176,13 @@ def user_area_message_rows(tree, scope, *, expected_errors, expected_termination
                     and str(severity.get("Tooltip", "")).strip().lower() == "error"
                     and text and not text.lower().startswith("sender:")
                     and sender in scope, "KO8G_MESSAGE_HAS_NO_VERIFIED_ORDER")
-            errors.append({"order": str(sender).zfill(12), "message": text[:1000]})
+            detail={"order":str(sender).zfill(12),"message":text[:1000]}
+            gl=explicit_gl_accounts(text)
+            if gl:
+                detail["glAccounts"]=gl
+            if capture_coordinates:
+                detail["_longTextRow"]=y
+            errors.append(detail)
     # SAP counts all messages, including ones not materialized on the visible page.
     # Never drop errors or guess associations if that total cannot be reconciled.
     require(len(errors) == expected_errors, "KO8G_MESSAGE_COUNT_INCOMPLETE")
@@ -166,6 +201,173 @@ def wait_ready(sap, phase, timeout=180):
         time.sleep(0.15)
 
 
+
+# No clipboard, browser debugging, network, or persisted token. The helper
+# selects only the Performance Assistant titled window in the SAP GUI PID.
+PERFORMANCE_ASSISTANT_READER = r"""
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$u=[System.Windows.Automation.AutomationElement]
+$tree=[System.Windows.Automation.TreeScope]
+$id=[int]$env:SIG_SETTLEMENT_SAP_PROCESS_ID
+if($id -le 0){throw 'INVALID_SAP_PROCESS'}
+$pidMatch=[System.Windows.Automation.PropertyCondition]::new($u::ProcessIdProperty,$id)
+$nameMatch=[System.Windows.Automation.PropertyCondition]::new($u::NameProperty,'Performance Assistant')
+$windowMatch=[System.Windows.Automation.AndCondition]::new($pidMatch,$nameMatch)
+function Windows { return ,($u::RootElement.FindAll($tree::Children,$windowMatch)) }
+function Emit-ReaderResult($payload) {
+ $json=ConvertTo-Json -InputObject $payload -Depth 5 -Compress
+ [Console]::WriteLine('SIG_GL_RESULT:'+ [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)))
+}
+if($env:SIG_SETTLEMENT_LONGTEXT_MODE -eq 'PROBE'){
+ $w=Windows
+ Emit-ReaderResult @{windows=$w.Count}
+ exit 0
+}
+if($env:SIG_SETTLEMENT_LONGTEXT_MODE -ne 'READ_CLOSE'){throw 'INVALID_READER_MODE'}
+$deadline=[DateTime]::UtcNow.AddSeconds(3)
+$one=$null
+do{
+ $w=Windows
+ if($w.Count -gt 1){throw 'SAP_HELP_WINDOW_AMBIGUOUS'}
+ if($w.Count -eq 1){$one=$w.Item(0);break}
+ Start-Sleep -Milliseconds 125
+}while([DateTime]::UtcNow -lt $deadline)
+if($null -eq $one){Emit-ReaderResult @{found=$false;closed=$true;text=@()};exit 0}
+$text=[Collections.Generic.List[string]]::new()
+$closed=$false
+try {
+ $docMatch=[System.Windows.Automation.PropertyCondition]::new(
+   $u::ControlTypeProperty,[System.Windows.Automation.ControlType]::Document)
+ $doc=$one.FindFirst($tree::Descendants,$docMatch)
+ if($doc){
+  $text.Add([string]$doc.Current.Name)
+  $range=$null
+  if($doc.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern,[ref]$range)){
+   $s=$range.DocumentRange.GetText(16000)
+   if($s){$text.Add($s)}
+  }
+  $type=[System.Windows.Automation.PropertyCondition]::new(
+   $u::ControlTypeProperty,[System.Windows.Automation.ControlType]::Text)
+  $controls=$doc.FindAll($tree::Descendants,$type)
+  for($i=0;$i -lt [math]::Min($controls.Count,200);$i++){
+   $n=[string]$controls.Item($i).Current.Name
+   if($n -and $n.Length -le 1500){$text.Add($n)}
+  }
+ }
+} finally {
+ try {
+  $wp=$null
+  if($one.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern,[ref]$wp)){
+   $wp.Close()
+  }else{
+   $bt=[System.Windows.Automation.PropertyCondition]::new(
+     $u::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button)
+   $closeName=[System.Windows.Automation.PropertyCondition]::new($u::NameProperty,'Close')
+   $buttons=$one.FindAll($tree::Descendants,[System.Windows.Automation.AndCondition]::new($bt,$closeName))
+   if($buttons.Count -eq 1){
+    $invoke=$null
+    if($buttons.Item(0).TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)){
+     $invoke.Invoke()
+    }
+   }
+  }
+  $until=[DateTime]::UtcNow.AddMilliseconds(1400)
+  do {
+   if((Windows).Count -eq 0){$closed=$true;break}
+   Start-Sleep -Milliseconds 90
+  }while([DateTime]::UtcNow -lt $until)
+ }catch{}
+}
+Emit-ReaderResult @{found=$true;closed=$closed;text=$text.ToArray()}
+"""
+
+
+def sap_gui_pid(sap):
+    """Bind native help reader to the verified SAP session's actual Windows process."""
+    import ctypes
+    from ctypes import wintypes
+    x=ctypes.windll.user32.GetWindowThreadProcessId
+    x.argtypes=(wintypes.HWND,ctypes.POINTER(wintypes.DWORD))
+    x.restype=wintypes.DWORD
+    pid=wintypes.DWORD()
+    handle=int(sap.f("wnd[0]").Handle)
+    require(handle>0 and x(handle,ctypes.byref(pid)) and pid.value>0,"KO8G_LONG_TEXT_PROCESS_UNKNOWN")
+    return pid.value
+
+
+def assistant_read(mode, sap_pid):
+    executable=Path(os.environ.get("SIG_SETTLEMENT_HOST_PWSH",""))
+    require(executable.is_absolute() and executable.name.lower()=="pwsh.exe"
+            and executable.is_file(),"KO8G_LONG_TEXT_HOST_UNAVAILABLE")
+    env=dict(os.environ)
+    env["SIG_SETTLEMENT_LONGTEXT_MODE"]=mode
+    env["SIG_SETTLEMENT_SAP_PROCESS_ID"]=str(sap_pid)
+    # Launch the same PowerShell executable as the agent with its normal policy;
+    # never run a command/string from SAP, the desktop, or from job input.
+    result=subprocess.run([str(executable),"-NoLogo","-NoProfile","-NonInteractive","-Command",
+                           "& {\n"+PERFORMANCE_ASSISTANT_READER+"\n}"],env=env,
+                          timeout=12,capture_output=True,encoding="utf-8",
+                          creationflags=subprocess.CREATE_NO_WINDOW)
+    require(result.returncode==0 and len(result.stdout)<=450000,"KO8G_LONG_TEXT_READER_FAILED")
+    return decode_gl_reader_result(result.stdout)
+
+
+def decode_gl_reader_result(stdout):
+    records=re.findall(r"SIG_GL_RESULT:([A-Za-z0-9+/=]+)(?=\r?\n|\x1b|$)",stdout)
+    require(len(records)==1,"KO8G_LONG_TEXT_RESULT_AMBIGUOUS")
+    decoded=json.loads(base64.b64decode(records[0],validate=True))
+    require(isinstance(decoded,dict),"KO8G_LONG_TEXT_RESULT_INVALID")
+    return decoded
+
+
+def read_gl_long_text(sap, records, *, preview_only=False):
+    """Bounded enrichment. The linked red row and help heading both must match."""
+    pending=[r for r in records if not r.get("glAccounts") and r.get("_longTextRow") is not None][:12]
+    if not pending:
+        return
+    try:
+        pid=sap_gui_pid(sap)
+        require(assistant_read("PROBE",pid).get("windows")==0,"KO8G_LONG_TEXT_WINDOW_ALREADY_PRESENT")
+    except Exception:
+        return
+    for r in pending:
+        opened=False
+        try:
+            row=r["_longTextRow"]
+            info=sap.check(2)
+            require((str(info.Program),int(info.ScreenNumber))==("SAPMSSY0",120)
+                    and sap.f("wnd[1]").Text==MESSAGE_WINDOW,"KO8G_LONG_TEXT_WRONG_SCREEN")
+            cell=sap.f(f"wnd[1]/usr/lbl[5,{row}]")
+            icon=sap.f(f"wnd[1]/usr/lbl[76,{row}]")
+            long=sap.f("wnd[1]/tbar[0]/btn[42]")
+            require(str(cell.Text).strip()==r["message"] and icon.IconName=="F_HELP"
+                    and "long text exists" in str(icon.Tooltip).lower()
+                    and str(long.Tooltip).strip().lower().startswith("message long text"),
+                    "KO8G_LONG_TEXT_ROW_CHANGED")
+            cell.SetFocus()
+            opened=True
+            long.Press()
+            result=assistant_read("READ_CLOSE",pid)
+            require(result.get("closed") is True,"KO8G_LONG_TEXT_WINDOW_NOT_CLOSED")
+            opened=False
+            lines=result.get("text")
+            if not result.get("found") or not isinstance(lines,list) or not all(isinstance(x,str) for x in lines):
+                continue
+            heading=" ".join(r["message"].casefold().split())
+            document=" ".join(" ".join(lines).casefold().split())
+            # Never accept data from an unrelated SAP help topic.
+            require(heading in document,"KO8G_LONG_TEXT_HEADING_MISMATCH")
+            codes=explicit_gl_accounts("\n".join(lines))
+            if codes:
+                r["glAccounts"]=codes
+        except Exception:
+            if opened and not preview_only:
+                # Do not continue to actual posting if the viewer might still be open.
+                raise Hold("KO8G_LONG_TEXT_OUTCOME_UNVERIFIED")
+            break
+
 def read_classic_messages(sap, work, evidence_name, scope):
     i = sap.check(2)
     require((str(i.Program), int(i.ScreenNumber)) == ("SAPMSSY0",120)
@@ -177,8 +379,12 @@ def read_classic_messages(sap, work, evidence_name, scope):
     require(str(count.IconName) == "S_LEDR" and str(terminal.IconName) == "N_CRIT"
             and re.fullmatch(r"[0-9]+",str(count.Text).strip())
             and re.fullmatch(r"[0-9]+",str(terminal.Text).strip()), "KO8G_MESSAGE_COUNTER_UNVERIFIED")
-    return user_area_message_rows(tree, scope,expected_errors=int(count.Text),
-                                  expected_terminations=int(terminal.Text))
+    records=user_area_message_rows(tree,scope,expected_errors=int(count.Text),
+                                   expected_terminations=int(terminal.Text),capture_coordinates=True)
+    read_gl_long_text(sap,records)
+    for r in records:
+        r.pop("_longTextRow",None)
+    return records
 
 
 def try_open_basic_messages(sap, tree):
@@ -261,15 +467,24 @@ def run_test_pass(sap, work, orders, scope, attempt):
     return errors
 
 
-def summary(candidate, successful, test_errors, actual_errors=()):
+def summary(candidate, successful, test_errors, actual_errors=(), *, test_gl=None, posting_gl=None):
     skipped = sorted({str(int(v)).zfill(12) for v in test_errors})
     failed = sorted({str(int(v)).zfill(12) for v in actual_errors})
     require(len(skipped)+len(failed) <= MAX_REPORTED_ERRORS and not set(skipped)&set(failed),
             "KO8G_SUMMARY_NOT_RECONCILED")
     unresolved = None if successful is None else candidate - successful - len(skipped) - len(failed)
     require(unresolved is None or unresolved >= 0, "KO8G_SUMMARY_NOT_RECONCILED")
-    return {"candidateCount":candidate,"successfulCount":successful,
+    report={"candidateCount":candidate,"successfulCount":successful,
             "skippedTestOrders":skipped,"failedPostingOrders":failed,"unresolvedCount":unresolved}
+    accounts=[]
+    for phase,orders,codes in (("TEST_RUN",skipped,test_gl or {}),("POSTING",failed,posting_gl or {})):
+        for order in orders:
+            gl=list(codes.get(int(order),{}).values())
+            if 0<len(gl)<=8:
+                accounts.append({"order":order,"phase":phase,"glAccounts":gl})
+    if accounts:
+        report["errorAccounts"]=accounts
+    return report
 
 
 def digest_for(scope, orders):
@@ -277,7 +492,7 @@ def digest_for(scope, orders):
                                     separators=(",",":"),sort_keys=True).encode()).hexdigest()
 
 
-def choose_posting_scope(sap, work, request, initial, trace, excluded):
+def choose_posting_scope(sap, work, request, initial, trace, excluded, test_gl):
     """Only positively tested orders are eligible. No permit is written here."""
     remaining = initial[:]
     original_variant = read(work/"variant-before.private.json")
@@ -295,6 +510,7 @@ def choose_posting_scope(sap, work, request, initial, trace, excluded):
         # Persist all matched messages locally; only order IDs and counts go to Activa.
         write_once(work/f"test-exclusions-{attempt}.private.json",failed)
         excluded.update(bad)
+        add_error_accounts(test_gl, failed)
         next_orders=[v for v in remaining if int(v) not in bad]
         if not next_orders:
             return []
@@ -378,6 +594,9 @@ def execute_once(sap, work, job_id, digest, count, result_out=None, eligible_ord
             result_out["processedOrders"]=None
         if eligible_orders is not None:
             result_out["_failedPostingOrders"]=sorted({row["order"] for row in failed})
+            actual_gl={}
+            add_error_accounts(actual_gl,failed)
+            result_out["_failedPostingAccounts"]=actual_gl
     return outcome
 
 
@@ -421,6 +640,7 @@ def run(args):
         args.work.mkdir()
     report={**request,"status":"HELD","orders":None,"processedOrders":None,"artifacts":[]}
     excluded=set()
+    test_gl={}
     candidate_count=0
     try:
         with trace.step("KOC4"):
@@ -435,10 +655,10 @@ def run(args):
             sap.prepare(request,orders,args.work,allow_company_change=True,force_clipboard=True,from_home=True)
         candidate_count=len(orders)
         with trace.step("KO8G_TEST_GATE"):
-            orders=choose_posting_scope(sap,args.work,request,orders,trace,excluded)
+            orders=choose_posting_scope(sap,args.work,request,orders,trace,excluded,test_gl)
         if not orders:
             report.update(status="TEST_ALL_SKIPPED",orders=0,processedOrders=0,
-                          orderSummary=summary(candidate_count,0,excluded))
+                          orderSummary=summary(candidate_count,0,excluded,test_gl=test_gl))
             sap.command("/n")
             sap.home()
             return 0
@@ -456,13 +676,14 @@ def run(args):
             report["status"]=execute_once(sap,args.work,raw["id"],manifest,len(orders),report,eligible_orders=orders)
         if report["status"] in ("ACTUAL_COMPLETED","ACTUAL_EXCEPTION"):
             failed=report.pop("_failedPostingOrders",[])
+            posting_gl=report.pop("_failedPostingAccounts",{})
             success=report.get("processedOrders")
             if success is not None and success+len(failed)>len(orders):
                 success=None
             if len(failed)+len(excluded)>MAX_REPORTED_ERRORS:
                 failed=[]
             report["processedOrders"]=success
-            report["orderSummary"]=summary(candidate_count,success,excluded,failed)
+            report["orderSummary"]=summary(candidate_count,success,excluded,failed,test_gl=test_gl,posting_gl=posting_gl)
             # Evidence is written already. A navigation error must not cause a second Execute.
             try:
                 sap.command("/n")
@@ -480,6 +701,7 @@ def run(args):
         if report["status"]=="HELD" and excluded and candidate_count>len(excluded):
             report.update(orders=0,processedOrders=0,orderSummary=summary(candidate_count,0,excluded))
         report.pop("_failedPostingOrders",None)
+        report.pop("_failedPostingAccounts",None)
         report.pop("artifacts",None)
         report["lastStage"]=trace.last_stage()
         with trace.step("RESULT_LOCAL"):
