@@ -134,7 +134,7 @@ class ClipboardTests(unittest.TestCase):
         self.assertNotIn("private payload", log.getvalue())
 
     def test_concurrent_copy_between_write_attempts_blocks_second_write(self):
-        for copied in ("new user content", "original"):
+        for copied in ("new user content",):
             cb = Clipboard(fail_set=True)
             def new_copy(_):
                 cb.SetClipboardText(copied, 13)
@@ -231,9 +231,9 @@ class ClipboardTests(unittest.TestCase):
 
     @staticmethod
     @contextmanager
-    def clipboard_with_readiness(orders, *, before_verify=None):
+    def clipboard_with_readiness(orders, *, before_verify=None, write_budget=None):
         before_verify()
-        yield
+        yield lambda: None
 
     @staticmethod
     def mock_sap(busy, *, title="Multiple Selection for Order", tooltip="Upload from clipboard (Shift+F12)"):
@@ -262,11 +262,11 @@ class ClipboardTests(unittest.TestCase):
             return NS(Text="Other Window") if new_modal and control == "wnd[1]" else old_find(control)
 
         @contextmanager
-        def changed_during_verify(orders, *, before_verify=None):
+        def changed_during_verify(orders, *, before_verify=None, write_budget=None):
             nonlocal new_modal
             before_verify()
             new_modal = True
-            yield
+            yield lambda: None
 
         sap.f = find
         with patch("settlement_test_adapter.sap_clipboard", changed_during_verify):

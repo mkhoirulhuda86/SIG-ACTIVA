@@ -1,8 +1,8 @@
 function Publish-OtaWorkerStartupProof {
  param([bool]$Enabled,[bool]$OwnsWorkerMutex,[object]$AcceptedHeartbeat,[string]$State,[string]$ContactUtc,
-       [Parameter(Mandatory)][IO.TextReader]$InputPipe,[Parameter(Mandatory)][IO.TextWriter]$OutputPipe)
+       [Parameter(Mandatory)][IO.TextReader]$InputPipe,[Parameter(Mandatory)][IO.TextWriter]$OutputPipe,[hashtable]$BootIdentity)
  if(-not $Enabled){return $false}
- if(-not $OwnsWorkerMutex -or $null -eq $AcceptedHeartbeat -or $AcceptedHeartbeat.ok -ne $true -or $State -cnotin 'READY','WAITING_LOGIN'){return $false}
+ if(-not $OwnsWorkerMutex -or $null -eq $AcceptedHeartbeat -or $AcceptedHeartbeat.ok -ne $true -or ($State -cnotin 'READY','WAITING_LOGIN','OTA_IDLE' -or ($State -ceq 'OTA_IDLE' -and $AcceptedHeartbeat.otaIdle -ne $true))){return $false}
  $fresh=[DateTimeOffset]::MinValue
  if(-not [DateTimeOffset]::TryParse($ContactUtc,[ref]$fresh) -or
     ([DateTimeOffset]::UtcNow-$fresh).TotalSeconds -gt 5 -or $fresh -gt [DateTimeOffset]::UtcNow.AddSeconds(1)){throw 'OTA_WORKER_CONTACT_STALE'}
@@ -25,6 +25,7 @@ function Publish-OtaWorkerStartupProof {
     $x.bootId -cnotmatch '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or $x.bootId -eq [guid]::Empty.ToString() -or
     ($x.seq -isnot [long] -and $x.seq -isnot [int]) -or $x.seq -lt 1 -or $x.seq -gt 9007199254740991L){throw 'OTA_WORKER_CHALLENGE_BAD'}
  $wire=[ordered]@{pid=$PID;bootId=$x.bootId;seq=$x.seq;digest=$x.digest;nonce=$x.nonce;contactUtc=$fresh.ToUniversalTime().ToString('o');state=$State}
+ if($null -ne $BootIdentity){$BootIdentity.bootId=$x.bootId;$BootIdentity.seq=$x.seq;$BootIdentity.digest=$x.digest}
  $OutputPipe.WriteLine((ConvertTo-Json -InputObject $wire -Compress))
  $OutputPipe.Flush()
  return $true

@@ -5,7 +5,7 @@ import {basename,dirname,isAbsolute,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID,createPublicKey} from 'node:crypto';
 import {openDesktopAgentOtaJournal} from './desktop-agent-ota-journal.mjs';
-import {createDesktopAgentOtaTransport} from './desktop-agent-ota-transport.mjs';
+import {createDesktopAgentOtaTransport,nativeHttpsRequest} from './desktop-agent-ota-transport.mjs';
 import {createDesktopAgentOtaSupervisor} from './desktop-agent-ota-supervisor.mjs';
 const here=dirname(fileURLToPath(import.meta.url)),MAX=131072;
 const fail=(code)=>{throw Error(code);};
@@ -73,6 +73,30 @@ async function ackStartup(c,observed){
   await put(tmp,b,2048);await rename(tmp,path);
  }finally{try{await unlink(tmp);}catch(e){if(e.code!=='ENOENT')throw e;}}
 }
+async function enrollPairedAgent(c,host,deviceToken,machineOidc){
+ if(!id(c.SeedReleaseId))return true; // Initial controlled single-device bootstrap is unchanged.
+ const active=await host.call('observe');
+ if(!active?.healthy||!id(active.startId))return false;
+ const publicKey=await host.call('enrollmentPublicKey');
+ if(typeof publicKey!=='string'||!/^[a-zA-Z0-9_-]{50,205}$/.test(publicKey))return false;
+ const fields={releaseId:c.SeedReleaseId,sequence:active.sequence,packageSha256:active.packageSha256,startId:active.startId,publicKey};
+ const request=async(action,values={})=>{
+  const body=Buffer.from(JSON.stringify({protocol:1,action,...fields,...values}));
+  const headers={Authorization:'Bearer '+deviceToken,Accept:'application/json','Content-Type':'application/json','Content-Length':String(body.length),'Accept-Encoding':'identity'};
+  if(c.channel==='staging'&&machineOidc)headers['x-vercel-trusted-oidc-idp-token']=machineOidc;
+  const data=await nativeHttpsRequest({endpoint:c.Origin+'/api/desktop-agent/ota/enroll',method:'POST',headers,body,timeoutMs:15000,maxBytes:4096,exactBytes:null,contentType:'application/json'});
+  return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(data));
+ };
+ try{
+  const fresh=await request('challenge');
+  if(fresh?.status==='ALREADY_ENROLLED')return true;
+  if(typeof fresh?.nonce!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(fresh.nonce))return false;
+  const proof=await host.call('signEnrollment',{...fields,nonce:fresh.nonce});
+  if(typeof proof!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(proof))return false;
+  const receipt=await request('confirm',{nonce:fresh.nonce,proof});
+  return receipt?.status==='ENROLLED'||receipt?.status==='ALREADY_ENROLLED';
+ }catch{return false;}
+}
 const pause=(ms)=>new Promise(r=>setTimeout(r,ms));
 async function main(){
  if(process.platform!=='win32'||process.argv.length!==4||process.argv[2]!=='--profile')fail('OTA_WINDOWS_PROFILE_REQUIRED');
@@ -99,7 +123,12 @@ async function main(){
   recover:args=>host.call('recover',args),
  };
  const supervisor=createDesktopAgentOtaSupervisor({transport,local,journal});
- while(host.alive()){await supervisor.cycle();await pause(12000);}
+ let enrolled=!id(c.SeedReleaseId);
+ while(host.alive()){
+  if(await host.call('pausedOrStopped')===true)return;
+  if(!enrolled){enrolled=await enrollPairedAgent(c,host,deviceToken,machineOidc);if(!enrolled){await pause(60000);continue;}}
+  await supervisor.cycle();await pause(12000);
+ }
  fail('OTA_HOST_UNAVAILABLE');
  }finally{host.close();}
 }
