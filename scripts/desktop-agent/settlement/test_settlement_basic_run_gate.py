@@ -2,72 +2,126 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from settlement_actual_adapter import Hold, test_gate as run_test_gate
+from settlement_actual_adapter import (
+    Hold, choose_posting_scope, digest_for, run, run_test_pass, summary,
+    user_area_message_rows,
+)
 
 
-class SettlementPostingGate(unittest.TestCase):
-    def fake(self, outcome):
+def lbl(x, y, text, icon="", tooltip=""):
+    return {"Id":f"/app/con[0]/ses[0]/wnd[1]/usr/lbl[{x},{y}]","Type":"GuiLabel",
+            "Text":text,"IconName":icon,"Tooltip":tooltip}
+
+
+def modal(sender="000001234567", leading_error=False):
+    rows=[lbl(1,1,"Typ"),lbl(5,1,"Message text"),
+          lbl(1,3,"","S_LEDG","Information"),lbl(5,3,"Sender: ORD "+sender+" example"),
+          lbl(1,4,"","S_LEDR","Error"),lbl(5,4,"example allocation error")]
+    return rows[0:2]+rows[4:] if leading_error else rows
+
+
+class SelectiveSettlementTests(unittest.TestCase):
+    def test_modal_explicit_sender_and_error_counter(self):
+        self.assertEqual(user_area_message_rows(modal(),{1234567},expected_errors=1,expected_terminations=0),
+                         [{"order":"000001234567","message":"example allocation error"}])
+        for tree,scope,count,termination in [
+            (modal(),{123},1,0),(modal(leading_error=True),{1234567},1,0),
+            (modal(),{1234567},2,0),(modal(),{1234567},1,1),
+        ]:
+            with self.subTest(scope=scope,count=count,termination=termination):
+                with self.assertRaises(Hold):
+                    user_area_message_rows(tree,scope,expected_errors=count,expected_terminations=termination)
+
+    def test_refuses_preexisting_posting_grant(self):
         sap=Mock()
-        execute=Mock(Tooltip="Execute")
-        back=Mock(Tooltip="Back (F3)")
-        objects={
-            "wnd[0]/usr/chkLKO74-LIST":Mock(Selected=True),
-            "wnd[0]/tbar[1]/btn[8]":execute,
-            "wnd[0]/tbar[0]/btn[3]":back,
-            "wnd[0]":Mock(Id="/app/con[0]/ses[0]/wnd[0]",Text="Orders Basic list"),
-        }
-        sap.f.side_effect=objects.__getitem__
-        sap.check.return_value=Mock(Program="SAPLOBJ1_PROCESSING_LOG")
-        sap.s.GetObjectTree.return_value=json.dumps({"Text":outcome})
-        return sap,execute,back
-
-    def test_explicit_clean_result_returns_to_test_mode(self):
-        sap,execute,back=self.fake("Processing completed with no errors")
-        with TemporaryDirectory() as d:
-            work=Path(d)
-            run_test_gate(sap,work,["123"],"demo")
-            self.assertFalse((work/"posting-ready.json").exists())
-            self.assertFalse((work/"posting-permit.json").exists())
-            self.assertTrue((work/"ko8g-test-evidence.private.json").is_file())
-        execute.Press.assert_called_once()
-        back.Press.assert_called_once()
-        self.assertEqual(sap.main.call_count,2)
-        self.assertTrue(all(x.kwargs=={"test_mode":True} for x in sap.main.call_args_list))
-
-    def test_error_keeps_local_evidence_and_never_returns_for_post(self):
-        sap,execute,back=self.fake("Processing completed with errors")
-        with TemporaryDirectory() as d:
-            work=Path(d)
-            with self.assertRaisesRegex(Hold,"KO8G_TEST_EXCEPTION_BEFORE_POSTING"):
-                run_test_gate(sap,work,["123"],"demo")
-            evidence=json.loads((work/"ko8g-test-messages.private.json").read_text(encoding="utf-8"))
-            self.assertFalse(evidence["detailsComplete"])
-            self.assertEqual(evidence["messageDetail"],"ORDER_MESSAGE_NOT_AVAILABLE")
-            self.assertFalse((work/"posting-ready.json").exists())
-        execute.Press.assert_called_once()
-        back.Press.assert_not_called()
-
-    def test_unknown_is_not_success(self):
-        sap,execute,back=self.fake("SAP returned a list")
-        with TemporaryDirectory() as d:
-            work=Path(d)
-            with self.assertRaisesRegex(Hold,"KO8G_TEST_OUTCOME_UNVERIFIED"):
-                run_test_gate(sap,work,["123"],"demo")
-            self.assertFalse((work/"posting-ready.json").exists())
-        execute.Press.assert_called_once()
-        back.Press.assert_not_called()
-
-    def test_refuses_old_permit(self):
-        sap,execute,back=self.fake("Processing completed with no errors")
         with TemporaryDirectory() as d:
             work=Path(d)
             (work/"posting-permit.json").write_text("{}")
             with self.assertRaisesRegex(Hold,"KO8G_TEST_STARTED_AFTER_POSTING_GRANT"):
-                run_test_gate(sap,work,["123"],"demo")
-        execute.Press.assert_not_called()
-        back.Press.assert_not_called()
+                run_test_pass(sap,work,["123"],"example",1)
+        sap.main.assert_not_called()
+
+    def test_excludes_then_requires_new_pass_for_remainder(self):
+        sap=Mock()
+        request={"company":"7000","period":12,"year":2026,"mode":"ACTUAL_RUN"}
+        with TemporaryDirectory() as d:
+            work=Path(d)
+            (work/"variant-before.private.json").write_text("[]")
+            excluded=set()
+            with patch("settlement_actual_adapter.verify_saved"), patch(
+                "settlement_actual_adapter.run_test_pass",
+                side_effect=[[{"order":"3","message":"not settled"}],[]],
+            ) as test:
+                chosen=choose_posting_scope(sap,work,request,["1","2","3"],Mock(),excluded)
+            self.assertEqual(chosen,["1","2"])
+            self.assertEqual(test.call_args_list[1].args[2],["1","2"])
+            self.assertEqual(test.call_args_list[1].args[3],digest_for(request,["1","2"]))
+            self.assertEqual(excluded,{3})
+            self.assertFalse((work/"posting-ready.json").exists())
+            self.assertTrue((work/"test-exclusions-1.private.json").is_file())
+        sap.save_orders.assert_called_once()
+
+    def test_all_bad_orders_are_not_replaced_or_posted(self):
+        sap=Mock()
+        with TemporaryDirectory() as d:
+            work=Path(d)
+            (work/"variant-before.private.json").write_text("[]")
+            excluded=set()
+            with patch("settlement_actual_adapter.verify_saved"), patch(
+                "settlement_actual_adapter.run_test_pass",return_value=[{"order":"9","message":"error"}],
+            ):
+                self.assertEqual(choose_posting_scope(sap,work,{"company":"7000"},["9"],Mock(),excluded),[])
+            self.assertEqual(excluded,{9})
+            self.assertFalse((work/"posting-ready.json").exists())
+        sap.save_orders.assert_not_called()
+
+    def test_summary_does_not_infer_posted_orders(self):
+        self.assertEqual(summary(78,None,{10},{11}),{
+            "candidateCount":78,"successfulCount":None,"skippedTestOrders":["000000000010"],
+            "failedPostingOrders":["000000000011"],"unresolvedCount":None})
+        self.assertEqual(summary(78,76,{10},{11})["unresolvedCount"],0)
+        self.assertEqual(summary(78,75,{10},{11})["unresolvedCount"],1)
+        with self.assertRaises(Hold):
+            summary(1,1,{10},{11})
+
+    def test_actual_worker_grant_bound_to_subset_not_initial_file(self):
+        job_id="10000000-0000-0000-0000-000000000001"
+        req={"id":job_id,"mode":"ACTUAL_RUN","company":"7000","year":2026,"period":12}
+        scope={k:v for k,v in req.items() if k!="id"}
+        with TemporaryDirectory() as d:
+            root=Path(d); work=root/"job"
+            request=root/"request.json"; request.write_text(json.dumps(req))
+            profile=root/"profile.json"; profile.write_text("{}")
+            config=root/"config.json"
+            config.write_text(json.dumps({"allowActualRun":True,"actualCompanies":["7000"],"sapProfile":str(profile)}))
+            args=Mock(request=request,config=config,work=work)
+            def pick(sap, path, scope, initial, trace, excluded):
+                self.assertFalse((path/"posting-ready.json").exists())
+                excluded.add(33)
+                return ["11","22"]
+            def permit(path, id, manifest):
+                r=json.loads((path/"posting-ready.json").read_text(encoding="utf-8"))
+                self.assertEqual(r,{"id":job_id,"manifest":digest_for(scope,["11","22"]),"orderCount":2})
+                self.assertNotEqual(manifest,digest_for(scope,["11","22","33"]))
+            def post(sap, path, id, manifest, count, out, *, eligible_orders):
+                self.assertEqual(eligible_orders,["11","22"])
+                out["processedOrders"]=2
+                return "ACTUAL_COMPLETED"
+            with patch("settlement_actual_adapter.Sap"), \
+                 patch("settlement_actual_adapter.extract_parallel",return_value=["11","22","33"]), \
+                 patch("settlement_actual_adapter.choose_posting_scope",side_effect=pick), \
+                 patch("settlement_actual_adapter.read_permit",side_effect=permit) as check, \
+                 patch("settlement_actual_adapter.execute_once",side_effect=post) as fire, \
+                 patch("settlement_actual_adapter.read",wraps=lambda path: [] if path.name=="variant-before.private.json" else json.loads(path.read_text())), \
+                 patch("settlement_actual_adapter.verify_saved"):
+                self.assertEqual(run(args),0)
+                check.assert_called_once()
+                fire.assert_called_once()
+            result=json.loads((work/"result.json").read_text(encoding="utf-8"))
+            self.assertEqual(result["orders"],2)
+            self.assertEqual(result["orderSummary"],summary(3,2,{33}))
 
 
 if __name__=="__main__":
