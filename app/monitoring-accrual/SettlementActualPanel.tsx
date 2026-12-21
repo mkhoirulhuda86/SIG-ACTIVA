@@ -1,6 +1,6 @@
 "use client";
 import {useEffect,useRef,useState} from 'react';
-import {settlementSuccessCount} from '@/lib/settlement/actual-result';
+import {settlementSuccessCount,type SettlementOrderSummary} from '@/lib/settlement/actual-result';
 import DesktopAgentDevicePicker from '@/components/DesktopAgentDevicePicker';
 import { hasSelectedAgentDevice,type SelectableAgentDevice } from '@/lib/desktop-agent/device-picker';
 const historyColumns=['Periode','Company','Perangkat','Status','Sumber','Diminta (WIB)','Catatan'] as const;
@@ -9,15 +9,19 @@ const maximumColumnWidth=1024;
 const boundWidth=(v:number,index:number)=>Math.min(maximumColumnWidth,Math.max(columnMinimums[index],v));
 
 type Scope={company:string;year:number;period:number;deviceId:string};
-type Outcome={status:string;processedOrders?:number|null;orders?:number|null;executed?:boolean|null};
+type Outcome={status:string;processedOrders?:number|null;orders?:number|null;executed?:boolean|null;orderSummary?:SettlementOrderSummary};
 type Job=Scope&{id:string;status:string;source?:string;createdAt?:string;updatedAt?:string;result?:Outcome;preparedOrderCount?:number|null};
 type Actual={history?:{available:boolean;hiddenBefore:string|null;canClear:boolean};postingEnabled:boolean;defaultDeviceId:string;companies:string[];devices:SelectableAgentDevice[];jobs:Job[]};
 const HISTORY_PAGE_SIZE=6;
 const pageButton='min-h-11 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-700 disabled:opacity-50';
-const label:Record<string,string>={QUEUED:'Antrean',RUNNING:'Berjalan',POSTING:'Izin posting diberikan',DONE:'Hasil diterima',EXPIRED:'Kedaluwarsa tanpa posting',UNVERIFIED:'Perlu verifikasi SAP',HELD:'Ditahan sebelum posting',NO_ORDERS:'Tidak ada order',ACTUAL_COMPLETED:'KO8G selesai',ACTUAL_EXCEPTION:'Ada exception',ACTUAL_UNVERIFIED:'Posting belum terverifikasi'};
+const label:Record<string,string>={QUEUED:'Antrean',RUNNING:'Berjalan',POSTING:'Izin posting diberikan',DONE:'Hasil diterima',EXPIRED:'Kedaluwarsa tanpa posting',UNVERIFIED:'Perlu verifikasi SAP',HELD:'Ditahan sebelum posting',TEST_ALL_SKIPPED:'Semua order dilewati setelah Test Run',NO_ORDERS:'Tidak ada order',ACTUAL_COMPLETED:'KO8G selesai',ACTUAL_EXCEPTION:'Ada exception',ACTUAL_UNVERIFIED:'Posting belum terverifikasi'};
 function outcomeInStatus(result?:Outcome){
- return result?.status==='ACTUAL_COMPLETED'||result?.status==='ACTUAL_EXCEPTION'||result?.status==='NO_ORDERS';
+ return result?.status==='ACTUAL_COMPLETED'||result?.status==='ACTUAL_EXCEPTION'||result?.status==='NO_ORDERS'||result?.status==='TEST_ALL_SKIPPED'||(result?.status==='HELD'&&Boolean(result.orderSummary));
 }
+const exceptionCount=(summary:SettlementOrderSummary)=>summary.skippedTestOrders.length+summary.failedPostingOrders.length;
+const statusClass=(result:Outcome)=>'inline-block rounded-lg px-2 py-1 font-medium '+
+ (result.status==='ACTUAL_EXCEPTION'||result.status==='TEST_ALL_SKIPPED'||result.status==='HELD'||
+  Boolean(result.orderSummary&&exceptionCount(result.orderSummary))?'bg-amber-100 text-amber-900':'bg-emerald-50 text-emerald-900');
 function when(value?:string){
   const time=value?new Date(value):null;
   return time&&Number.isFinite(time.valueOf())?new Intl.DateTimeFormat('id-ID',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Jakarta'}).format(time):'–';
@@ -28,6 +32,12 @@ export function settlementScopeQueueStatus(jobs:Job[],scope:Pick<Scope,'company'
 }
 export function SettlementHistoryNote({result,preparedOrderCount}:{result:Outcome;preparedOrderCount?:number|null}){
  const count=settlementSuccessCount(result,preparedOrderCount);
+ if(result.orderSummary){
+   const summary=result.orderSummary;
+   const errors=exceptionCount(summary);
+   const errorsLabel=errors===0&&result.status==='ACTUAL_EXCEPTION'?'eror belum teridentifikasi':`${errors} eror`;
+   return <span>{`${summary.candidateCount} order • ${count===null?'jumlah berhasil belum terbaca':`${count} berhasil`} • ${errorsLabel}`}</span>;
+ }
  if(result.status==='NO_ORDERS')return <span>Tidak ada order · 0 order</span>;
  if(result.status==='ACTUAL_COMPLETED'||result.status==='ACTUAL_EXCEPTION'){
    const status=result.status==='ACTUAL_EXCEPTION'?'Ada exception':'KO8G selesai';
@@ -35,6 +45,46 @@ export function SettlementHistoryNote({result,preparedOrderCount}:{result:Outcom
  }
  return <span>{label[result.status]||'Periksa status SAP'}</span>;
 }
+export function SettlementOrderDetails({summary}:{summary:SettlementOrderSummary}){
+  const accounts=new Map((summary.errorAccounts??[]).map(row=>[row.order,row.glAccounts]));
+  const rows=[
+    ...summary.skippedTestOrders.map(id=>({id,phase:'Test Run'})),
+    ...summary.failedPostingOrders.map(id=>({id,phase:'Posting'})),
+  ];
+  if(rows.length===0)return <p>Tidak ada order eror yang teridentifikasi.</p>;
+  return <div className="max-h-80 overflow-auto rounded border border-slate-200" tabIndex={0} aria-label="Daftar order eror">
+    <table className="w-full text-left text-sm">
+      <caption className="sr-only">Order dan akun GL yang dilaporkan eror oleh SAP</caption>
+      <thead className="sticky top-0 bg-slate-100"><tr>
+        <th scope="col" className="px-3 py-2">No order</th>
+        <th scope="col" className="px-3 py-2">Status eror</th>
+        <th scope="col" className="px-3 py-2">GL akun eror</th>
+      </tr></thead>
+      <tbody className="divide-y divide-slate-100">
+        {rows.map(({id,phase})=>{
+          const gl=accounts.get(id);
+          return <tr key={id}>
+            <th scope="row" className="whitespace-nowrap px-3 py-2 font-mono font-normal">{id}</th>
+            <td className="px-3 py-2">{phase}</td>
+            <td className="break-words px-3 py-2">{gl?.length?gl.join(', '):'Belum terbaca'}</td>
+          </tr>;
+        })}
+      </tbody>
+    </table>
+  </div>;
+}
+
+function SettlementSelectiveNote({result}:{result:Outcome}){
+  const summary=result.orderSummary;
+  if(!summary)return null;
+  const notes:string[]=[];
+  if(result.status==='TEST_ALL_SKIPPED')notes.push('Semua order dilewati setelah Test Run. Tidak ada posting.');
+  if(result.status==='HELD')notes.push('Ditahan sebelum posting. Tidak ada posting.');
+  if(summary.unresolvedCount===null&&result.executed===true)notes.push('Jumlah order yang masih perlu verifikasi belum diketahui.');
+  if(summary.unresolvedCount!==null&&summary.unresolvedCount>0)notes.push(`${summary.unresolvedCount} order perlu verifikasi.`);
+  return notes.length?<p className="text-slate-700">{notes.join(' ')}</p>:<span>–</span>;
+}
+
 export default function SettlementActualPanel({open,year,period,onFiscalChange}:{open:boolean;year:string;period:string;onFiscalChange?:(value:{year:string;period:string})=>void}){
   const historyTable=useRef<HTMLTableElement>(null);
   const [columnWidths,setColumnWidths]=useState<number[]|null>(null);
@@ -54,6 +104,13 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
  const [readFailed,setReadFailed]=useState(false);
  const [historyPage,setHistoryPage]=useState(0);
  const [historyBusy,setHistoryBusy]=useState(false);
+ const [errorDetails,setErrorDetails]=useState<{summary:SettlementOrderSummary;company:string;period:number;year:number}|null>(null);
+ const errorDialog=useRef<HTMLDialogElement>(null);
+ const errorStatusButton=useRef<HTMLButtonElement|null>(null);
+ useEffect(()=>{
+   const dialog=errorDialog.current;
+   if(errorDetails&&dialog&&!dialog.open)dialog.showModal();
+ },[errorDetails]);
  const historyGeneration=useRef(0);
  async function changeHistory(action:'CLEAR'|'RESTORE'){
   if(historyBusy||!data?.history?.available)return;
@@ -155,6 +212,18 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
     <button type="button" aria-haspopup="dialog" className="min-h-11 rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" disabled={busy||historyBusy||selectedScopeBusy||!selected||!company||!/^20\d{2}$/.test(year)||!Number.isInteger(Number(period))||Number(period)<1||Number(period)>16}
       onClick={()=>{setMessage('');setReview({company,year:Number(year),period:Number(period),deviceId:selectedId});}}>{data.postingEnabled?'Run Settlement':'Tinjau perangkat'}</button>
   </div>
+  <dialog ref={errorDialog} aria-labelledby="settlement-error-detail-title"
+    className="m-auto w-[min(38rem,calc(100vw-2rem))] rounded-xl border border-slate-200 bg-white p-5 shadow-xl backdrop:bg-slate-900/40"
+    onClose={()=>{setErrorDetails(null);if(errorStatusButton.current?.isConnected)errorStatusButton.current.focus();}}>
+    {errorDetails&&<>
+      <div className="mb-4 flex items-start justify-between gap-3">
+        <div><h4 id="settlement-error-detail-title" className="font-semibold">Detail order eror Settlement</h4>
+          <p className="text-sm text-slate-600">Company {errorDetails.company} · Periode {String(errorDetails.period).padStart(2,'0')}/{errorDetails.year}</p></div>
+        <button type="button" className="min-h-11 rounded border px-3 text-sm" onClick={()=>errorDialog.current?.close()}>Tutup</button>
+      </div>
+      <SettlementOrderDetails summary={errorDetails.summary}/>
+    </>}
+  </dialog>
   <dialog ref={reviewDialog} aria-labelledby="settlement-posting-review-title" className="m-auto w-[min(28rem,calc(100vw-2rem))] rounded-xl border border-slate-200 bg-white p-5 text-sm shadow-xl backdrop:bg-slate-900/40"
     onCancel={e=>{e.preventDefault();e.stopPropagation();if(!busy)setReview(null);}}>
   {review && <>
@@ -224,13 +293,23 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
             <td className="break-words px-3 py-2">{device?.name??"Tidak aktif"}</td>
             <td className="break-words px-3 py-2">
               {j.result&&outcomeInStatus(j.result)
-                ? <span className={'inline-block rounded-lg px-2 py-1 font-medium '+(j.result.status==='ACTUAL_EXCEPTION'?'bg-amber-100 text-amber-900':'bg-emerald-50 text-emerald-900')}><SettlementHistoryNote result={j.result} preparedOrderCount={j.preparedOrderCount}/></span>
+                ? j.result.orderSummary&&exceptionCount(j.result.orderSummary)>0
+                  ? <button type="button" aria-haspopup="dialog" title="Lihat detail order eror"
+                      className={statusClass(j.result)+' text-left underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-700'}
+                      onClick={event=>{
+                        const summary=j.result?.orderSummary;
+                        if(!summary)return;
+                        errorStatusButton.current=event.currentTarget;
+                        setErrorDetails({summary,company:j.company,period:j.period,year:j.year});
+                      }}><SettlementHistoryNote result={j.result} preparedOrderCount={j.preparedOrderCount}/></button>
+                  : <span className={statusClass(j.result)}><SettlementHistoryNote result={j.result} preparedOrderCount={j.preparedOrderCount}/></span>
                 : <span className={'rounded-full px-2 py-1 font-medium '+(j.status==='UNVERIFIED'?'bg-amber-100 text-amber-900':j.status==='DONE'?'bg-emerald-50 text-emerald-900':'bg-slate-100 text-slate-800')}>{label[j.status]||j.status}</span>}
             </td>
             <td className="px-3 py-2">{j.source==='SCHEDULE'?'Jadwal':j.source==='MANUAL'?'Manual':'–'}</td>
             <td className="px-3 py-2">{when(j.createdAt)}</td>
             <td className="break-words px-3 py-2">
-              {j.result ? (outcomeInStatus(j.result)?'–':<SettlementHistoryNote result={j.result}/>) :
+              {j.result?.orderSummary ? <SettlementSelectiveNote result={j.result}/> :
+                 j.result ? (outcomeInStatus(j.result)?'–':<SettlementHistoryNote result={j.result}/>) :
                 j.status==='QUEUED'?'Menunggu Desktop Agent':j.status==='RUNNING'?'Menyiapkan order SAP':j.status==='POSTING'?'Menunggu hasil SAP':j.status==='UNVERIFIED'?'Cek log SAP sebelum melanjutkan':'–'}
             </td>
           </tr>})}
