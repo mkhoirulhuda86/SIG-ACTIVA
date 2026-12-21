@@ -1,0 +1,50 @@
+name: Desktop Agent OTA candidate from main
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/desktop-agent/Run-DesktopAgent.ps1'
+      - 'scripts/desktop-agent/Run-SettlementActual.ps1'
+      - 'scripts/desktop-agent/settlement/settlement_actual_adapter.py'
+      - 'scripts/desktop-agent/settlement/settlement_test_adapter.py'
+      - 'scripts/desktop-agent/settlement/settlement_koc4_parallel.py'
+      - 'scripts/desktop-agent/ota/Prepare-SettlementParallelPayload.ps1'
+      - 'scripts/desktop-agent/ota/Build-MainOtaCandidate.ps1'
+      - 'scripts/desktop-agent/ota-release.py'
+      - '.github/workflows/desktop-agent-ota-from-main.yml'
+  pull_request:
+    paths:
+      - '.github/workflows/desktop-agent-ota-from-main.yml'
+      - 'scripts/desktop-agent/ota/**'
+      - 'scripts/desktop-agent/Run-DesktopAgent.ps1'
+      - 'scripts/desktop-agent/Run-SettlementActual.ps1'
+      - 'scripts/desktop-agent/settlement/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verified-candidate:
+    if: github.repository == 'mkhoirulhuda86/SIG-ACTIVA' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request')
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Settlement regressions
+        shell: pwsh
+        run: python -B -m unittest discover -s scripts/desktop-agent/settlement -p test_settlement*.py
+      - name: OTA verification and rollback regressions
+        shell: pwsh
+        run: ./scripts/desktop-agent/ota/Test-SettlementMultifileOta.ps1
+      - name: Build exact commit candidate without signing keys
+        shell: pwsh
+        run: ./scripts/desktop-agent/ota/Build-MainOtaCandidate.ps1 -SourceCommit $env:GITHUB_SHA -OutputParent $env:RUNNER_TEMP
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: desktop-agent-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/desktop-agent-candidate/
+          if-no-files-found: error
+          retention-days: 7
