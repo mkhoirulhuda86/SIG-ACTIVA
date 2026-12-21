@@ -89,7 +89,8 @@ function groupingDescriptionFor(item: JournalAccrual, realisasi: JournalRealisas
 }
 
 export function realisasiLineText(item: JournalAccrual, realisasi: JournalRealisasi, postingDate = realisasiPostingDate(realisasi.tanggalRealisasi)): string {
-  const prefix = ['blk', clean(item.noPo)].filter(Boolean).join(' ');
+  // HANDAK is a synthetic PO key; the master description already identifies it.
+  const prefix = ['blk', isHandak(item) ? '' : clean(item.noPo)].filter(Boolean).join(' ');
   const suffix = postingDate.slice(4, 6) + postingDate.slice(2, 4);
   const available = MAX_LINE_TEXT - prefix.length - suffix.length - 2;
   if (available < 0) throw new Error('Nomor PO terlalu panjang untuk line text jurnal.');
