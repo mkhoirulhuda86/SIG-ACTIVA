@@ -339,6 +339,7 @@ function MonitoringView() {
   const [uploadingExcel, setUploadingExcel] = useState(false);
   const [showImportGlobalModal, setShowImportGlobalModal] = useState(false);
   const [uploadingGlobalExcel, setUploadingGlobalExcel] = useState(false);
+  const [globalImportError, setGlobalImportError] = useState('');
   const [showImportExcelModal, setShowImportExcelModal] = useState(false);
   const [showSettlement, setShowSettlement] = useState(false);
   const [uploadingImportExcel, setUploadingImportExcel] = useState(false);
@@ -2684,7 +2685,8 @@ function MonitoringView() {
           message += `\n... dan ${result.errors.length - 10} error lainnya`;
         }
       }
-      toast.info(message);
+      if (result.successCount === 0 && result.errorCount > 0) toast.error(message);
+      else toast.info(message);
 
       // Background: refresh realisasi & accrual secara paralel (tanpa full-page loading)
       const [realisasiRes, accrualRes] = await Promise.all([
@@ -3221,6 +3223,7 @@ function MonitoringView() {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    setGlobalImportError('');
     setUploadingGlobalExcel(true);
     try {
       // Kirim file ke backend untuk parsing (support XML dan Excel)
@@ -3235,6 +3238,7 @@ function MonitoringView() {
       const result = await response.json();
 
       if (!response.ok) {
+        setGlobalImportError(result.error || 'Import realisasi gagal.');
         toast.error(`Gagal import realisasi: ${result.error}`, { description: result.details || '' });
         return;
       }
@@ -3246,6 +3250,11 @@ function MonitoringView() {
         if (result.errors.length > 10) {
           message += `\n... dan ${result.errors.length - 10} error lainnya`;
         }
+      }
+      if (result.successCount === 0 && result.errorCount > 0) {
+        setGlobalImportError(message);
+        toast.error('Tidak ada data realisasi yang berhasil diimport.');
+        return;
       }
       toast.info(message);
       setShowImportGlobalModal(false);
@@ -3529,7 +3538,7 @@ function MonitoringView() {
                     {[
                       ...(canEdit ? [
                         { label: 'Import Accrual',    icon: <Upload size={13}/>,   onClick: () => setShowImportExcelModal(true) },
-                        { label: 'Import Realisasi',  icon: <Upload size={13}/>,   onClick: () => setShowImportGlobalModal(true) },
+                        { label: 'Import Realisasi',  icon: <Upload size={13}/>,   onClick: () => { setGlobalImportError(''); setShowImportGlobalModal(true); } },
                         ...(process.env.NEXT_PUBLIC_SETTLEMENT_PREVIEW === "1" ? [
                           { label: 'Settlement SAP', icon: <Activity size={13}/>, onClick: () => setShowSettlement(true) },
                         ] : []),
@@ -4494,7 +4503,7 @@ function MonitoringView() {
                   </label>
                 </div>
                 <p className="text-xs text-gray-500 mt-2">
-                  * Excel (.xlsx, .xls) dan XML SAP: header Value in Obj. Crcy serta Posting Date wajib; urutan kolom bebas.
+                  * Excel (.xlsx, .xls) dan XML SAP: header Value in Obj. Crcy serta Posting Date wajib; urutan kolom bebas. {isHandak(currentAccrualItem) && 'Jika Posting Date tidak tersedia, jurnal HANDAK menggunakan tanggal akhir periode yang dipilih.'}
                 </p>
               </div>
               )}
@@ -5386,8 +5395,8 @@ function MonitoringView() {
                 <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 text-sm text-gray-700">
                   <ul className="list-disc list-inside space-y-2">
                     <li>Header SAP dibaca berdasarkan nama pada baris pertama; urutan dan jumlah kolom bebas.</li>
-                    <li><strong>Header wajib:</strong> Value in Obj. Crcy dan Posting Date.</li>
-                    <li><strong>Referensi:</strong> Purchasing Document (Nomor PO) atau Partner order no. (Assignment/Order). Minimal salah satu header harus tersedia.</li>
+                    <li><strong>Header wajib:</strong> Value in Obj. Crcy dan Posting Date (khusus HANDAK, tanggal akhir periode digunakan jika Posting Date kosong).</li>
+                    <li><strong>Referensi:</strong> Purchasing Document (Nomor PO) atau Partner order no. (Assignment/Order). Khusus HANDAK tanpa PO, sistem membaca CoCd 7000, Cost Center, Cost Element, dan CO partner object name berisi BON HANDAK BULAN ….</li>
                     <li>Nomor PO diprioritaskan. Jika kosong atau header PO tidak tersedia, sistem mencocokkan Assignment/Order berdasarkan company code (jika tersedia) dan periode Posting Date.</li>
                     <li>Header wajib yang hilang atau header relevan yang duplikat akan ditolak. Kolom tambahan diabaikan.</li>
                     <li>Order tidak ditemukan atau ambigu dilaporkan; baris total/subtotal SAP tanpa identitas transaksi diabaikan.</li>
@@ -5397,6 +5406,7 @@ function MonitoringView() {
 
               <div className="mb-6">
                 <h3 className="text-sm font-semibold text-gray-700 mb-3">Upload File Excel/XML</h3>
+                {globalImportError && <div role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 whitespace-pre-line">{globalImportError}</div>}
                 <div className="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center">
                   <Upload className="mx-auto mb-3 text-gray-400" size={48} />
                   <p className="text-sm text-gray-600 mb-4">
