@@ -101,100 +101,224 @@ def basic_count(sap, tree, prepared):
     value=next(iter(distinct))
     return value if value is not None and 0<=value<=prepared else None
 
-def test_error_rows(sap, tree, orders):
-    """Read only attributable rows from a completely visible, verified grid.
+MAX_TEST_ROUNDS = 3
+MAX_REPORTED_ERRORS = 500
+MESSAGE_WINDOW = "Settlement: Display messages"
+SENDER_LABEL = re.compile(r"Sender:\s*ORD\s+([0-9]{1,12})(?:\s.*)?", re.I)
 
-    Missing detail is not a clean test. Do not guess order/message associations
-    from positions or text in different columns or SAP screens.
-    """
-    scope={int(v) for v in orders}
-    found=[]
-    def nodes(value):
-        if isinstance(value,dict):
-            if "Id" in value:
-                yield value
-            for x in value.values():
-                yield from nodes(x)
-        elif isinstance(value,list):
-            for x in value:
-                yield from nodes(x)
-    def norm(v):
-        return " ".join(str(v or "").strip().lower().split())
+
+def nodes(value):
+    if isinstance(value, dict):
+        if isinstance(value.get("Id"), str):
+            yield value
+        for item in value.values():
+            yield from nodes(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from nodes(item)
+
+
+def user_area_message_rows(tree, scope, *, expected_errors, expected_terminations):
+    """Exact classic dialog verified in ECC: sender header followed by its message rows."""
+    require(type(expected_errors) is int and 0 <= expected_errors <= MAX_REPORTED_ERRORS
+            and expected_terminations == 0, "KO8G_ERROR_SCOPE_UNVERIFIED")
+    rows = defaultdict(dict)
+    for item in nodes(tree):
+        key = re.search(r"/wnd\[1\]/usr/lbl\[(1|5),([0-9]+)\]$", item["Id"])
+        if key and item.get("Type") == "GuiLabel":
+            x, y = map(int, key.groups())
+            require(x not in rows[y], "KO8G_MESSAGE_LAYOUT_AMBIGUOUS")
+            rows[y][x] = item
+    def label(item):
+        return str(item.get("Text") or item.get("DisplayedText") or "").strip()
+    require(any(label(row.get(1, {})) == "Typ" and label(row.get(5, {})) == "Message text"
+                for row in rows.values()), "KO8G_MESSAGE_HEADER_UNVERIFIED")
+    sender = None
+    errors = []
+    for y in sorted(rows):
+        row = rows[y]
+        text = label(row.get(5, {}))
+        severity = row.get(1, {})
+        if text.lower().startswith("sender:"):
+            match = SENDER_LABEL.fullmatch(text)
+            sender = int(match[1]) if match else None
+        if severity.get("IconName") == "S_LEDR" or str(severity.get("Tooltip", "")).strip().lower() == "error":
+            require(severity.get("IconName") == "S_LEDR"
+                    and str(severity.get("Tooltip", "")).strip().lower() == "error"
+                    and text and not text.lower().startswith("sender:")
+                    and sender in scope, "KO8G_MESSAGE_HAS_NO_VERIFIED_ORDER")
+            errors.append({"order": str(sender).zfill(12), "message": text[:1000]})
+    # SAP counts all messages, including ones not materialized on the visible page.
+    # Never drop errors or guess associations if that total cannot be reconciled.
+    require(len(errors) == expected_errors, "KO8G_MESSAGE_COUNT_INCOMPLETE")
+    return errors
+
+
+def status_snapshot(sap, path):
+    return json.loads(sap.s.GetObjectTree(sap.f(path).Id,
+        ["Id", "Type", "SubType", "Text", "DisplayedText", "Tooltip", "IconName"]))
+
+
+def wait_ready(sap, phase, timeout=180):
+    stop = time.monotonic() + timeout
+    while sap.s.Busy:
+        require(time.monotonic() < stop, "KO8G_"+phase+"_BUSY_TIMEOUT")
+        time.sleep(0.15)
+
+
+def read_classic_messages(sap, work, evidence_name, scope):
+    i = sap.check(2)
+    require((str(i.Program), int(i.ScreenNumber)) == ("SAPMSSY0",120)
+            and sap.f("wnd[1]").Text == MESSAGE_WINDOW, "KO8G_MESSAGE_DIALOG_UNVERIFIED")
+    tree = status_snapshot(sap, "wnd[1]")
+    write_once(work/evidence_name, tree)
+    count = sap.f("wnd[1]/tbar[0]/btn[17]")
+    terminal = sap.f("wnd[1]/tbar[0]/btn[16]")
+    require(str(count.IconName) == "S_LEDR" and str(terminal.IconName) == "N_CRIT"
+            and re.fullmatch(r"[0-9]+",str(count.Text).strip())
+            and re.fullmatch(r"[0-9]+",str(terminal.Text).strip()), "KO8G_MESSAGE_COUNTER_UNVERIFIED")
+    return user_area_message_rows(tree, scope,expected_errors=int(count.Text),
+                                  expected_terminations=int(terminal.Text))
+
+
+def try_open_basic_messages(sap, tree):
+    matches = set()
     for n in nodes(tree):
-        cid=n.get("Id","")
-        if not isinstance(cid,str) or "/wnd[0]/" not in cid:
+        cid = n["Id"]
+        if "/wnd[0]/" not in cid or n.get("Type") not in ("GuiButton","GuiMenu"):
             continue
-        if n.get("Type")!="GuiGridView" and n.get("SubType")!="GridView":
-            continue
-        try:
-            g=sap.f("wnd[0]/"+cid.split("/wnd[0]/",1)[1])
-            if not 0<g.RowCount<=min(g.VisibleRowCount,500):
-                continue
-            cols={}
-            for col in g.ColumnOrder:
-                names={norm(v) for v in g.GetColumnTitles(col)}
-                if norm(col)=="aufnr" or names & {"order","order number","order no."}:
-                    cols.setdefault("order",set()).add(col)
-                if names & {"message","message text","error message"}:
-                    cols.setdefault("message",set()).add(col)
-                if norm(col) in {"msgty","msgtyp"} or names & {"message type","severity"}:
-                    cols.setdefault("severity",set()).add(col)
-            if any(len(cols.get(k,()))!=1 for k in ("order","message")):
-                continue
-            order=next(iter(cols["order"]))
-            message=next(iter(cols["message"]))
-            sev=cols.get("severity",set())
-            severity=next(iter(sev)) if len(sev)==1 else None
-            if order==message or severity in (order,message):
-                continue
-            for i in range(g.RowCount):
-                number=str(g.GetCellValue(i,order) or "").strip()
-                text=str(g.GetCellValue(i,message) or "").strip()
-                if re.fullmatch(r"[0-9]{1,12}",number) and int(number) in scope and text:
-                    level=norm(g.GetCellValue(i,severity)) if severity is not None else ""
-                    row={"order":number,"message":text[:1000],
-                         "kind":"ERROR" if level in {"e","a","x","error","abort"} else "UNVERIFIED_SEVERITY"}
-                    if row not in found:
-                        found.append(row)
-                        if len(found)>=500:
-                            return found
-        except Exception:
-            # This evidence is optional; never interpret parser/COM failure as clearance.
-            continue
-    return found
+        for k in ("Tooltip", "Text", "DisplayedText"):
+            text = re.sub(r"\s+\([a-z0-9+ -]+\)$", "", str(n.get(k, "")).strip().lower()).replace("&","")
+            if text in {"messages","display messages","message log","messages for all objects"}:
+                matches.add(cid)
+    if len(matches) != 1:
+        return False
+    item = sap.f("wnd[0]/"+next(iter(matches)).split("/wnd[0]/",1)[1])
+    if str(item.Type) == "GuiMenu":
+        item.Select()
+    elif str(item.Type) == "GuiButton":
+        item.Press()
+    else:
+        return False
+    wait_ready(sap, "OPEN_MESSAGES")
+    return sap.s.Children.Count == 2
 
-def test_gate(sap, work, orders, manifest):
-    """The posting permit must not exist when this simulation starts."""
-    require(not (work/"posting-ready.json").exists() and
-            not (work/"posting-permit.json").exists(),"KO8G_TEST_STARTED_AFTER_POSTING_GRANT")
+
+def return_test_selection(sap):
+    if sap.s.Children.Count == 2:
+        require(str(sap.check(2).Program) == "SAPMSSY0"
+                and sap.f("wnd[1]").Text == MESSAGE_WINDOW, "KO8G_TEST_EXIT_DIALOG_UNVERIFIED")
+        close = sap.f("wnd[1]/tbar[0]/btn[12]")
+        require(str(close.Tooltip).strip().lower().startswith("cancel"), "KO8G_TEST_DIALOG_CLOSE_UNVERIFIED")
+        close.Press()
+        wait_ready(sap, "CLOSE_MESSAGES")
+    i = sap.check()
+    if str(i.Program) == "SAPLOBJ1_PROCESSING_LOG":
+        require("basic list" in str(sap.f("wnd[0]").Text).lower(),"KO8G_TEST_RESULT_UNVERIFIED")
+        back = sap.f("wnd[0]/tbar[0]/btn[3]")
+        require(str(back.Tooltip).strip().lower().startswith("back"),"KO8G_TEST_RETURN_UNVERIFIED")
+        back.Press()
+        wait_ready(sap, "BACK_TO_SELECTION")
+    sap.main(test_mode=True)
+
+
+def run_test_pass(sap, work, orders, scope, attempt):
+    require(not (work/"posting-ready.json").exists() and not (work/"posting-permit.json").exists(),
+            "KO8G_TEST_STARTED_AFTER_POSTING_GRANT")
     sap.main(test_mode=True)
     require(bool(sap.f("wnd[0]/usr/chkLKO74-LIST").Selected),"KO8G_TEST_DETAIL_LIST_NOT_SELECTED")
-    execute=sap.f("wnd[0]/tbar[1]/btn[8]")
-    require(str(execute.Tooltip).startswith("Execute"),"KO8G_TEST_EXECUTE_UNVERIFIED")
-    write_once(work/"test-attempt.private.json",{"mode":"TEST_RUN","manifest":manifest,"orders":len(orders)})
+    execute = sap.f("wnd[0]/tbar[1]/btn[8]")
+    require(str(execute.Tooltip).startswith("Execute"), "KO8G_TEST_EXECUTE_UNVERIFIED")
+    write_once(work/f"test-attempt-{attempt}.private.json",
+               {"mode":"TEST_RUN","scope":scope,"orderCount":len(orders)})
     execute.Press()
-    info=sap.check()
-    require(str(info.Program)=="SAPLOBJ1_PROCESSING_LOG" and
-            "Basic list" in sap.f("wnd[0]").Text,"KO8G_TEST_OUTCOME_UNVERIFIED")
-    tree=json.loads(sap.s.GetObjectTree(sap.f("wnd[0]").Id,["Id","Type","SubType","Text","DisplayedText"]))
-    write_once(work/"ko8g-test-evidence.private.json",tree)
-    status=classify_basic_list(tree)
-    if status=="TEST_EXCEPTION":
-        rows=test_error_rows(sap,tree,orders)
-        write_once(work/"ko8g-test-messages.private.json",{
-            "manifest":manifest,"status":status,"detailsComplete":False,
-            "messageDetail":"ROWS_OBSERVED" if rows else "ORDER_MESSAGE_NOT_AVAILABLE",
-            "orderMessages":rows})
-        raise Hold("KO8G_TEST_EXCEPTION_BEFORE_POSTING")
-    require(status=="TEST_PASSED","KO8G_TEST_OUTCOME_UNVERIFIED")
-    # This is the same session and verified Basic List, not a new SAP transaction.
-    btn=sap.f("wnd[0]/tbar[0]/btn[3]")
-    require(str(btn.Tooltip).strip().lower().startswith("back"),"KO8G_TEST_RETURN_UNVERIFIED")
-    btn.Press()
-    sap.main(test_mode=True)
+    wait_ready(sap, "TEST_RESULT")
+    target = {int(o) for o in orders}
+    if sap.s.Children.Count == 2:
+        errors = read_classic_messages(sap, work,f"ko8g-test-messages-{attempt}.private.json",target)
+        # Zero observed errors on a modal is not affirmative proof of a passed Test Run.
+        require(bool(errors), "KO8G_TEST_OUTCOME_UNVERIFIED")
+    else:
+        i = sap.check()
+        if str(i.Program) != "SAPLOBJ1_PROCESSING_LOG" or "basic list" not in sap.f("wnd[0]").Text.lower():
+            sb = sap.s.FindById("wnd[0]/sbar",False)
+            if sb is not None:
+                write_once(work/f"ko8g-test-status-{attempt}.private.json",
+                           {"type":str(sb.MessageType),"id":str(sb.MessageId),
+                            "number":str(sb.MessageNumber),"message":str(sb.Text)})
+            raise Hold("KO8G_TEST_OUTCOME_UNVERIFIED")
+        tree = status_snapshot(sap, "wnd[0]")
+        write_once(work/f"ko8g-test-basic-{attempt}.private.json", tree)
+        result = classify_basic_list(tree)
+        if result == "TEST_PASSED":
+            errors = []
+        else:
+            require(result == "TEST_EXCEPTION" and try_open_basic_messages(sap,tree),
+                    "KO8G_TEST_OUTCOME_UNVERIFIED")
+            errors = read_classic_messages(sap,work,f"ko8g-test-messages-{attempt}.private.json",target)
+            require(bool(errors),"KO8G_TEST_OUTCOME_UNVERIFIED")
+    return_test_selection(sap)
+    return errors
 
-def execute_once(sap, work, job_id, digest, count, result_out=None):
-    # Verify again at the last moment, before changing the checkbox.
+
+def summary(candidate, successful, test_errors, actual_errors=()):
+    skipped = sorted({str(int(v)).zfill(12) for v in test_errors})
+    failed = sorted({str(int(v)).zfill(12) for v in actual_errors})
+    require(len(skipped)+len(failed) <= MAX_REPORTED_ERRORS and not set(skipped)&set(failed),
+            "KO8G_SUMMARY_NOT_RECONCILED")
+    unresolved = None if successful is None else candidate - successful - len(skipped) - len(failed)
+    require(unresolved is None or unresolved >= 0, "KO8G_SUMMARY_NOT_RECONCILED")
+    return {"candidateCount":candidate,"successfulCount":successful,
+            "skippedTestOrders":skipped,"failedPostingOrders":failed,"unresolvedCount":unresolved}
+
+
+def digest_for(scope, orders):
+    return hashlib.sha256(json.dumps({"scope":scope,"orders":sorted(map(int,orders))},
+                                    separators=(",",":"),sort_keys=True).encode()).hexdigest()
+
+
+def choose_posting_scope(sap, work, request, initial, trace, excluded):
+    """Only positively tested orders are eligible. No permit is written here."""
+    remaining = initial[:]
+    original_variant = read(work/"variant-before.private.json")
+    for attempt in range(1, MAX_TEST_ROUNDS+1):
+        current=sap.read_variant()
+        verify_saved(original_variant,current,remaining,request["company"],allow_company_change=True,trace=trace)
+        sap.set_period(request)
+        sap.f("wnd[0]/usr/chkLKO74-LIST").Selected=True
+        failed = run_test_pass(sap,work,remaining,digest_for(request,remaining),attempt)
+        if not failed:
+            return remaining
+        bad = {int(record["order"]) for record in failed}
+        require(bad <= {int(v) for v in remaining} and len(excluded | bad) <= MAX_REPORTED_ERRORS,
+                "KO8G_EXCLUSION_SCOPE_UNVERIFIED")
+        # Persist all matched messages locally; only order IDs and counts go to Activa.
+        write_once(work/f"test-exclusions-{attempt}.private.json",failed)
+        excluded.update(bad)
+        next_orders=[v for v in remaining if int(v) not in bad]
+        if not next_orders:
+            return []
+        require(attempt < MAX_TEST_ROUNDS, "KO8G_TEST_ROUND_LIMIT")
+        sap.save_orders(request["company"],remaining,next_orders,
+                        previous_company=request["company"],force_clipboard=True)
+        remaining=next_orders
+    raise Hold("KO8G_TEST_OUTCOME_UNVERIFIED")
+
+def close_posting_message_view(sap):
+    try:
+        if sap.s.Children.Count==2 and str(sap.check(2).Program)=="SAPMSSY0" \
+                and sap.f("wnd[1]").Text==MESSAGE_WINDOW:
+            close=sap.f("wnd[1]/tbar[0]/btn[12]")
+            if str(close.Tooltip).strip().lower().startswith("cancel"):
+                close.Press()
+                wait_ready(sap, "CLOSE_ACTUAL_MESSAGES")
+    except Exception:
+        # An unexpected window must not lead to another Execute.
+        pass
+
+
+def execute_once(sap, work, job_id, digest, count, result_out=None, eligible_orders=None):
+    # Uncheck only at the verified one-time posting boundary.
     sap.main()
     btn=sap.f("wnd[0]/tbar[1]/btn[8]")
     require(str(btn.Tooltip).startswith("Execute"),"KO8G_EXECUTE_UNVERIFIED")
@@ -205,20 +329,57 @@ def execute_once(sap, work, job_id, digest, count, result_out=None):
     btn=sap.f("wnd[0]/tbar[1]/btn[8]")
     require(str(btn.Tooltip).startswith("Execute"),"KO8G_EXECUTE_UNVERIFIED")
     btn.Press()
-    info=sap.check()
-    require(str(info.Program)=="SAPLOBJ1_PROCESSING_LOG" and "Basic list" in sap.f("wnd[0]").Text,
-            "KO8G_ACTUAL_OUTCOME_UNVERIFIED")
-    tree=json.loads(sap.s.GetObjectTree(sap.f("wnd[0]").Id,["Id","Type","SubType","Text","DisplayedText"]))
-    write_once(work/"ko8g-actual-evidence.private.json",tree)
-    outcome={"TEST_PASSED":"ACTUAL_COMPLETED","TEST_EXCEPTION":"ACTUAL_EXCEPTION"}.get(
-        classify_basic_list(tree), "ACTUAL_UNVERIFIED")
+    if eligible_orders is not None:
+        wait_ready(sap,"ACTUAL_RESULT")
+    failed=[]
+    tree=None
+    if getattr(sap.s, "Children", None) is not None and sap.s.Children.Count == 2:
+        i=sap.check(2)
+        require(str(i.Program)=="SAPMSSY0" and int(i.ScreenNumber)==120
+                and sap.f("wnd[1]").Text==MESSAGE_WINDOW,"KO8G_ACTUAL_OUTCOME_UNVERIFIED")
+        try:
+            failed=read_classic_messages(sap,work,"ko8g-actual-messages.private.json",
+                                        {int(x) for x in (eligible_orders or [])})
+        except Exception:
+            # Preserve SAP's explicit error counter, without inventing order IDs.
+            failed=[]
+        bar=sap.f("wnd[1]/tbar[0]/btn[17]")
+        explicit = str(bar.IconName)=="S_LEDR" and re.fullmatch(r"[0-9]+",str(bar.Text).strip()) and int(bar.Text)>0
+        outcome="ACTUAL_EXCEPTION" if explicit else "ACTUAL_UNVERIFIED"
+        close_posting_message_view(sap)
+        try:
+            i=sap.check()
+            if str(i.Program)=="SAPLOBJ1_PROCESSING_LOG" and "basic list" in sap.f("wnd[0]").Text.lower():
+                tree=status_snapshot(sap,"wnd[0]")
+                write_once(work/"ko8g-actual-evidence.private.json",tree)
+        except Exception:
+            tree=None
+    else:
+        info=sap.check()
+        require(str(info.Program)=="SAPLOBJ1_PROCESSING_LOG" and "basic list" in sap.f("wnd[0]").Text.lower(),
+                "KO8G_ACTUAL_OUTCOME_UNVERIFIED")
+        tree=status_snapshot(sap,"wnd[0]")
+        write_once(work/"ko8g-actual-evidence.private.json",tree)
+        outcome={"TEST_PASSED":"ACTUAL_COMPLETED","TEST_EXCEPTION":"ACTUAL_EXCEPTION"}.get(
+            classify_basic_list(tree), "ACTUAL_UNVERIFIED")
+        if outcome=="ACTUAL_EXCEPTION" and eligible_orders is not None:
+            try:
+                if try_open_basic_messages(sap,tree):
+                    failed=read_classic_messages(sap,work,"ko8g-actual-messages.private.json",
+                                                 {int(v) for v in eligible_orders})
+            except Exception:
+                failed=[]
+            finally:
+                close_posting_message_view(sap)
     if result_out is not None and outcome in ("ACTUAL_COMPLETED","ACTUAL_EXCEPTION"):
         try:
-            result_out["processedOrders"]=basic_count(sap,tree,count)
+            result_out["processedOrders"]=basic_count(sap,tree,count) if tree is not None else None
         except Exception:
-            # A supplementary count failure must not alter the posting outcome or retry Execute.
             result_out["processedOrders"]=None
+        if eligible_orders is not None:
+            result_out["_failedPostingOrders"]=sorted({row["order"] for row in failed})
     return outcome
+
 
 def extract_parallel(sap, request, profile, work, report):
     from settlement_koc4_parallel import run as read_batches, validate_result
@@ -259,6 +420,8 @@ def run(args):
         sap.job_trace=trace
         args.work.mkdir()
     report={**request,"status":"HELD","orders":None,"processedOrders":None,"artifacts":[]}
+    excluded=set()
+    candidate_count=0
     try:
         with trace.step("KOC4"):
             orders=extract_parallel(sap,request,profile,args.work,report)
@@ -270,17 +433,19 @@ def run(args):
             return 0
         with trace.step("PREPARE_KO8G"):
             sap.prepare(request,orders,args.work,allow_company_change=True,force_clipboard=True,from_home=True)
-        # Bind the dry run and subsequent production permit to the same job data.
-        manifest=hashlib.sha256(json.dumps({"scope":request,"orders":sorted(map(int,orders))},
-                                          separators=(",",":"),sort_keys=True).encode()).hexdigest()
+        candidate_count=len(orders)
         with trace.step("KO8G_TEST_GATE"):
-            test_gate(sap,args.work,orders,manifest)
-        with trace.step("RECHECK_TESTED_SCOPE"):
-            verify_saved(read(args.work/"variant-before.private.json"),sap.read_variant(),orders,
-                         request["company"],allow_company_change=True,trace=trace)
-            sap.set_period(request)
-            require(bool(sap.f("wnd[0]/usr/chkLKO74-LIST").Selected),"KO8G_TEST_DETAIL_LIST_NOT_SELECTED")
+            orders=choose_posting_scope(sap,args.work,request,orders,trace,excluded)
+        if not orders:
+            report.update(status="TEST_ALL_SKIPPED",orders=0,processedOrders=0,
+                          orderSummary=summary(candidate_count,0,excluded))
+            sap.command("/n")
+            sap.home()
+            return 0
+        report["orders"]=len(orders)
         with trace.step("POSTING_PERMISSION"):
+            # The existing permission protocol applies only to the tested eligible subset.
+            manifest=digest_for(request,orders)
             write_once(args.work/"posting-ready.json",{"id":raw["id"],"manifest":manifest,"orderCount":len(orders)})
             read_permit(args.work,raw["id"],manifest)
         with trace.step("RECHECK_PM_SI"):
@@ -288,8 +453,16 @@ def run(args):
                          request["company"],allow_company_change=True,trace=trace)
             sap.set_period(request)
         with trace.step("EXECUTE_KO8G"):
-            report["status"]=execute_once(sap,args.work,raw["id"],manifest,len(orders),report)
+            report["status"]=execute_once(sap,args.work,raw["id"],manifest,len(orders),report,eligible_orders=orders)
         if report["status"] in ("ACTUAL_COMPLETED","ACTUAL_EXCEPTION"):
+            failed=report.pop("_failedPostingOrders",[])
+            success=report.get("processedOrders")
+            if success is not None and success+len(failed)>len(orders):
+                success=None
+            if len(failed)+len(excluded)>MAX_REPORTED_ERRORS:
+                failed=[]
+            report["processedOrders"]=success
+            report["orderSummary"]=summary(candidate_count,success,excluded,failed)
             # Evidence is written already. A navigation error must not cause a second Execute.
             try:
                 sap.command("/n")
@@ -304,6 +477,9 @@ def run(args):
     finally:
         if (args.work/"posting-permit.json").exists() and report["status"]=="HELD":
             report["status"]="ACTUAL_UNVERIFIED"
+        if report["status"]=="HELD" and excluded and candidate_count>len(excluded):
+            report.update(orders=0,processedOrders=0,orderSummary=summary(candidate_count,0,excluded))
+        report.pop("_failedPostingOrders",None)
         report.pop("artifacts",None)
         report["lastStage"]=trace.last_stage()
         with trace.step("RESULT_LOCAL"):
