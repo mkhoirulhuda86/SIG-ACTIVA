@@ -31,6 +31,20 @@ function Assert-OtaLocalDirectory([string]$Path) {
         $item=$item.Parent
     }
 }
+# Package paths may name new application modules, but never the updater, local
+# settings, credentials, Windows device names, or anything outside the slot.
+function Test-OtaApplicationPath([string]$Name) {
+ if([string]::IsNullOrWhiteSpace($Name) -or $Name.Length -gt 180){return $false}
+ foreach($part in $Name.Split('/')){
+  if($part -cnotmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$' -or $part.EndsWith('.') -or
+     ($part.Split('.')[0] -imatch '^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$') -or
+     $part -imatch '^(ota|slots|inbox|delta-plans|verified-manifests|stop)$' -or
+     $part -imatch '(^|[._-])(token|credential|secret|publisher|trust|profile|config|settings|catalog|presence|updater|activation)([._-]|$)|\.(pem|pfx|p12|key|dpapi|flag|signal)$' -or
+     $part -imatch '^(current|activation)\.json$|^\.env(?:\.|$)'){return $false}
+ }
+ return $true
+}
+
 function Test-DesktopAgentOtaPackage {
     [CmdletBinding()]
     param(
@@ -87,11 +101,10 @@ function Test-DesktopAgentOtaPackage {
         Assert-OtaHash $packageHash
         if ($packageBytes -le 0 -or $packageBytes -gt $byteLimit) { throw 'INVALID_PACKAGE_SIZE' }
 
-        # Fixed paths; cannot alter configuration, token, credential helpers, trust root or updater.
-        $allow=@('Run-DesktopAgent.ps1','AgentControlPanel.ps1','Run-SettlementActual.ps1','Run-SettlementPilot.ps1','settlement/settlement_actual_adapter.py','settlement/settlement_test_adapter.py','settlement/settlement_koc4_parallel.py','hpp/HppManagedScript.ps1','hpp/Run-HppEngine.ps1','hpp/COOIS_COGM.vbs','hpp/CKM3N_Worker.vbs','hpp/ckm3n_parallel.py')
         $declared=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+        $windowsNames=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $files=$manifest.GetProperty('files')
-        if ($files.GetArrayLength() -lt 1 -or $files.GetArrayLength() -gt $allow.Count) { throw 'BAD_MANIFEST_FILE_COUNT' }
+        if ($files.GetArrayLength() -lt 1 -or $files.GetArrayLength() -gt 500) { throw 'BAD_MANIFEST_FILE_COUNT' }
         $total=0L
         foreach ($file in $files.EnumerateArray()) {
             Assert-OtaKeys $file @('path','sha256','bytes')
@@ -99,10 +112,16 @@ function Test-DesktopAgentOtaPackage {
             $hash=$file.GetProperty('sha256').GetString()
             $bytes=$file.GetProperty('bytes').GetInt64()
             Assert-OtaHash $hash
-            if ($name -cnotin $allow -or $declared.ContainsKey($name) -or $bytes -le 0 -or $bytes -gt 2MB) { throw 'INVALID_MANIFEST_ENTRY' }
+            if (-not (Test-OtaApplicationPath $name) -or -not $windowsNames.Add($name) -or $bytes -le 0 -or $bytes -gt 2MB) { throw 'INVALID_MANIFEST_ENTRY' }
             $total += $bytes
             if ($total -gt $byteLimit) { throw 'PACKAGE_TOO_LARGE' }
             $declared.Add($name,@{hash=$hash;bytes=$bytes})
+        }
+        foreach($name in $declared.Keys){
+            $parts=$name.Split('/')
+            for($i=1;$i -lt $parts.Length;$i++){
+                if($windowsNames.Contains(($parts[0..($i-1)] -join '/'))){throw 'INVALID_MANIFEST_ENTRY'}
+            }
         }
     } finally { $doc.Dispose() }
     Assert-OtaLocalDirectory $LocalStagingRoot
