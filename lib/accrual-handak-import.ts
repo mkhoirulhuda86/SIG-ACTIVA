@@ -32,6 +32,12 @@ export function isHandakPartnerRow(row: { poNumber: string; partnerOrder: string
     row.costCenter === '7203133901' && handakPartnerPeriod(row.partnerObject) !== null;
 }
 
+// A HANDAK source with an explicit period but no Posting Date uses the
+// approved period closing date, never the import/download date.
+export function handakPeriodEnd(period: HandakPeriod): string {
+  return new Date(Date.UTC(period.year, period.month, 0)).toISOString().slice(0, 10);
+}
+
 function calendarDate(year: number, month: number, day: number): Date | null {
   if (year < 2000 || year > 2100) return null;
   const d = new Date(Date.UTC(year, month - 1, day));

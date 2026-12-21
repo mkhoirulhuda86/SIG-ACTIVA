@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isHandak, isHandakGL } from '@/lib/accrual-journal-text';
-import { handakPartnerPeriod, handakPeriodLabel, isHandakPartnerRow, parseHandakDate, parseHandakAmount } from '@/lib/accrual-handak-import';
+import { handakPartnerPeriod, handakPeriodLabel, handakPeriodEnd, isHandakPartnerRow, parseHandakDate, parseHandakAmount } from '@/lib/accrual-handak-import';
 import * as XLSX from 'xlsx';
 import { broadcast } from '@/lib/sse';
 import { sendPushToAll } from '@/lib/webpush';
@@ -135,7 +135,7 @@ const SAP_HEADER_ALIASES: Partial<Record<SapField, string[]>> = {
   referenceDocument: ['Reference Document Number'],
 };
 
-function resolveSapHeaders(header: unknown[], globalImport: boolean, handakTarget = false, handakDateProvided = false) {
+function resolveSapHeaders(header: unknown[], globalImport: boolean, handakTarget = false) {
   const columns: Partial<Record<SapField, number>> = {};
   const duplicates: string[] = [];
   for (const [field, label] of Object.entries(SAP_HEADERS) as [SapField, string][]) {
@@ -149,8 +149,8 @@ function resolveSapHeaders(header: unknown[], globalImport: boolean, handakTarge
   // A file without the normal references can be an authentic HANDAK report.
   const handakLayout = columns.companyCode !== undefined && columns.costCenter !== undefined &&
     columns.costElement !== undefined && columns.partnerObject !== undefined;
-  if (columns.postingDate === undefined && !(handakDateProvided && (handakLayout || handakTarget || columns.poNumber !== undefined))) {
-    missing.push('Posting Date (khusus HANDAK, pilih tanggal jurnal jika file tidak memilikinya)');
+  if (columns.postingDate === undefined && !(handakLayout || handakTarget)) {
+    missing.push('Posting Date (khusus HANDAK dapat menggunakan tanggal akhir periode yang tercantum pada CO partner object name atau periode yang dipilih)');
   }
   if (globalImport && columns.poNumber === undefined && columns.partnerOrder === undefined && !handakLayout) {
     missing.push('Purchasing Document atau Partner order no. (HANDAK: CoCd, Cost Center, Cost Element, CO partner object name)');
@@ -324,10 +324,6 @@ export async function POST(request: NextRequest) {
     const formData = await request.formData();
     const file = formData.get('file') as File;
     const periodeIdStr = formData.get('periodeId') as string | null;
-    const handakDate = String(formData.get('handakPostingDate') ?? '').trim();
-    if (handakDate && (!/^\d{4}-\d{2}-\d{2}$/.test(handakDate) || !parseHandakDate(handakDate))) {
-      return NextResponse.json({ error: 'Tanggal jurnal HANDAK tidak valid.' }, { status: 400 });
-    }
     
     if (!file) {
       return NextResponse.json(
@@ -410,7 +406,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { columns, missing, duplicates } = resolveSapHeaders(rows[0], !targetPeriode, isHandak(targetPeriode?.accrual), !!handakDate);
+    const { columns, missing, duplicates } = resolveSapHeaders(rows[0], !targetPeriode, isHandak(targetPeriode?.accrual));
     if (missing.length || duplicates.length) {
       const problems = [
         ...(missing.length ? ['Header wajib tidak ditemukan: ' + missing.join(', ')] : []),
@@ -467,11 +463,12 @@ export async function POST(request: NextRequest) {
         errorCount++;
         continue;
       }
-      const postingDateStr = sourceDateStr || (handakCandidate ? handakDate : '');
+      const handakPeriod = sourcePeriod ?? targetHandakPeriod;
+      const postingDateStr = sourceDateStr || (handakCandidate && handakPeriod ? handakPeriodEnd(handakPeriod) : '');
 
       // Validate required fields
       if (!amountStr || !postingDateStr) {
-        errors.push(`Baris ${i + 2}: ${handakCandidate && !postingDateStr ? 'Tanggal jurnal HANDAK belum diisi; pilih tanggal jika Posting Date kosong.' : 'Missing required fields (Amount or Posting Date)'}`);
+        errors.push(`Baris ${i + 2}: ${handakCandidate && !postingDateStr ? 'HANDAK tanpa Posting Date memerlukan bulan/tahun pada CO partner object name atau import dari periode HANDAK yang dipilih.' : 'Missing required fields (Amount or Posting Date)'}`);
         errorCount++;
         continue;
       }
@@ -489,7 +486,7 @@ export async function POST(request: NextRequest) {
       try {
         // Handle various date formats
         if (handakCandidate) {
-          const parsed = parseHandakDate(postingDateStr, sourcePeriod ?? targetHandakPeriod);
+          const parsed = parseHandakDate(postingDateStr, handakPeriod);
           if (!parsed) throw new Error('Tanggal HANDAK tidak valid, ambigu, atau tidak sesuai periode');
           postingDate = parsed;
         } else if (postingDateStr.includes('T')) {
@@ -565,6 +562,7 @@ export async function POST(request: NextRequest) {
       const keteranganParts: string[] = [];
       if (documentNumber) keteranganParts.push(`Doc: ${documentNumber}`);
       if (handak && referenceDocument) keteranganParts.push(`Ref: ${referenceDocument}`);
+      if (handak && !sourceDateStr) keteranganParts.push(`Tanggal jurnal akhir periode: ${postingDateStr} (Posting Date tidak tersedia)`);
       if (material) keteranganParts.push(`Material: ${material}`);
       if (materialDesc) keteranganParts.push(`Desc: ${materialDesc}`);
       
