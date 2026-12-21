@@ -6,9 +6,11 @@ const prePosting = new Set<unknown>(['NO_ORDERS','HELD','TEST_ALL_SKIPPED']);
 const postPosting = new Set<unknown>(['ACTUAL_COMPLETED','ACTUAL_EXCEPTION','ACTUAL_UNVERIFIED']);
 const isId = (value:unknown): value is string => typeof value==='string' && /^[0-9]{1,12}$/.test(value) && /[1-9]/.test(value);
 const isCount = (value:unknown): value is number => typeof value==='number' && Number.isSafeInteger(value) && value>=0;
+export type SettlementErrorAccounts = {order:string;phase:'TEST_RUN'|'POSTING';glAccounts:string[]};
 export type SettlementOrderSummary = {
   candidateCount:number; successfulCount:number|null;
   skippedTestOrders:string[]; failedPostingOrders:string[]; unresolvedCount:number|null;
+  errorAccounts?:SettlementErrorAccounts[];
 };
 export type SuccessfulCountInput = {status:unknown;orders?:unknown;processedOrders?:unknown;executed?:unknown;orderSummary?:SettlementOrderSummary};
 
@@ -81,6 +83,33 @@ const maxSelectiveExceptions=500;
 const maxSelectiveCount=2147483647;
 const isSelectiveCount=(value:unknown):value is number=>isCount(value)&&value<=maxSelectiveCount;
 
+function normalizeErrorAccounts(value:unknown, skipped:string[], failed:string[]):SettlementErrorAccounts[]|undefined {
+  if(value===undefined)return undefined;
+  const bad=()=>{throw Error('Invalid Settlement GL evidence');};
+  if(!Array.isArray(value)||value.length>skipped.length+failed.length)return bad();
+  const phaseByOrder=new Map<string,SettlementErrorAccounts['phase']>();
+  for(const id of skipped)phaseByOrder.set(id,'TEST_RUN');
+  for(const id of failed)phaseByOrder.set(id,'POSTING');
+  const seen=new Set<string>();
+  return value.map(raw=>{
+    const row=record(raw);
+    if(!row||!isId(row.order)||(row.phase!=='TEST_RUN'&&row.phase!=='POSTING')||
+       !Array.isArray(row.glAccounts)||row.glAccounts.length>8)return bad();
+    const order=row.order.padStart(12,'0'), phase=row.phase;
+    if(seen.has(order)||phaseByOrder.get(order)!==phase)return bad();
+    seen.add(order);
+    const codes=new Set<string>();
+    const glAccounts=row.glAccounts.map(account=>{
+      if(typeof account!=='string'||!/^\d{1,10}$/.test(account)||!/[1-9]/.test(account))return bad();
+      const id=account.padStart(10,'0');
+      if(codes.has(id))return bad();
+      codes.add(id);
+      return account;
+    });
+    return {order,phase,glAccounts};
+  });
+}
+
 function normalizeOrderSummary(value:unknown, status:unknown, orders:unknown, prepared:number|null):SettlementOrderSummary {
   const raw=record(value);
   const bad=()=>{throw Error('Invalid selective Settlement summary');};
@@ -118,7 +147,9 @@ function normalizeOrderSummary(value:unknown, status:unknown, orders:unknown, pr
       if(unresolvedCount!==null)return bad();
     }else if(successfulCount+failed>orders||unresolvedCount!==orders-successfulCount-failed)return bad();
   }
-  return {candidateCount,successfulCount,skippedTestOrders,failedPostingOrders,unresolvedCount};
+  const errorAccounts=normalizeErrorAccounts(raw.errorAccounts,skippedTestOrders,failedPostingOrders);
+  return {candidateCount,successfulCount,skippedTestOrders,failedPostingOrders,unresolvedCount,
+    ...(errorAccounts===undefined?{}:{errorAccounts})};
 }
 
 export function actualSummary(scope:ActualScope, raw:unknown, prepared:number|null) {

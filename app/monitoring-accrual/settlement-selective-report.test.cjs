@@ -19,24 +19,35 @@ const ui=tsModule('./SettlementActualPanel.tsx',name=>name==='@/lib/settlement/a
   ? resultLogic : name.startsWith('@/')?{}:require(name));
 const render=(Component,args)=>renderToStaticMarkup(React.createElement(Component,args));
 
-test('selective exception details distinguish Test Run exclusions, posting failures, and unresolved',()=>{
-  const text=render(ui.SettlementOrderDetails,{posted:true,summary:{candidateCount:4,successfulCount:1,
-    skippedTestOrders:['000000000101'],failedPostingOrders:['000000000102'],unresolvedCount:1}});
-  assert.match(text,/4 kandidat · 1 dilewati · 1 gagal posting/);
-  assert.match(text,/1 order perlu verifikasi/);
-  assert.match(text,/<details><summary[^>]*>Lihat order exception \(2\)/);
-  assert.match(text,/Dilewati setelah Test Run/);
-  assert.match(text,/Gagal saat posting/);
-  assert.match(text,/000000000101/);
-  assert.match(text,/000000000102/);
+const summary={candidateCount:78,successfulCount:76,
+  skippedTestOrders:['000000000101'],failedPostingOrders:['000000000102'],unresolvedCount:0,
+  errorAccounts:[{order:'000000000102',phase:'POSTING',glAccounts:['0000600123','611111']}]};
+
+test('the status uses the exact count pattern and sums both verified error phases',()=>{
+  const html=render(ui.SettlementHistoryNote,{preparedOrderCount:77,result:{status:'ACTUAL_EXCEPTION',
+    orders:77,executed:true,orderSummary:summary}});
+  assert.equal(html,'<span>78 order • 76 berhasil • 2 eror</span>');
 });
 
-test('unknown selective count never falls back to the permit count; no posting is clearly named',()=>{
-  const shown=render(ui.SettlementHistoryNote,{preparedOrderCount:7,result:{status:'ACTUAL_COMPLETED',orders:7,
-    executed:true,orderSummary:{candidateCount:8,successfulCount:null,skippedTestOrders:['000000000101'],failedPostingOrders:[],unresolvedCount:null}}});
-  assert.match(shown,/sebagian dilewati/);
-  assert.match(shown,/Jumlah berhasil belum terbaca/);
-  assert.doesNotMatch(shown,/7 order berhasil|8 order berhasil/);
-  assert.match(render(ui.SettlementHistoryNote,{result:{status:'TEST_ALL_SKIPPED',orders:0}}),/Tidak ada posting/);
-  assert.match(render(ui.SettlementHistoryNote,{result:{status:'HELD',orderSummary:{successfulCount:0}}}),/Tidak ada posting/);
+test('exception table separates Test Run and posting; missing GL is not guessed',()=>{
+  const text=render(ui.SettlementOrderDetails,{summary});
+  assert.match(text,/<th scope="col"[^>]*>No order/);
+  assert.match(text,/<th scope="col"[^>]*>Status eror/);
+  assert.match(text,/<th scope="col"[^>]*>GL akun eror/);
+  assert.match(text,/000000000101<\/th><td[^>]*>Test Run<\/td><td[^>]*>Belum terbaca/);
+  assert.match(text,/000000000102<\/th><td[^>]*>Posting<\/td><td[^>]*>0000600123, 611111/);
+});
+
+test('unknown selective success never falls back to the posting or candidate count',()=>{
+  const shown=render(ui.SettlementHistoryNote,{preparedOrderCount:77,result:{status:'ACTUAL_EXCEPTION',orders:77,
+    executed:true,orderSummary:{...summary,successfulCount:null,unresolvedCount:null}}});
+  assert.match(shown,/78 order • jumlah berhasil belum terbaca • 2 eror/);
+  assert.doesNotMatch(shown,/77 berhasil|78 berhasil/);
+});
+
+test('an exception with unidentified orders is not presented as zero errors',()=>{
+  const shown=render(ui.SettlementHistoryNote,{preparedOrderCount:78,result:{status:'ACTUAL_EXCEPTION',orders:78,
+    executed:true,orderSummary:{candidateCount:78,successfulCount:null,unresolvedCount:null,skippedTestOrders:[],failedPostingOrders:[]}}});
+  assert.match(shown,/eror belum teridentifikasi/);
+  assert.doesNotMatch(shown,/0 eror/);
 });
