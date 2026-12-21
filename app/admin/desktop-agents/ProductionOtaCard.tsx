@@ -2,7 +2,6 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {otaCanQueue,otaLabels,parseOtaListing} from './productionOtaView.mjs';
 const endpoint='/api/admin/desktop-agents/ota';
-const releaseIdPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 type KnownDevice={id:string;name:string;revokedAt:string|null};
 type Listing=NonNullable<ReturnType<typeof parseOtaListing>>;
 
@@ -14,7 +13,7 @@ export default function ProductionOtaCard({devices,disabled}:{devices:KnownDevic
  const url=device?endpoint+'?'+new URLSearchParams({deviceId:device.id}):null;
  const [data,setData]=useState<Listing|null>(null);
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
- const [candidateId,setCandidateId]=useState(''),[notice,setNotice]=useState('');
+ const [notice,setNotice]=useState('');
  const lock=useRef(false),generation=useRef(0),mounted=useRef(false),unavailable=useRef(false);
  const refresh=useCallback(async(signal?:AbortSignal)=>{
   if(!url)return;
@@ -35,22 +34,22 @@ export default function ProductionOtaCard({devices,disabled}:{devices:KnownDevic
  },[refresh]);
  if(!supported||!device||!url)return null;
  const enrolled=data?.id===device.id?data:null;
- const offered=enrolled?.availableRelease;
+ const offered=enrolled?.candidateRelease??enrolled?.availableRelease;
  const mayQueue=!disabled&&!busy&&otaCanQueue(enrolled);
- const candidate=candidateId.trim().toLowerCase();
- const canRegister=!!enrolled&&!disabled&&!busy&&releaseIdPattern.test(candidate)&&candidate!==offered?.id;
- const submit=async(action:'publish'|'enqueue')=>{
-  const releaseId=action==='publish'?candidate:offered?.id;
-  if(!releaseId||lock.current||!(action==='publish'?canRegister:mayQueue))return;
+ const submit=async()=>{
+  if(!offered||!mayQueue||lock.current)return;
   lock.current=true;++generation.current;setBusy(true);setError('');setNotice('');
+  let registered=false;
+  const post=(action:'publish'|'enqueue')=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,releaseId:offered.id}),cache:'no-store'});
   try{
-   const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,releaseId}),cache:'no-store'});
-   if(response.status!==202){
-    if(mounted.current)setError(response.status===409?'Rilis atau agent belum siap. Periksa status sebelum mencoba lagi.':'Perintah tidak terkonfirmasi. Periksa status sebelum mencoba lagi.');
-   }else if(action==='publish'&&mounted.current){
-    setCandidateId('');
-    setNotice('Rilis pilot terdaftar. Update belum dimulai.');
+   if(enrolled?.candidateRelease){
+    const result=await post('publish');
+    if(result.status!==202){if(mounted.current)setError('Paket belum dapat disiapkan. Periksa status sebelum mencoba lagi.');return;}
+    registered=true;
    }
+   const response=await post('enqueue');
+   if(response.status===202){if(mounted.current)setNotice('Update masuk antrean. Jangan tutup Desktop Agent.');}
+   else if(mounted.current)setError(registered&&response.status===409?'Paket siap, tetapi agent atau antrean belum siap. Update belum dimulai.':response.status===409?'Antrean atau agent belum siap. Update belum dimulai.':'Perintah tidak terkonfirmasi. Periksa status sebelum mencoba lagi.');
   }catch{if(mounted.current)setError('Perintah tidak terkonfirmasi. Periksa status sebelum mencoba lagi.');}
   finally{if(mounted.current)await refresh();lock.current=false;if(mounted.current)setBusy(false);}
  };
@@ -64,12 +63,7 @@ export default function ProductionOtaCard({devices,disabled}:{devices:KnownDevic
   <p role="status" className="mt-2 text-sm">{otaLabels[enrolled.state as keyof typeof otaLabels]}</p></>:<p role="status" className="mt-2 text-sm">Belum ada registrasi OTA yang terverifikasi untuk perangkat ini.</p>}
   {notice&&<p role="status" className="mt-2 text-sm">{notice}</p>}
   {error&&<p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
-  <button type="button" className="mt-3 min-h-11 rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" disabled={!mayQueue} onClick={()=>void submit('enqueue')}>Update agent</button>
-  <form className="mt-4 border-t border-border pt-4" onSubmit={event=>{event.preventDefault();void submit('publish');}}>
-   <label htmlFor="ota-release-release" className="block text-sm font-medium">ID rilis OTA</label>
-   <p id="ota-release-help" className="mb-2 text-sm text-muted-foreground">Hanya paket yang disetujui dan bertanda tangan. Pendaftaran tidak memulai update.</p>
-   <input id="ota-release-release" type="text" aria-describedby="ota-release-help" value={candidateId} onChange={event=>setCandidateId(event.target.value)} maxLength={36} required autoComplete="off" spellCheck={false} disabled={disabled||busy} className="mr-2 min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm"/>
-   <button type="submit" disabled={!canRegister} className="mt-2 min-h-11 rounded-lg border border-border px-3 py-2 text-sm font-semibold disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">Daftarkan rilis OTA</button>
-  </form>
+  <button type="button" className="mt-3 min-h-11 rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" disabled={!mayQueue} onClick={()=>void submit()}>Update agent</button>
+  <p className="mt-2 text-sm text-muted-foreground">Update berjalan saat antrean pekerjaan kosong. Agent akan mulai ulang otomatis.</p>
  </section>;
 }
