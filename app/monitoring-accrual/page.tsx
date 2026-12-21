@@ -5614,7 +5614,7 @@ function MonitoringView() {
                 />
               </div>
               <div className="text-xs text-gray-500 bg-gray-50 rounded-lg px-3 py-2">
-                Line Text otomatis: <span className="font-mono text-gray-700">pcd [No PO] [Deskripsi] [mmyy]</span> untuk accrual; <span className="font-mono text-gray-700">blk [No PO] [Keterangan] [mmyy]</span> untuk realisasi (periode posting jurnal).
+                Line Text otomatis: <span className="font-mono text-gray-700">pcd [No PO] [Deskripsi] [mmyy]</span> untuk accrual; <span className="font-mono text-gray-700">blk [No PO] [Deskripsi PO] [mmyy]</span> untuk realisasi (periode posting jurnal).
               </div>
             </div>
             <div className="px-6 pb-6 flex justify-end gap-3">
