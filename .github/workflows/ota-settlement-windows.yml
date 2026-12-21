@@ -1,0 +1,24 @@
+name: Windows OTA Settlement payload
+on:
+  pull_request:
+    paths:
+      - 'scripts/desktop-agent/ota/**'
+      - 'scripts/desktop-agent/settlement/**'
+      - 'scripts/desktop-agent/Run-SettlementActual.ps1'
+      - '.github/workflows/ota-settlement-windows.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify staged slots and rollback
+        shell: pwsh
+        run: ./scripts/desktop-agent/ota/Test-SettlementMultifileOta.ps1
+      - name: Settlement adapter regression suite
+        shell: pwsh
+        run: python -B -m unittest discover -s scripts/desktop-agent/settlement -p test_settlement*.py

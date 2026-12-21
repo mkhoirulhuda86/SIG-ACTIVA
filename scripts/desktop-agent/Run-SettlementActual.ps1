@@ -101,7 +101,7 @@ $owns=$false;$jobTrace=$null;$runnerStage="JOB_CLAIMED"
 try{
  try{$owns=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$owns=$true}
  if(-not $owns){throw 'SAP worker already active.'}
- $gate=& (Join-Path $PSScriptRoot 'Ensure-SapSession.ps1') -Connection $profile.connection -System $profile.system -Client $profile.client -SapUser $profile.sapUser -TimeoutSeconds 10
+ $gate=& (Join-Path ([IO.Path]::GetDirectoryName($Config)) 'Ensure-SapSession.ps1') -Connection $profile.connection -System $profile.system -Client $profile.client -SapUser $profile.sapUser -TimeoutSeconds 10
  if($gate -ne 'SAP_READY'){throw 'SAP session not ready.'}
  $job=(Send-Actual @{action='poll';state='READY';actualCompanyCodes=@($allowedCompanies | Select-Object -Unique)}).job
  if($null -eq $job){return}
