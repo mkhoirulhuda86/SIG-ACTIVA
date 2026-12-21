@@ -1,5 +1,4 @@
-
-import json, pathlib, subprocess, sys, time
+import json, pathlib, re, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 PROFILE=None
 COMPANY=None
@@ -23,38 +22,196 @@ def app():
     return win32com.client.GetObject('SAPGUI').GetScriptingEngine
 def sessions(c): return {str(s.Id):s for s in items(c.Sessions)}
 def f(s,path): return s.FindById(path)
+KOC4_NO_DATA = "no data could be selected in controlling area sgg"
+SELECTION = "wnd[0]/usr/ctxtRT_WERKS-LOW"
+def error_code(exc):
+    code=str(exc) if type(exc) is RuntimeError else type(exc).__name__.upper()
+    return code if re.fullmatch(r'[A-Z][A-Z0-9_]{1,75}',code) else 'KOC4_SAP_CALL_FAILED'
+def wait_idle(s, stage, timeout=12):
+    until=time.monotonic()+timeout
+    while s.Busy:
+        need(time.monotonic()<until, 'KOC4_BUSY_'+stage)
+        time.sleep(.15)
+def selection(s, stage, timeout=12):
+    until=time.monotonic()+timeout
+    while True:
+        wait_idle(s,stage,timeout=max(0,until-time.monotonic()))
+        ready(s)
+        status(s)
+        if s.FindById(SELECTION,False) is not None: return
+        need(time.monotonic()<until,'KOC4_SELECTION_'+stage)
+        time.sleep(.15)
+def dialog_fields(modal):
+    fields=[]
+    pending=items(modal.Children)
+    seen=0
+    while pending:
+        node=pending.pop()
+        seen+=1
+        need(seen<=64,'KOC4_DIALOG_UNRECOGNIZED')
+        kind=str(node.Type)
+        if kind in ('GuiLabel','GuiTextField','GuiCTextField','GuiTextedit'):
+            need(kind=='GuiLabel' or not bool(node.Changeable),'KOC4_DIALOG_UNRECOGNIZED')
+            content=' '.join(str(node.Text).split()).casefold()
+            if content: fields.append(content)
+        if kind in ('GuiUserArea','GuiToolbar','GuiSimpleContainer','GuiScrollContainer'):
+            pending.extend(items(node.Children))
+    return fields
+def report_result(s):
+    """An empty grid or this exact non-editable Information popup is empty."""
+    until=time.monotonic()+15
+    while True:
+        wait_idle(s,'AFTER_EXECUTE',timeout=max(0,until-time.monotonic()))
+        need(sig(s) and str(s.Info.Transaction).upper()=='KOC4','KOC4_REPORT_SCOPE')
+        count=s.Children.Count
+        if count>1:
+            need(count==2,'KOC4_DIALOG_UNRECOGNIZED')
+            modal=s.FindById('wnd[1]',False)
+            need(modal is not None and str(modal.Type)=='GuiModalWindow'
+                 and str(modal.Text).strip().casefold()=='information'
+                 and dialog_fields(modal)==[KOC4_NO_DATA],'KOC4_DIALOG_UNRECOGNIZED')
+            button=s.FindById('wnd[1]/tbar[0]/btn[0]',False)
+            need(button is not None and str(button.Type)=='GuiButton'
+                 and not s.Busy and s.Children.Count==2,'KOC4_NO_DATA_CONFIRM_UNVERIFIED')
+            button.Press()
+            selection(s,'AFTER_NO_DATA')
+            return None
+        need(count==1,'SESSION_NOT_READY')
+        status(s)
+        grid=s.FindById(GRID,False)
+        if grid is not None: return grid
+        need(time.monotonic()<until,'KOC4_RESULT_GRID_MISSING')
+        time.sleep(.15)
 def ready(s,home=False):
     need(not s.Busy and s.Children.Count==1 and sig(s),'SESSION_NOT_READY')
     if home: need(str(s.Info.Transaction).upper() in ('SESSION_MANAGER','SMEN'),'NEW_SESSION_NOT_HOME')
 def status(s):
     need(str(f(s,"wnd[0]/sbar").MessageType) not in ('E','A'),'KOC4_SAP_ERROR')
+MATERIAL_BUTTON = "wnd[0]/usr/btn%_RT_MATNR_%_APP_%-VALU_PUSH"
+MATERIAL_LOW = "wnd[0]/usr/ctxtRT_MATNR-LOW"
+MATERIAL_HIGH = "wnd[0]/usr/ctxtRT_MATNR-HIGH"
+MATERIAL_TABS = {
+    'SIVA': (3010,'tblSAPLALDBSINGLE', ('RSCSEL-SLOW_I',)),
+    'INTL': (3020,'tblSAPLALDBINTERVAL', ('RSCSEL-ILOW_I','RSCSEL-IHIGH_I')),
+    'NOSV': (3030,'tblSAPLALDBSINGLE_E', ('RSCSEL-SLOW_E',)),
+    'NOINT': (3040,'tblSAPLALDBINTERVAL_E', ('RSCSEL-ILOW_E','RSCSEL-IHIGH_E')),
+}
+def material_modal(s):
+    wait_idle(s,'MATERIAL_DIALOG')
+    m=s.FindById('wnd[1]',False)
+    need(s.Children.Count==2 and sig(s) and str(s.Info.Transaction).upper()=='KOC4'
+         and m is not None and str(m.Type)=='GuiModalWindow'
+         and str(m.Text).strip().casefold()=='multiple selection for material number',
+         'KOC4_MATERIAL_DIALOG_UNVERIFIED')
+def material_action(s, number, label):
+    material_modal(s)
+    b=f(s,f'wnd[1]/tbar[0]/btn[{number}]')
+    tool=' '.join(str(b.Tooltip).split()).split(' (',1)[0].casefold()
+    need(str(b.Type)=='GuiButton' and tool==label,'KOC4_MATERIAL_BUTTON_UNVERIFIED')
+    b.Press()
+def open_material(s):
+    selection(s,'MATERIAL_OPEN')
+    b=f(s,MATERIAL_BUTTON)
+    need(str(b.Type)=='GuiButton','KOC4_MATERIAL_BUTTON_UNVERIFIED')
+    b.Press()
+    material_modal(s)
+def material_value(s, tab, screen, table, columns):
+    material_modal(s)
+    base=f'wnd[1]/usr/tabsTAB_STRIP/tabp{tab}'
+    target=f(s,base)
+    need(str(target.Type)=='GuiTab','KOC4_MATERIAL_TAB_UNVERIFIED')
+    target.Select()
+    material_modal(s)
+    path=f'{base}/ssubSCREEN_HEADER:SAPLALDB:{screen}/{table}'
+    position=0
+    pages=0
+    while True:
+        g=f(s,path)
+        need(str(g.Type)=='GuiTableControl','KOC4_MATERIAL_TABLE_UNVERIFIED')
+        g.VerticalScrollbar.Position=position
+        material_modal(s)
+        g=f(s,path)
+        top=int(g.VerticalScrollbar.Position)
+        maximum,step=int(g.VerticalScrollbar.Maximum),int(g.VisibleRowCount)
+        need(top==position and 0<=maximum<=1000 and 0<step<=100,
+             'KOC4_MATERIAL_PAGE_UNVERIFIED')
+        fields=[x for x in items(g.Children) if str(x.Type)=='GuiCTextField']
+        need({str(x.Name) for x in fields}==set(columns),'KOC4_MATERIAL_FIELD_UNVERIFIED')
+        for field in fields:
+            if str(field.Text).strip(): return field
+        if top==maximum: return None
+        position=min(maximum,top+step)
+        pages+=1
+        need(pages<=130,'KOC4_MATERIAL_PAGE_UNVERIFIED')
+def scan_material(s, clear):
+    for tab,(screen,table,columns) in MATERIAL_TABS.items():
+        for attempt in range(65):
+            field=material_value(s,tab,screen,table,columns)
+            if field is None: break
+            need(clear and bool(field.Changeable),'KOC4_MATERIAL_FILTER_NOT_EMPTY')
+            need(attempt<64,'KOC4_MATERIAL_FILTER_LIMIT')
+            field.Text=''
+            need(not str(field.Text).strip(),'KOC4_MATERIAL_FILTER_NOT_EMPTY')
+            # Check entries before reading another page: ALDB compacts rows after edits.
+            material_action(s,0,'check entries')
+def verify_material_main(s):
+    selection(s,'MATERIAL_VERIFY')
+    for path in (MATERIAL_LOW,MATERIAL_HIGH):
+        field=f(s,path)
+        need(str(field.Type)=='GuiCTextField' and not str(field.Text).strip(),
+             'KOC4_MATERIAL_FILTER_NOT_EMPTY')
+def clear_material_filter(s):
+    # Clear all four tabs (include/exclude singles/ranges), not just the main fields.
+    open_material(s)
+    scan_material(s,True)
+    material_action(s,8,'copy')
+    verify_material_main(s)
+    # Re-open and verify persisted input; Copy the unchanged empty selection.
+    open_material(s)
+    scan_material(s,False)
+    material_action(s,8,'copy')
+    verify_material_main(s)
 def batch(s,lo,hi):
+    wait_idle(s,'BEFORE_START')
     ready(s)
     begin=time.monotonic()
     prior=str(s.Info.Transaction).upper()
     need(prior in ('SESSION_MANAGER','SMEN','KOC4'),'SESSION_CHANGED')
     f(s,'wnd[0]/tbar[0]/okcd').Text='/nKOC4'
     f(s,'wnd[0]').SendVKey(0)
+    wait_idle(s,'AFTER_START')
     need(str(s.Info.Transaction).upper()=='KOC4','KOC4_SCREEN')
     area=s.FindById("wnd[1]/usr/sub:SAPLSPO4:0300/ctxtSVALD-VALUE[0,21]",False)
     if area is not None:
         area.Text='SGG';f(s,"wnd[1]/tbar[0]/btn[0]").Press()
-    ready(s)
-    status(s)
+    selection(s,'BEFORE_INPUT')
+    clear_material_filter(s)
     for control,value in {
       'ctxtRT_WERKS-LOW':PLANTS[COMPANY],'ctxtRT_AUART-LOW':f'PM{lo:02d}','ctxtRT_AUART-HIGH':f'PM{hi:02d}',
       'txtP_PERIOV':f'{PERIOD:02d}','txtP_PERIOB':f'{PERIOD:02d}','txtP_GJAHRV':str(YEAR),'txtP_GJAHRB':str(YEAR)
-    }.items(): f(s,'wnd[0]/usr/'+control).Text=value
-    f(s,'wnd[0]/tbar[1]/btn[8]').Press()
+    }.items():
+        wait_idle(s,'WRITE_INPUT')
+        ready(s)
+        f(s,'wnd[0]/usr/'+control).Text=value
+    verify_material_main(s)
+    wait_idle(s,'BEFORE_EXECUTE')
     ready(s)
-    status(s)
-    g=f(s,GRID)
+    f(s,'wnd[0]/tbar[1]/btn[8]').Press()
+    g=report_result(s)
+    batch_id=f'PM{lo:02d}-PM{hi:02d}'
+    if g is None:
+        return {'batch':batch_id,'row_orders':0,'empty_evidence':'KOC4_NO_DATA_DIALOG',
+                'seconds':round(time.monotonic()-begin,2),'orders':[]}
     n,step=int(g.RowCount),int(g.VisibleRowCount)
     need(n==0 or step>0,'KOC4_GRID_NOT_VISIBLE')
     orders=[]
     for pos in range(0,n,max(step,1)):
+        wait_idle(s,'READ_GRID')
+        ready(s)
         if n>step:
             g.FirstVisibleRow=pos
+            wait_idle(s,'PAGE_GRID')
+            ready(s)
             first=int(g.FirstVisibleRow)
             need(first<=pos<first+step,'KOC4_PAGE_NOT_VISIBLE')
         for row in range(pos,min(pos+step,n)):
@@ -63,7 +220,9 @@ def batch(s,lo,hi):
                 need(v.isascii() and v.isdigit() and len(v)<=12 and int(v)>0,'KOC4_INVALID_ORDER')
                 orders.append(int(v))
     need(int(g.RowCount)==n and (n==0 or orders),'KOC4_GRID_INCOMPLETE')
-    return {'batch':f'PM{lo:02d}-PM{hi:02d}','row_orders':len(orders),'seconds':round(time.monotonic()-begin,2),'orders':sorted(set(orders))}
+    return {'batch':batch_id,'row_orders':len(orders),
+            'empty_evidence':'KOC4_EMPTY_GRID' if n==0 else None,
+            'seconds':round(time.monotonic()-begin,2),'orders':sorted(set(orders))}
 def worker(sid,pick):
     a=app()
     found=[s for c in items(a.Connections) for key,s in sessions(c).items() if key==sid]
@@ -72,7 +231,13 @@ def worker(sid,pick):
     for line in sys.stdin:
         ix=int(line.strip())
         need(0<=ix<len(GROUPS),'BAD_BATCH')
-        print(json.dumps(batch(s,*GROUPS[ix])),flush=True)
+        lo,hi=GROUPS[ix]
+        try:
+            result=batch(s,lo,hi)
+        except Exception as exc:
+            print(json.dumps({'batch':f'PM{lo:02d}-PM{hi:02d}','error':error_code(exc)}),flush=True)
+            return
+        print(json.dumps(result),flush=True)
 def run(company, year, period, profile_path, main_session):
     scope(company,year,period,profile_path)
     a=app(); cs=items(a.Connections)
@@ -82,11 +247,14 @@ def run(company, year, period, profile_path, main_session):
     seed=next(iter(old.values()))
     need(str(seed.Id)==main_session,'SAP_PRIMARY_SESSION_CHANGED')
     ready(seed,home=True)
-    owned={}; workers=[]; fail=None; bundles=[]; readers=None; closed=set(); lanes={}
+    owned={}; workers=[]; fail=None; failures=[]; bundles=[]; readers=None; closed=set(); lanes={}
+    begin=None
     try:
         for i in range(3):
             before=set(sessions(c))
             need(before==set(old)|set(owned),'CONCURRENT_SESSION_CHANGE')
+            wait_idle(seed,'CREATE_SESSION')
+            ready(seed,True)
             seed.CreateSession()
             until=time.monotonic()+8
             while time.monotonic()<until:
@@ -99,6 +267,7 @@ def run(company, year, period, profile_path, main_session):
             sid=new.pop()
             s=seen[sid]
             owned[sid]=s
+            wait_idle(s,'NEW_SESSION')
             ready(s,True)
         pending=list(PRIORITY[company])
         need(sorted(pending)==list(range(len(GROUPS))),'BATCH_PLAN_INVALID')
@@ -122,18 +291,22 @@ def run(company, year, period, profile_path, main_session):
                 if not future.done(): continue
                 del active[i]
                 raw=future.result()
-                if not raw:
-                    fail='BATCH_FAILED'
+                lo,hi=GROUPS[ix]
+                expected=f'PM{lo:02d}-PM{hi:02d}'
+                row=json.loads(raw) if raw else {'batch':expected,'error':'KOC4_WORKER_NO_RESPONSE'}
+                need(row['batch']==expected,'BATCH_MISMATCH')
+                if 'error' in row:
+                    code=str(row['error'])
+                    need(re.fullmatch(r'[A-Z][A-Z0-9_]{1,75}',code),'KOC4_WORKER_FAILURE_INVALID')
+                    failures.append({'batch':expected,'lane':i+1,'reason':code})
+                    if fail is None: fail=code
                 else:
-                    row=json.loads(raw)
-                    lo,hi=GROUPS[ix]
-                    need(row['batch']==f'PM{lo:02d}-PM{hi:02d}','BATCH_MISMATCH')
                     bundles.append(row); lanes[i+1].append(row['batch'])
                 if pending and fail is None:
                     dispatch(i)
                 else:
                     workers[i].stdin.close()
-                    workers[i].wait(timeout=3)
+                    workers[i].wait(timeout=8)
                     sid=list(owned)[i]; s=owned[sid]
                     if not s.Busy and s.Children.Count==1 and sig(s) and str(s.Info.Transaction).upper() in ('SESSION_MANAGER','SMEN','KOC4'):
                         c.CloseSession(sid)
@@ -141,16 +314,24 @@ def run(company, year, period, profile_path, main_session):
             if active: time.sleep(.1)
         ready(seed,home=True)
         finish=time.monotonic()
-    except Exception as e:
-        fail=e.args[0] if type(e) is RuntimeError else type(e).__name__
+    except Exception as exc:
+        if fail is None: fail=error_code(exc)
         finish=time.monotonic()
     finally:
+        # Stop dispatch and let a current SAP read finish before touching its window.
         for w in workers:
-            if w.poll() is None: w.terminate()
+            if w.stdin and not w.stdin.closed:
+                try: w.stdin.close()
+                except OSError: pass
+        drain_until=time.monotonic()+20
+        while any(w.poll() is None for w in workers) and time.monotonic()<drain_until:
+            time.sleep(.15)
+        in_flight={sid for i,sid in enumerate(owned) if i<len(workers) and workers[i].poll() is None}
         if readers is not None: readers.shutdown(wait=False)
         left=0
         for sid,s in owned.items():
             if sid in closed: continue
+            if sid in in_flight: left+=1; continue
             try:
                 # Do not close any pre-existing or busy SAP window. Don't answer unexpected dialogs.
                 if s.Busy or s.Children.Count!=1: left+=1; continue
@@ -160,9 +341,13 @@ def run(company, year, period, profile_path, main_session):
     unique={o for item in bundles for o in item.pop('orders')}
     result={'status':fail or ('OK' if len(bundles)==9 else 'INCOMPLETE'),'created':len(owned),'windows_left':left,'finished_batches':len(bundles),'unique_orders':len(unique),'parallel_seconds':round(finish-begin,2) if workers else None,'batches':sorted(bundles,key=lambda b:b['batch'])}
     result['lanes']=lanes
+    result['batch_failures']=failures
+    result['failure_reason']=fail
     result['early_close_count']=len(closed)
     result['orders']=sorted(unique)
-    if set(sessions(c))!=set(old):
+    try: clean=set(sessions(c))==set(old)
+    except Exception: clean=False
+    if not clean:
         result['status']='SAP_PARALLEL_SESSIONS_NOT_CLEAN'
     return result
 
@@ -179,6 +364,10 @@ def validate_result(result):
     expected={f'PM{lo:02d}-PM{hi:02d}' for lo,hi in GROUPS}
     batches=[row['batch'] for row in result['batches']]
     need(len(batches)==len(expected) and set(batches)==expected,'KOC4_BATCH_SET_MISMATCH')
+    need(all(type(row.get('row_orders')) is int
+             and ((row['row_orders']>0 and row.get('empty_evidence') is None)
+                  or (row['row_orders']==0 and row.get('empty_evidence') in ('KOC4_NO_DATA_DIALOG','KOC4_EMPTY_GRID')))
+             for row in result['batches']),'KOC4_EMPTY_BATCH_NOT_VERIFIED')
     orders=result['orders']
     need(len(orders)==result['unique_orders']==len(set(orders)) and all(type(o) is int and 0<o<10**12 for o in orders),
          'KOC4_ORDER_SET_INVALID')
