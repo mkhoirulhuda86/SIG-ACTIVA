@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { parseReviewScope, accrualReviewKey, accrualNeedsReview } from '@/lib/ui/dashboard-monitoring-review';
 import SettlementPreview from './SettlementPreview';
+import { groupedRealisasiRows, realisasiLineText, realisasiPostingDate } from '@/lib/accrual-journal-text';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Search, Download, Plus, MoreVertical, X, Edit2, Trash2, Upload, ChevronDown, ChevronRight, TrendingDown, Activity, DollarSign, AlertTriangle } from 'lucide-react';
@@ -1445,40 +1446,17 @@ function MonitoringView() {
             { width: 10 }, { width: 12 }, { width: 12 }, { width: 5 }
           ];
           
-          // Grup: kode akun accrual (sum) + kode akun biaya per kombinasi
-          const akrGroupsE = new Map<string, number>();
-          const biayaGroupsE = new Map<string, { kdAkunBiaya: string; costCenter: string; amount: number }>();
-          let maxDateE = new Date(0);
-          allRealisasi.forEach(({ item, realisasi }) => {
-            const amt = Math.abs(realisasi.amount);
-            akrGroupsE.set(item.kdAkr, (akrGroupsE.get(item.kdAkr) ?? 0) + amt);
-            const kdBiaya = realisasi.kdAkunBiaya || item.kdAkunBiaya || '';
-            const cc = realisasi.costCenter || item.costCenter || '';
-            const bKey = `${kdBiaya}||${cc}`;
-            const eb = biayaGroupsE.get(bKey);
-            if (eb) eb.amount += amt; else biayaGroupsE.set(bKey, { kdAkunBiaya: kdBiaya, costCenter: cc, amount: amt });
-            const d = new Date(realisasi.tanggalRealisasi);
-            if (d > maxDateE) maxDateE = d;
-          });
-          const docDateR = `${maxDateE.getFullYear()}${String(maxDateE.getMonth() + 1).padStart(2, '0')}${String(maxDateE.getDate()).padStart(2, '0')}`;
           let currentRow = 3;
-          const fillRow = (row: any, hkont: string, wrbtr: number, kostl: string) => {
+          for (const entry of groupedRealisasiRows(allRealisasi)) {
+            const row = worksheet.getRow(currentRow++);
             row.getCell(1).value = ''; row.getCell(2).value = companyCode; row.getCell(3).value = 'SA';
-            row.getCell(4).value = docDateR; row.getCell(5).value = docDateR; row.getCell(6).value = 'IDR';
+            row.getCell(4).value = entry.postingDate; row.getCell(5).value = entry.postingDate; row.getCell(6).value = 'IDR';
             row.getCell(7).value = ''; row.getCell(8).value = headerText; row.getCell(9).value = '';
-            row.getCell(10).value = hkont; row.getCell(11).value = Math.round(Math.abs(wrbtr)) * (wrbtr < 0 ? -1 : 1);
+            row.getCell(10).value = entry.account; row.getCell(11).value = entry.amount;
             row.getCell(11).numFmt = '0';
-            row.getCell(12).value = lineText; row.getCell(13).value = ''; row.getCell(14).value = kostl;
+            row.getCell(12).value = entry.lineText; row.getCell(13).value = ''; row.getCell(14).value = entry.costCenter;
             row.getCell(15).value = ''; row.getCell(16).value = ''; row.getCell(17).value = '';
             row.getCell(18).value = ''; row.getCell(19).value = 'G';
-          };
-          // Kode akun accrual (KREDIT, positif) - satu baris per kdAkr
-          for (const [kdAkr, total] of akrGroupsE) {
-            fillRow(worksheet.getRow(currentRow++), kdAkr, Math.round(total), '');
-          }
-          // Kode akun biaya (DEBIT, negatif) - satu baris per kombinasi kdAkunBiaya+costCenter
-          for (const [, g] of biayaGroupsE) {
-            fillRow(worksheet.getRow(currentRow++), g.kdAkunBiaya, -Math.round(g.amount), g.costCenter);
           }
           
           const buffer = await workbook.xlsx.writeBuffer();
@@ -1494,31 +1472,12 @@ function MonitoringView() {
           document.body.removeChild(link);
           URL.revokeObjectURL(url);
         } else {
-          // Format TXT - grup kode akun accrual (sum) + kode akun biaya per kombinasi
-          const akrGroupsT = new Map<string, number>();
-          const biayaGroupsT = new Map<string, { kdAkunBiaya: string; costCenter: string; amount: number }>();
-          let maxDateT = new Date(0);
-          allRealisasi.forEach(({ item, realisasi }) => {
-            const amt = Math.abs(realisasi.amount);
-            akrGroupsT.set(item.kdAkr, (akrGroupsT.get(item.kdAkr) ?? 0) + amt);
-            const kdBiaya = realisasi.kdAkunBiaya || item.kdAkunBiaya || '';
-            const cc = realisasi.costCenter || item.costCenter || '';
-            const bKey = `${kdBiaya}||${cc}`;
-            const eb = biayaGroupsT.get(bKey);
-            if (eb) eb.amount += amt; else biayaGroupsT.set(bKey, { kdAkunBiaya: kdBiaya, costCenter: cc, amount: amt });
-            const d = new Date(realisasi.tanggalRealisasi);
-            if (d > maxDateT) maxDateT = d;
-          });
-          const docDateRT = `${maxDateT.getFullYear()}${String(maxDateT.getMonth() + 1).padStart(2, '0')}${String(maxDateT.getDate()).padStart(2, '0')}`;
-          const rows: string[][] = [];
-          for (const [kdAkr, total] of akrGroupsT) {
-            rows.push(['', companyCode, 'SA', docDateRT, docDateRT, 'IDR', '',
-              headerText, '', kdAkr, Math.round(total).toString(), lineText, '', '', '', '', '', '', 'G']);
-          }
-          for (const [, g] of biayaGroupsT) {
-            rows.push(['', companyCode, 'SA', docDateRT, docDateRT, 'IDR', '',
-              headerText, '', g.kdAkunBiaya, (-Math.round(g.amount)).toString(), lineText, '', g.costCenter, '', '', '', '', 'G']);
-          }
+          // Same grouped values and posting periods as Excel.
+          const rows = groupedRealisasiRows(allRealisasi).map(entry => [
+            '', companyCode, 'SA', entry.postingDate, entry.postingDate, 'IDR', '',
+            headerText, '', entry.account, entry.amount.toString(), entry.lineText,
+            '', entry.costCenter, '', '', '', '', 'G'
+          ]);
           
           const txtContent = rows.map(row => row.join('\t')).join('\n');
           const blob = new Blob([txtContent], { type: 'text/plain;charset=utf-8' });
@@ -1562,14 +1521,11 @@ function MonitoringView() {
         { width: 3 }, { width: 10 }, { width: 12 }, { width: 12 }, { width: 5 }
       ];
       const ht = headerText || item.headerText || '';
-      const mmyy = (() => { const t = new Date(); return `${String(t.getMonth()+1).padStart(2,'0')}${String(t.getFullYear()).slice(-2)}`; })();
-      const lt = (lineText || `pcd ${item.noPo || ''} ${item.deskripsi || ''} ${mmyy}`).trim();
       let currentRow = 3;
       for (const r of realisasiList) {
-        const d = new Date(r.tanggalRealisasi);
-        const docDate = `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}`;
+        const docDate = realisasiPostingDate(r.tanggalRealisasi);
         const bktxt = ht || r.keterangan || `Realisasi ${r.tanggalRealisasi}`;
-        const sgtxt = lt || r.keterangan || `Realisasi ${r.tanggalRealisasi}`;
+        const sgtxt = realisasiLineText(item, r, docDate);
         // DEBIT: kdAkunBiaya, negative
         const rD = worksheet.getRow(currentRow++); rD.height = 15;
         rD.getCell(1).value=''; rD.getCell(2).value=companyCode; rD.getCell(3).value='SA';
@@ -1609,14 +1565,11 @@ function MonitoringView() {
     if (realisasiList.length === 0) { toast.info('Tidak ada realisasi untuk periode ini.'); return; }
     const companyCode = item.companyCode || '2000';
     const ht = headerText || item.headerText || '';
-    const mmyy = (() => { const t = new Date(); return `${String(t.getMonth()+1).padStart(2,'0')}${String(t.getFullYear()).slice(-2)}`; })();
-    const lt = (lineText || `pcd ${item.noPo || ''} ${item.deskripsi || ''} ${mmyy}`).trim();
     const rows: string[][] = [];
     for (const r of realisasiList) {
-      const d = new Date(r.tanggalRealisasi);
-      const docDate = `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}`;
+      const docDate = realisasiPostingDate(r.tanggalRealisasi);
       const bktxt = ht || r.keterangan || `Realisasi ${r.tanggalRealisasi}`;
-      const sgtxt = lt || r.keterangan || `Realisasi ${r.tanggalRealisasi}`;
+      const sgtxt = realisasiLineText(item, r, docDate);
       // DEBIT: kdAkunBiaya, negative
       rows.push(['',companyCode,'SA',docDate,docDate,'IDR','',bktxt,'',r.kdAkunBiaya||item.kdAkunBiaya,(-Math.round(Math.abs(r.amount))).toString(),sgtxt,'',r.costCenter||item.costCenter||'','','','','','G']);
       // CREDIT: kdAkr, positive
@@ -1689,8 +1642,8 @@ function MonitoringView() {
     const companyCode = item.companyCode || '2000';
     
     // Parse tanggal realisasi
-    const realisasiDate = new Date(realisasi.tanggalRealisasi);
-    const docDate = `${realisasiDate.getFullYear()}${String(realisasiDate.getMonth() + 1).padStart(2, '0')}${String(realisasiDate.getDate()).padStart(2, '0')}`;
+    const docDate = realisasiPostingDate(realisasi.tanggalRealisasi);
+    const sgtxt = realisasiLineText(item, realisasi, docDate);
     
     // Build TXT content (tab-separated)
     const rows: string[][] = [];
@@ -1708,7 +1661,7 @@ function MonitoringView() {
       '',
       realisasi.kdAkunBiaya || item.kdAkunBiaya,
       (-Math.round(Math.abs(realisasi.amount))).toString(),
-      realisasi.keterangan || `Realisasi ${realisasi.tanggalRealisasi}`,
+      sgtxt,
       '',
       realisasi.costCenter || item.costCenter || '',
       '',
@@ -1731,7 +1684,7 @@ function MonitoringView() {
       '',
       item.kdAkr,
       Math.round(Math.abs(realisasi.amount)).toString(),
-      realisasi.keterangan || `Realisasi ${realisasi.tanggalRealisasi}`,
+      sgtxt,
       '',
       '', // Cost center kosong untuk akun accrual
       '',
@@ -1902,8 +1855,8 @@ function MonitoringView() {
       ];
       
       // Parse tanggal realisasi
-      const realisasiDate = new Date(realisasi.tanggalRealisasi);
-      const docDate = `${realisasiDate.getFullYear()}${String(realisasiDate.getMonth() + 1).padStart(2, '0')}${String(realisasiDate.getDate()).padStart(2, '0')}`;
+      const docDate = realisasiPostingDate(realisasi.tanggalRealisasi);
+      const sgtxt = realisasiLineText(item, realisasi, docDate);
       
       // Entry 1: DEBIT - Kode Akun Biaya (dari realisasi)
       const row1 = worksheet.getRow(3);
@@ -1921,7 +1874,7 @@ function MonitoringView() {
       row1.getCell(10).value = realisasi.kdAkunBiaya || item.kdAkunBiaya; // hkont
       row1.getCell(11).value = -Math.round(Math.abs(realisasi.amount)); // wrbtr - NEGATIF untuk kode akun biaya
       row1.getCell(11).numFmt = '0';
-      row1.getCell(12).value = realisasi.keterangan || `Realisasi ${realisasi.tanggalRealisasi}`; // sgtxt
+      row1.getCell(12).value = sgtxt; // sgtxt
       row1.getCell(13).value = ''; // prctr
       row1.getCell(14).value = realisasi.costCenter || item.costCenter || ''; // kostl
       row1.getCell(15).value = ''; // empty
@@ -1946,7 +1899,7 @@ function MonitoringView() {
       row2.getCell(10).value = item.kdAkr; // hkont
       row2.getCell(11).value = Math.round(Math.abs(realisasi.amount)); // wrbtr - POSITIF untuk kode akun accrual
       row2.getCell(11).numFmt = '0';
-      row2.getCell(12).value = realisasi.keterangan || `Realisasi ${realisasi.tanggalRealisasi}`; // sgtxt
+      row2.getCell(12).value = sgtxt; // sgtxt
       row2.getCell(13).value = ''; // prctr
       row2.getCell(14).value = ''; // kostl
       row2.getCell(15).value = ''; // empty
@@ -2022,39 +1975,17 @@ function MonitoringView() {
       ];
       
       let currentRow = 3;
-      
-      // Grup: 1 baris kode akun accrual (sum) + N baris kode akun biaya per kombinasi
-      const akrTotal = realisasiItems.reduce((s, r) => s + Math.abs(r.amount), 0);
-      const biayaGrp = new Map<string, { kdAkunBiaya: string; costCenter: string; amount: number }>();
-      let maxDateCE = new Date(0);
-      for (const realisasi of realisasiItems) {
-        const kdBiaya = realisasi.kdAkunBiaya || item.kdAkunBiaya || '';
-        const cc = realisasi.costCenter || item.costCenter || '';
-        const bKey = `${kdBiaya}||${cc}`;
-        const eb = biayaGrp.get(bKey);
-        const amt = Math.abs(realisasi.amount);
-        if (eb) eb.amount += amt; else biayaGrp.set(bKey, { kdAkunBiaya: kdBiaya, costCenter: cc, amount: amt });
-        const d = new Date(realisasi.tanggalRealisasi);
-        if (d > maxDateCE) maxDateCE = d;
-      }
-      const docDateCE = `${maxDateCE.getFullYear()}${String(maxDateCE.getMonth() + 1).padStart(2, '0')}${String(maxDateCE.getDate()).padStart(2, '0')}`;
-      const writeRowCE = (row: any, hkont: string, wrbtr: number, kostl: string) => {
+      for (const entry of groupedRealisasiRows(realisasiItems.map(realisasi => ({ item, realisasi })))) {
+        const row = worksheet.getRow(currentRow++);
         row.height = 15;
         row.getCell(1).value = ''; row.getCell(2).value = companyCode; row.getCell(3).value = 'SA';
-        row.getCell(4).value = docDateCE; row.getCell(5).value = docDateCE; row.getCell(6).value = 'IDR';
+        row.getCell(4).value = entry.postingDate; row.getCell(5).value = entry.postingDate; row.getCell(6).value = 'IDR';
         row.getCell(7).value = ''; row.getCell(8).value = headerText; row.getCell(9).value = '';
-        row.getCell(10).value = hkont;
-        row.getCell(11).value = Math.round(Math.abs(wrbtr)) * (wrbtr < 0 ? -1 : 1);
+        row.getCell(10).value = entry.account; row.getCell(11).value = entry.amount;
         row.getCell(11).numFmt = '0';
-        row.getCell(12).value = lineText; row.getCell(13).value = ''; row.getCell(14).value = kostl;
+        row.getCell(12).value = entry.lineText; row.getCell(13).value = ''; row.getCell(14).value = entry.costCenter;
         row.getCell(15).value = ''; row.getCell(16).value = ''; row.getCell(17).value = '';
         row.getCell(18).value = ''; row.getCell(19).value = 'G';
-      };
-      // Kode akun accrual - satu baris (KREDIT, positif)
-      writeRowCE(worksheet.getRow(currentRow++), item.kdAkr, Math.round(akrTotal), '');
-      // Kode akun biaya - satu baris per kombinasi (DEBIT, negatif)
-      for (const [, g] of biayaGrp) {
-        writeRowCE(worksheet.getRow(currentRow++), g.kdAkunBiaya, -Math.round(g.amount), g.costCenter);
       }
       
       const buffer = await workbook.xlsx.writeBuffer();
@@ -2079,30 +2010,11 @@ function MonitoringView() {
   const handleDownloadJurnalSAPPerCostElementGroupTxt = (realisasiItems: RealisasiData[], item: Accrual, costElement: string, headerText = '', lineText = '') => {
     const companyCode = item.companyCode || '2000';
     
-    // Grup: 1 baris kode akun accrual (sum) + N baris kode akun biaya per kombinasi
-    const akrTotalTxt = realisasiItems.reduce((s, r) => s + Math.abs(r.amount), 0);
-    const biayaGrpTxt = new Map<string, { kdAkunBiaya: string; costCenter: string; amount: number }>();
-    let maxDateCETxt = new Date(0);
-    for (const realisasi of realisasiItems) {
-      const kdBiaya = realisasi.kdAkunBiaya || item.kdAkunBiaya || '';
-      const cc = realisasi.costCenter || item.costCenter || '';
-      const bKey = `${kdBiaya}||${cc}`;
-      const eb = biayaGrpTxt.get(bKey);
-      const amt = Math.abs(realisasi.amount);
-      if (eb) eb.amount += amt; else biayaGrpTxt.set(bKey, { kdAkunBiaya: kdBiaya, costCenter: cc, amount: amt });
-      const d = new Date(realisasi.tanggalRealisasi);
-      if (d > maxDateCETxt) maxDateCETxt = d;
-    }
-    const docDateCETxt = `${maxDateCETxt.getFullYear()}${String(maxDateCETxt.getMonth() + 1).padStart(2, '0')}${String(maxDateCETxt.getDate()).padStart(2, '0')}`;
-    const rows: string[][] = [];
-    // Kode akun accrual - satu baris (KREDIT, positif)
-    rows.push(['', companyCode, 'SA', docDateCETxt, docDateCETxt, 'IDR', '',
-      headerText, '', item.kdAkr, Math.round(akrTotalTxt).toString(), lineText, '', '', '', '', '', '', 'G']);
-    // Kode akun biaya - satu baris per kombinasi (DEBIT, negatif)
-    for (const [, g] of biayaGrpTxt) {
-      rows.push(['', companyCode, 'SA', docDateCETxt, docDateCETxt, 'IDR', '',
-        headerText, '', g.kdAkunBiaya, (-Math.round(g.amount)).toString(), lineText, '', g.costCenter, '', '', '', '', 'G']);
-    }
+    const rows = groupedRealisasiRows(realisasiItems.map(realisasi => ({ item, realisasi }))).map(entry => [
+      '', companyCode, 'SA', entry.postingDate, entry.postingDate, 'IDR', '',
+      headerText, '', entry.account, entry.amount.toString(), entry.lineText,
+      '', entry.costCenter, '', '', '', '', 'G'
+    ]);
     
     // Convert to TXT string (tab-separated)
     const txtContent = rows.map(row => row.join('\t')).join('\n');
@@ -2348,67 +2260,20 @@ function MonitoringView() {
         { width: 30 }, { width: 12 }, { width: 12 }, { width: 15 }, { width: 30 }, { width: 12 }, { width: 12 },
         { width: 3 }, { width: 10 }, { width: 12 }, { width: 12 }, { width: 5 }
       ];
-      const startDate = new Date(item.startDate);
-      const docDate = `${startDate.getFullYear()}${String(startDate.getMonth() + 1).padStart(2, '0')}${String(startDate.getDate()).padStart(2, '0')}`;
-      const year = startDate.getFullYear();
-      const amountRounded = Math.round(totalRealisasi);
-
-      // Entry 1: KREDIT - Kode Akun Accrual (di atas), amount negatif
-      const row1 = worksheet.getRow(3);
-      row1.height = 15;
-      row1.getCell(1).value = '';
-      row1.getCell(2).value = companyCode;
-      row1.getCell(3).value = 'SA';
-      row1.getCell(4).value = docDate;
-      row1.getCell(5).value = docDate;
-      row1.getCell(6).value = 'IDR';
-      row1.getCell(7).value = '';
-      row1.getCell(8).value = headerText;
-      row1.getCell(9).value = '';
-      row1.getCell(10).value = item.kdAkr; // hkont = kode akun accrual
-      row1.getCell(11).value = -amountRounded;
-      row1.getCell(11).numFmt = '0';
-      row1.getCell(12).value = lineText;
-      row1.getCell(13).value = '';
-      row1.getCell(14).value = ''; // kostl kosong untuk akun accrual
-      row1.getCell(15).value = '';
-      row1.getCell(16).value = '';
-      row1.getCell(17).value = '';
-      row1.getCell(18).value = '';
-      row1.getCell(19).value = 'G';
-      for (let col = 1; col <= 19; col++) {
-        const cell = row1.getCell(col);
-        cell.font = { name: 'Aptos Narrow', size: 12 };
-        cell.alignment = { horizontal: col === 11 ? 'right' : 'left', vertical: 'bottom' };
-      }
-
-      // Entry 2: DEBIT - Kode Akun Biaya (di bawah), amount positif
-      const row2 = worksheet.getRow(4);
-      row2.height = 15;
-      row2.getCell(1).value = '';
-      row2.getCell(2).value = companyCode;
-      row2.getCell(3).value = 'SA';
-      row2.getCell(4).value = docDate;
-      row2.getCell(5).value = docDate;
-      row2.getCell(6).value = 'IDR';
-      row2.getCell(7).value = '';
-      row2.getCell(8).value = headerText;
-      row2.getCell(9).value = '';
-      row2.getCell(10).value = item.kdAkunBiaya; // hkont = kode akun biaya
-      row2.getCell(11).value = -amountRounded; // wrbtr - NEGATIF untuk kode akun biaya
-      row2.getCell(11).numFmt = '0';
-      row2.getCell(12).value = lineText;
-      row2.getCell(13).value = '';
-      row2.getCell(14).value = item.costCenter || '';
-      row2.getCell(15).value = '';
-      row2.getCell(16).value = '';
-      row2.getCell(17).value = '';
-      row2.getCell(18).value = '';
-      row2.getCell(19).value = 'G';
-      for (let col = 1; col <= 19; col++) {
-        const cell = row2.getCell(col);
-        cell.font = { name: 'Aptos Narrow', size: 12 };
-        cell.alignment = { horizontal: col === 11 ? 'right' : 'left', vertical: 'bottom' };
+      const year = new Date(item.startDate).getFullYear();
+      const entries = (item.periodes ?? []).flatMap(periode => (periode.realisasis ?? []).map(realisasi => ({ item, realisasi })));
+      let currentRow = 3;
+      for (const entry of groupedRealisasiRows(entries)) {
+        const row = worksheet.getRow(currentRow++);
+        row.height = 15;
+        row.getCell(1).value = ''; row.getCell(2).value = companyCode; row.getCell(3).value = 'SA';
+        row.getCell(4).value = entry.postingDate; row.getCell(5).value = entry.postingDate; row.getCell(6).value = 'IDR';
+        row.getCell(7).value = ''; row.getCell(8).value = headerText; row.getCell(9).value = '';
+        row.getCell(10).value = entry.account; row.getCell(11).value = entry.amount;
+        row.getCell(11).numFmt = '0';
+        row.getCell(12).value = entry.lineText; row.getCell(13).value = ''; row.getCell(14).value = entry.costCenter;
+        row.getCell(15).value = ''; row.getCell(16).value = ''; row.getCell(17).value = '';
+        row.getCell(18).value = ''; row.getCell(19).value = 'G';
       }
 
       const buffer = await workbook.xlsx.writeBuffer();
@@ -5749,7 +5614,7 @@ function MonitoringView() {
                 />
               </div>
               <div className="text-xs text-gray-500 bg-gray-50 rounded-lg px-3 py-2">
-                Line Text otomatis: <span className="font-mono text-gray-700">pcd [No PO] [Deskripsi] [mmyy]</span>
+                Line Text otomatis: <span className="font-mono text-gray-700">pcd [No PO] [Deskripsi] [mmyy]</span> untuk accrual; <span className="font-mono text-gray-700">blk [No PO] [Keterangan] [mmyy]</span> untuk realisasi (periode posting jurnal).
               </div>
             </div>
             <div className="px-6 pb-6 flex justify-end gap-3">
