@@ -20,7 +20,7 @@ $replacement='(Join-Path $PSScriptRoot ''Run-SettlementActual.ps1'')'
 $code=[IO.File]::ReadAllText($source)
 if(([regex]::Matches($code,[regex]::Escape($expected))).Count -ne 1){throw 'OTA_SETTLEMENT_HOOK_AMBIGUOUS'}
 $newRunner=Join-Path $payload 'Run-DesktopAgent.ps1'
-[IO.File]::WriteAllText($newRunner,$code.Replace($expected,$replacement),[Text.UTF8Encoding]::new($false))
+$code=$code.Replace($expected,$replacement)
 Copy-Item -LiteralPath (Get-OtaSafeAbsoluteFile (Join-Path $repo 'Run-SettlementActual.ps1')) -Destination $payload
 $null=New-Item -ItemType Directory -Path (Join-Path $payload 'settlement')
 $items=@('settlement_actual_adapter.py','settlement_test_adapter.py','settlement_koc4_parallel.py')
@@ -28,6 +28,32 @@ foreach($name in $items){
  $relative=Join-Path 'settlement' $name
  Copy-Item -LiteralPath (Get-OtaSafeAbsoluteFile (Join-Path $repo $relative)) -Destination (Join-Path $payload $relative)
 }
+# Bind the four companion files to the signed runner on every start.
+$locallyPinnedFiles=@('Run-SettlementActual.ps1')+@($items | ForEach-Object { 'settlement/'+$_ })
+$rows=@(foreach($relative in $locallyPinnedFiles){
+ $digest=(Get-FileHash -LiteralPath (Join-Path $payload $relative)).Hash
+ " '$relative' = '$digest'"
+})
+$guard=@'
+$settlementOtaFiles=@{
+@@ENTRIES@@
+}
+foreach($settlementOtaFile in $settlementOtaFiles.Keys){
+ $settlementOtaPath=Join-Path $PSScriptRoot $settlementOtaFile
+ $settlementOtaItem=Get-Item -LiteralPath $settlementOtaPath -Force -ErrorAction Stop
+ if($settlementOtaItem.PSIsContainer -or
+    ($settlementOtaItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+    ($settlementOtaItem.Directory.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+    (Get-FileHash -LiteralPath $settlementOtaPath).Hash -cne $settlementOtaFiles[$settlementOtaFile]){
+  throw 'OTA_SETTLEMENT_PAYLOAD_INTEGRITY'
+ }
+}
+'@
+$guard=$guard.Replace('@@ENTRIES@@',($rows -join [Environment]::NewLine))
+$anchor='Set-StrictMode -Version Latest'
+if(([regex]::Matches($code,[regex]::Escape($anchor))).Count -ne 1){throw 'OTA_SETTLEMENT_GUARD_ANCHOR'}
+$code=$code.Replace($anchor,($anchor+[Environment]::NewLine+$guard))
+[IO.File]::WriteAllText($newRunner,$code,[Text.UTF8Encoding]::new($false))
 foreach($f in @($newRunner,(Join-Path $payload 'Run-SettlementActual.ps1'))){
  $tokens=$null;$bad=$null
  $null=[Management.Automation.Language.Parser]::ParseFile($f,[ref]$tokens,[ref]$bad)

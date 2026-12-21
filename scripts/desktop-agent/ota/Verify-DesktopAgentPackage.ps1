@@ -88,7 +88,7 @@ function Test-DesktopAgentOtaPackage {
         if ($packageBytes -le 0 -or $packageBytes -gt $byteLimit) { throw 'INVALID_PACKAGE_SIZE' }
 
         # Fixed paths; cannot alter configuration, token, credential helpers, trust root or updater.
-        $allow=@('Run-DesktopAgent.ps1','AgentControlPanel.ps1','Run-SettlementActual.ps1','Run-SettlementPilot.ps1','settlement/settlement_actual_adapter.py','settlement/settlement_test_adapter.py')
+        $allow=@('Run-DesktopAgent.ps1','AgentControlPanel.ps1','Run-SettlementActual.ps1','Run-SettlementPilot.ps1','settlement/settlement_actual_adapter.py','settlement/settlement_test_adapter.py','settlement/settlement_koc4_parallel.py')
         $declared=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
         $files=$manifest.GetProperty('files')
         if ($files.GetArrayLength() -lt 1 -or $files.GetArrayLength() -gt $allow.Count) { throw 'BAD_MANIFEST_FILE_COUNT' }
