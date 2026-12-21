@@ -6,11 +6,13 @@ export function parseOtaListing(x) {
  const d=x?.device;if(!d||typeof d.id!=='string'||!uuid.test(d.id)||
  !Object.hasOwn(states,d.state)||typeof d.eligible!=='boolean'||
  !(d.installedVersion===null||typeof d.installedVersion==='string'&&ver.test(d.installedVersion)))return null;
- const r=d.availableRelease;
- if(r!==null&&(!r||typeof r.id!=='string'||!uuid.test(r.id)||typeof r.version!=='string'||!ver.test(r.version)))return null;
- return {id:d.id,state:d.state,eligible:d.eligible,installedVersion:d.installedVersion,availableRelease:r===null?null:{id:r.id,version:r.version}};
+ const r=d.availableRelease,c=d.candidateRelease??null;
+ const valid=v=>v===null||!!v&&typeof v.id==='string'&&uuid.test(v.id)&&typeof v.version==='string'&&ver.test(v.version);
+ if(!valid(r)||!valid(c))return null;
+ return {id:d.id,state:d.state,eligible:d.eligible,installedVersion:d.installedVersion,availableRelease:r===null?null:{id:r.id,version:r.version},...(c?{candidateRelease:{id:c.id,version:c.version}}:{})};
 }
 export function otaCanQueue(d) {
- return !!(d?.eligible&&d.installedVersion&&d.availableRelease&&d.installedVersion!==d.availableRelease.version&&
+ const offered=d?.candidateRelease??d?.availableRelease;
+ return !!(d?.eligible&&d.installedVersion&&offered&&d.installedVersion!==offered.version&&
  ['IDLE','SUCCEEDED','ROLLED_BACK','CANCELLED'].includes(d.state));
 }
