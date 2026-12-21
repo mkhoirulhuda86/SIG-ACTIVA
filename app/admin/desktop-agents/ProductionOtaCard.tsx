@@ -6,10 +6,8 @@ type KnownDevice={id:string;name:string;revokedAt:string|null};
 type Listing=NonNullable<ReturnType<typeof parseOtaListing>>;
 
 export default function ProductionOtaCard({devices,disabled}:{devices:KnownDevice[];disabled:boolean}){
- const [selected,setSelected]=useState('');
- const [supported,setSupported]=useState(false);
- const options=devices.filter(d=>!d.revokedAt);
- const device=options.find(d=>d.id===selected)??options[0];
+ const [supported,setSupported]=useState<boolean|null>(null);
+ const device=devices.find(d=>!d.revokedAt);
  const url=device?endpoint+'?'+new URLSearchParams({deviceId:device.id}):null;
  const [data,setData]=useState<Listing|null>(null);
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -23,7 +21,7 @@ export default function ProductionOtaCard({devices,disabled}:{devices:KnownDevic
    if(response.status===404&&mounted.current&&run===generation.current&&!signal?.aborted)unavailable.current=true;
    const body=response.ok?parseOtaListing(await response.json()):null;
    if(mounted.current&&run===generation.current&&!signal?.aborted){setSupported(response.ok);setData(body);}
-  }catch{if(mounted.current&&run===generation.current&&!signal?.aborted)setData(null);}
+  }catch{if(mounted.current&&run===generation.current&&!signal?.aborted){setData(null);setSupported(false);}}
  },[url]);
  useEffect(()=>{
   mounted.current=true;unavailable.current=false;
@@ -32,7 +30,8 @@ export default function ProductionOtaCard({devices,disabled}:{devices:KnownDevic
   const tick=setInterval(()=>{if(!lock.current&&!unavailable.current)void refresh(ctrl.signal);},10000);
   return()=>{mounted.current=false;++generation.current;ctrl.abort();clearInterval(tick);};
  },[refresh]);
- if(!supported||!device||!url)return null;
+ if(!device||!url||supported===false)return <p role="status" className="mt-3 text-sm">Status pembaruan belum tersedia.</p>;
+ if(supported===null)return <p role="status" className="mt-3 text-sm">Memeriksa versi yang tersedia…</p>;
  const enrolled=data?.id===device.id?data:null;
  const offered=enrolled?.candidateRelease??enrolled?.availableRelease;
  const mayQueue=!disabled&&!busy&&otaCanQueue(enrolled);
@@ -53,17 +52,12 @@ export default function ProductionOtaCard({devices,disabled}:{devices:KnownDevic
   }catch{if(mounted.current)setError('Perintah tidak terkonfirmasi. Periksa status sebelum mencoba lagi.');}
   finally{if(mounted.current)await refresh();lock.current=false;if(mounted.current)setBusy(false);}
  };
- return <section aria-labelledby="production-ota-heading" aria-busy={busy} className="rounded-2xl border border-border bg-card p-4 shadow-sm md:p-5">
-  <h2 id="production-ota-heading" className="font-semibold">Pembaruan Desktop Agent</h2>
-  <label htmlFor="ota-device" className="mt-2 block text-sm font-medium">Desktop Agent</label>
-  <select id="ota-device" value={device.id} disabled={busy||disabled} className="min-h-11 rounded-lg border border-border bg-background px-3 text-sm" onChange={event=>{setData(null);setError('');setNotice('');setSelected(event.target.value);}}>
-   {options.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}
-  </select>
+ return <section aria-label="Status pembaruan" aria-busy={busy} className="mt-3 border-t border-border pt-3">
   {enrolled?<><p className="mt-2 text-sm text-muted-foreground">Terpasang: {enrolled.installedVersion??'Belum terverifikasi'} · Tersedia: {offered?.version??'Tidak ada'}</p>
   <p role="status" className="mt-2 text-sm">{otaLabels[enrolled.state as keyof typeof otaLabels]}</p></>:<p role="status" className="mt-2 text-sm">Belum ada registrasi OTA yang terverifikasi untuk perangkat ini.</p>}
   {notice&&<p role="status" className="mt-2 text-sm">{notice}</p>}
   {error&&<p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
-  <button type="button" className="mt-3 min-h-11 rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" disabled={!mayQueue} onClick={()=>void submit()}>Update agent</button>
-  <p className="mt-2 text-sm text-muted-foreground">Update berjalan saat antrean pekerjaan kosong. Agent akan mulai ulang otomatis.</p>
+  <button type="button" className="mt-3 min-h-11 rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" disabled={!mayQueue} onClick={()=>void submit()}>{busy?'Memproses…':'Mulai update'}</button>
+  <p className="mt-2 text-sm text-muted-foreground">{disabled?'Update ditahan selama pekerjaan masih mengantre atau status belum terbaru.':'Desktop Agent akan mulai ulang otomatis saat antrean kosong.'}</p>
  </section>;
 }
