@@ -133,7 +133,13 @@ def extract_parallel(sap, request, profile, work, report):
     result=read_batches(request["company"],request["year"],request["period"],profile,str(sap.s.Id))
     summary={k:v for k,v in result.items() if k!="orders"}
     write_once(work/"koc4-parallel.private.json",summary)
-    orders=validate_result(result)
+    try:
+        orders=validate_result(result)
+    except RuntimeError as exc:
+        reason=result.get("status")
+        if reason == "SAP_PARALLEL_SESSIONS_NOT_CLEAN":
+            raise Hold(reason) from exc
+        raise Hold(str(exc)) from exc
     sap.home()
     report["orders"]=len(orders)
     if not orders:

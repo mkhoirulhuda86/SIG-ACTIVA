@@ -3,7 +3,8 @@
 param(
  [Parameter(Mandatory)][string]$VerifiedSlot,
  [Parameter(Mandatory)][string]$OutputParent,
- [Parameter(Mandatory)][ValidatePattern('^[a-fA-f0-9]{64}$')][string]$ExpectedRunnerSha256
+ [Parameter(Mandatory)][ValidatePattern('^[a-fA-f0-9]{64}$')][string]$ExpectedRunnerSha256,
+ [switch]$FromRepository
 )
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'NativeLauncher.ps1')
@@ -17,7 +18,8 @@ $payload=Join-Path $parent ('sig-settlement-parallel-ota-'+[guid]::NewGuid().ToS
 $null=New-Item -ItemType Directory -Path $payload
 $expected='(Join-Path $agentRuntimeRoot ''Run-SettlementActual.ps1'')'
 $replacement='(Join-Path $PSScriptRoot ''Run-SettlementActual.ps1'')'
-$code=[IO.File]::ReadAllText($source)
+$runnerInput=if($FromRepository){Get-OtaSafeAbsoluteFile (Join-Path $repo 'Run-DesktopAgent.ps1')}else{$source}
+$code=[IO.File]::ReadAllText($runnerInput)
 if(([regex]::Matches($code,[regex]::Escape($expected))).Count -ne 1){throw 'OTA_SETTLEMENT_HOOK_AMBIGUOUS'}
 $newRunner=Join-Path $payload 'Run-DesktopAgent.ps1'
 $code=$code.Replace($expected,$replacement)
