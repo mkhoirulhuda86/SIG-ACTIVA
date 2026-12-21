@@ -16,3 +16,14 @@ export function otaCanQueue(d) {
  return !!(d?.eligible&&d.installedVersion&&offered&&d.installedVersion!==offered.version&&
  ['IDLE','SUCCEEDED','ROLLED_BACK','CANCELLED'].includes(d.state));
 }
+
+export function otaAvailability(d, disabled=false) {
+ const offered=d?.candidateRelease??d?.availableRelease;
+ if(!d?.installedVersion)return {button:'Update',hint:'Versi perangkat belum terverifikasi.'};
+ if(!offered||d.installedVersion===offered.version)return {button:'Update',hint:'Belum ada paket OTA yang lebih baru.'};
+ const button='Update ke '+offered.version;
+ if(['QUEUED','CLAIMED','INSTALLING'].includes(d.state))return {button,hint:'Pembaruan sedang diproses. Biarkan Desktop Agent tetap berjalan.'};
+ if(d.state==='UNKNOWN')return {button,hint:'Hasil pembaruan sebelumnya perlu diverifikasi dulu.'};
+ if(disabled||!d.eligible)return {button,hint:'Versi baru tersedia. Update bisa dimulai saat Desktop Agent online dan antrean kosong.'};
+ return {button,hint:'Desktop Agent akan memulai ulang untuk memasang versi ini.'};
+}
