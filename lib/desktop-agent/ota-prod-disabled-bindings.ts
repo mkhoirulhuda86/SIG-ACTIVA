@@ -2,6 +2,7 @@ import {createPublicKey} from 'node:crypto';
 import type {Prisma} from '@prisma/client';
 import {user,device,reply,fail} from '@/lib/hpp/agent-server';
 import {prisma} from '@/lib/prisma';
+import {actualConfig} from '@/lib/settlement/actual-queue';
 import {makeProdOtaHandlers} from './ota-prod-route-candidate.mjs';
 import {makeProdArtifactRoute} from './ota-prod-artifact-candidate.mjs';
 import {bindProductionOta} from './ota-prod-production-bindings.mjs';
@@ -22,7 +23,9 @@ const fleetVerifier=async (request:ProofInput)=>{
 };
 const usePairedProof=profile?.fleet||!!(profile?.deviceId&&env.SIG_OTA_BOOTSTRAP_RELEASE_ID);
 const verifyProcessProof=usePairedProof?fleetVerifier:legacyVerifier;
-const {store,objectGrant,approvedSeed} = bindProductionOta({profile,env,prisma,verifyProcessProof});
+const settlement=profile?.channel==='production'?actualConfig(env):null;
+const scheduledDeviceId=settlement?.dailyEnabled?settlement.deviceId:null;
+const {store,objectGrant,approvedSeed} = bindProductionOta({profile,env,prisma,verifyProcessProof,scheduledDeviceId});
 export const enroll=makePairedOtaEnrollment({prisma,profile,device,approvedSeed,reply,fail});
 export const otap=makeProdOtaHandlers({profile,user,device,reply,store,authFailure:fail});
 export const artifact=makeProdArtifactRoute({profile,device,fail,store,objectGrant});

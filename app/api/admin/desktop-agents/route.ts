@@ -53,15 +53,24 @@ async function snapshots(tx:Prisma.TransactionClient,deviceId:string|null){
  return jobs.sort((a,b)=>rank[a.state]-rank[b.state]||b.createdAt.getTime()-a.createdAt.getTime()).slice(0,100)
    .map(({id,deviceId,kind,companyCode,fiscalYear,fiscalPeriod,state,createdAt})=>({id,deviceId,kind,companyCode,fiscalYear,fiscalPeriod,state,createdAt}));
 }
+type OtaDeviceRow={deviceId:string;version:string;phase:string;updateState:string|null};
+async function otaVersions(){
+ if(process.env.VERCEL_ENV!=='production')return [];
+ return prisma.$queryRaw<OtaDeviceRow[]>`
+  SELECT p.device_id AS "deviceId", p.version, b.phase, t.state AS "updateState"
+  FROM desktop_ota.presence p JOIN desktop_ota.production_device_barrier b ON b.device_id=p.device_id
+  LEFT JOIN LATERAL (SELECT state FROM desktop_ota.target WHERE device_id=p.device_id ORDER BY created_at DESC LIMIT 1) t ON true
+  JOIN public.desktop_agent_devices d ON d.id=p.device_id WHERE d."revokedAt" IS NULL`;
+}
 export async function GET(req:NextRequest){
  try{
   const actor=await user(req,false,true);
   if(!hasSafeDesktopAdminDataTarget())return reply({error:'Monitoring perangkat belum aktif pada lingkungan ini.'},404);
   const deviceId=req.nextUrl.searchParams.get('deviceId');
   if(deviceId!==null&&!isDesktopId(deviceId))throw new AgentError('Perangkat tidak valid.',400);
-  const [devices,jobs,login]=await Promise.all([prisma.desktopAgentDevice.findMany({select:deviceSummary,orderBy:[{revokedAt:{sort:'asc',nulls:'first'}},{name:'asc'}],take:100}),
-   prisma.$transaction(tx=>snapshots(tx,deviceId),{isolationLevel:'RepeatableRead'}),readSapLoginPanel(actor.id)]);
-  return reply({devices,jobs,login,registrationEnabled:process.env.NEXT_PUBLIC_HPP_AGENT_ENABLED==='true'});
+  const [devices,jobs,login,ota]=await Promise.all([prisma.desktopAgentDevice.findMany({select:deviceSummary,orderBy:[{revokedAt:{sort:'asc',nulls:'first'}},{name:'asc'}],take:100}),
+   prisma.$transaction(tx=>snapshots(tx,deviceId),{isolationLevel:'RepeatableRead'}),readSapLoginPanel(actor.id),otaVersions().catch(()=>[])]);
+  return reply({devices,jobs,login,ota,registrationEnabled:process.env.NEXT_PUBLIC_HPP_AGENT_ENABLED==='true'});
  }catch(e){return fail(e);}
 }
 export async function POST(req:NextRequest){
@@ -72,6 +81,34 @@ export async function POST(req:NextRequest){
   if(b.action==='register'&&Object.keys(b).length===2){
    if(process.env.NEXT_PUBLIC_HPP_AGENT_ENABLED!=='true')throw new AgentError('Registrasi Desktop Agent belum aktif.',404);
    return reply(await registerDesktopDevice(b.name,actor.id),201);
+  }
+
+  if((b.action==='rename'||b.action==='revoke')&&isDesktopId(b.deviceId)
+    &&Object.keys(b).length===(b.action==='rename'?3:2)){
+   const id=b.deviceId;
+   if(b.action==='rename'){
+    if(typeof b.name!=='string'||!b.name.trim()||b.name.trim().length>80||/[\u0000-\u001f\u007f]/.test(b.name))throw new AgentError('Nama perangkat tidak valid.',400);
+    const changed=await prisma.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{name:b.name.trim()}});
+    if(changed.count!==1)throw new AgentError('Perangkat aktif tidak ditemukan.',404);
+    return reply({ok:true});
+   }
+   if(process.env.VERCEL_ENV!=='production')throw new AgentError('Penghapusan pairing belum tersedia di lingkungan ini.',404);
+   const cfg=actualConfig();
+   return await prisma.$transaction(async tx=>{
+    const [device]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM public.desktop_agent_devices WHERE id=${id} AND "revokedAt" IS NULL FOR UPDATE`;
+    if(!device)throw new AgentError('Perangkat aktif tidak ditemukan.',404);
+    const [guard]=await tx.$queryRaw<{busy:boolean}[]>`
+     SELECT desktop_ota.production_device_busy(${id})
+      OR EXISTS(SELECT 1 FROM desktop_ota.production_device_barrier WHERE device_id=${id} AND phase<>'IDLE')
+      OR EXISTS(SELECT 1 FROM desktop_ota.target WHERE device_id=${id} AND state IN ('QUEUED','CLAIMED','INSTALLING','UNKNOWN'))
+      OR (${cfg?.dailyEnabled===true&&cfg?.deviceId===id} AND EXISTS (
+          SELECT 1 FROM public."SettlementDailyIntent"
+           WHERE status='QUEUED' AND "workDate"=(clock_timestamp() AT TIME ZONE 'Asia/Jakarta')::date
+             AND EXISTS(SELECT 1 FROM public."SettlementScheduleControl" WHERE id=true AND NOT paused))) AS busy`;
+    if(guard?.busy!==false)throw new AgentError('Selesaikan antrean, pekerjaan, atau pembaruan perangkat sebelum menghapus pairing.',409);
+    await tx.desktopAgentDevice.update({where:{id},data:{revokedAt:new Date()}});
+    return reply({ok:true});
+   },{isolationLevel:'ReadCommitted',timeout:5000});
   }
   if(b.action==='sap-login'&&Object.keys(b).length===2&&isDesktopId(b.deviceId))return reply(await queueSapLogin(b.deviceId,actor.id),202);
   throw new AgentError('Perintah tidak valid.',400);
