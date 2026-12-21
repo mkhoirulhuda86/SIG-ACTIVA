@@ -1,11 +1,12 @@
 import json
+import base64
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
 from settlement_actual_adapter import (
-    Hold, choose_posting_scope, digest_for, run, run_test_pass, summary,
+    Hold, choose_posting_scope, digest_for, run, run_test_pass, summary, explicit_gl_accounts, read_gl_long_text, decode_gl_reader_result,
     user_area_message_rows,
 )
 
@@ -54,7 +55,7 @@ class SelectiveSettlementTests(unittest.TestCase):
                 "settlement_actual_adapter.run_test_pass",
                 side_effect=[[{"order":"3","message":"not settled"}],[]],
             ) as test:
-                chosen=choose_posting_scope(sap,work,request,["1","2","3"],Mock(),excluded)
+                chosen=choose_posting_scope(sap,work,request,["1","2","3"],Mock(),excluded,{})
             self.assertEqual(chosen,["1","2"])
             self.assertEqual(test.call_args_list[1].args[2],["1","2"])
             self.assertEqual(test.call_args_list[1].args[3],digest_for(request,["1","2"]))
@@ -72,10 +73,59 @@ class SelectiveSettlementTests(unittest.TestCase):
             with patch("settlement_actual_adapter.verify_saved"), patch(
                 "settlement_actual_adapter.run_test_pass",return_value=[{"order":"9","message":"error"}],
             ):
-                self.assertEqual(choose_posting_scope(sap,work,{"company":"7000"},["9"],Mock(),excluded),[])
+                self.assertEqual(choose_posting_scope(sap,work,{"company":"7000"},["9"],Mock(),excluded,{}),[])
             self.assertEqual(excluded,{9})
             self.assertFalse((work/"posting-ready.json").exists())
         sap.save_orders.assert_not_called()
+
+
+    def test_gl_codes_must_be_explicitly_labelled_in_same_message(self):
+        self.assertEqual(explicit_gl_accounts("Cost element 0000412345 is missing; order 876543210"),["0000412345"])
+        self.assertEqual(explicit_gl_accounts("Cost element 412345; G/L account 0000412345"),["412345"])
+        self.assertEqual(explicit_gl_accounts("Document 412345, amount 122.50, order 876543210"),[])
+        self.assertEqual(explicit_gl_accounts("Cost element 412345.89"),[])
+        self.assertEqual(explicit_gl_accounts("Complete allocation structure PM"),[])
+        row=modal()
+        row[-1]["Text"]="G/L account 555551 is not assigned"
+        result=user_area_message_rows(row,{1234567},expected_errors=1,expected_terminations=0)
+        self.assertEqual(result[0]["glAccounts"],["555551"])
+
+    def test_verified_long_text_enriches_only_the_matching_error_row(self):
+        sap=Mock()
+        sap.check.return_value=Mock(Program="SAPMSSY0",ScreenNumber=120)
+        label=Mock(Text="Complete allocation structure EX")
+        icon=Mock(IconName="F_HELP",Tooltip="Long text exists")
+        button=Mock(Tooltip="Message Long Text (Ctrl+Shift+F6)")
+        sap.f.side_effect={"wnd[1]":Mock(Text="Settlement: Display messages"),
+            "wnd[1]/usr/lbl[5,4]":label,"wnd[1]/usr/lbl[76,4]":icon,
+            "wnd[1]/tbar[0]/btn[42]":button}.__getitem__
+        rows=[{"order":"123","message":"Complete allocation structure EX","_longTextRow":4}]
+        with patch("settlement_actual_adapter.sap_gui_pid",return_value=9), patch(
+            "settlement_actual_adapter.assistant_read",side_effect=[
+                {"windows":0},
+                {"closed":True,"found":True,"text":[
+                    "Complete allocation structure EX", "Cost element 50000001 cannot be assigned.",
+                ]},
+            ],
+        ):
+            read_gl_long_text(sap,rows)
+        self.assertEqual(rows[0]["glAccounts"],["50000001"])
+        label.SetFocus.assert_called_once()
+        button.Press.assert_called_once()
+
+    def test_long_text_response_tolerates_console_output_but_not_duplicate_frames(self):
+        blob=base64.b64encode(json.dumps({"found":True,"closed":True,"text":["dummy"]}).encode()).decode()
+        frame="SIG_GL_RESULT:"+blob+"\n"
+        self.assertEqual(decode_gl_reader_result("terminal noise\n"+frame),{"found":True,"closed":True,"text":["dummy"]})
+        with self.assertRaises(Hold):
+            decode_gl_reader_result(frame+frame)
+        with self.assertRaises(Hold):
+            decode_gl_reader_result("no data")
+
+    def test_missing_gl_stays_absent_and_phase_known(self):
+        result=summary(3,1,{1},{2},test_gl={1:{412345:"0000412345"}})
+        self.assertEqual(result["errorAccounts"],[{"order":"000000000001","phase":"TEST_RUN","glAccounts":["0000412345"]}])
+        self.assertNotIn("errorAccounts",summary(3,1,{1},{2}))
 
     def test_summary_does_not_infer_posted_orders(self):
         self.assertEqual(summary(78,None,{10},{11}),{
@@ -97,7 +147,7 @@ class SelectiveSettlementTests(unittest.TestCase):
             config=root/"config.json"
             config.write_text(json.dumps({"allowActualRun":True,"actualCompanies":["7000"],"sapProfile":str(profile)}))
             args=Mock(request=request,config=config,work=work)
-            def pick(sap, path, scope, initial, trace, excluded):
+            def pick(sap, path, scope, initial, trace, excluded,test_gl):
                 self.assertFalse((path/"posting-ready.json").exists())
                 excluded.add(33)
                 return ["11","22"]
