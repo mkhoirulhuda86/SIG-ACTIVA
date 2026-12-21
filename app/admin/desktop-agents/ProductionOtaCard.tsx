@@ -1,6 +1,6 @@
 'use client';
 import {useCallback,useEffect,useRef,useState} from 'react';
-import {otaCanQueue,otaLabels,parseOtaListing} from './productionOtaView.mjs';
+import {otaCanQueue,otaAvailability,otaLabels,parseOtaListing} from './productionOtaView.mjs';
 const endpoint='/api/admin/desktop-agents/ota';
 type KnownDevice={id:string;name:string;revokedAt:string|null};
 type Listing=NonNullable<ReturnType<typeof parseOtaListing>>;
@@ -35,6 +35,7 @@ export default function ProductionOtaCard({devices,disabled}:{devices:KnownDevic
  const enrolled=data?.id===device.id?data:null;
  const offered=enrolled?.candidateRelease??enrolled?.availableRelease;
  const mayQueue=!disabled&&!busy&&otaCanQueue(enrolled);
+ const availability=otaAvailability(enrolled,disabled);
  const submit=async()=>{
   if(!offered||!mayQueue||lock.current)return;
   lock.current=true;++generation.current;setBusy(true);setError('');setNotice('');
@@ -57,7 +58,7 @@ export default function ProductionOtaCard({devices,disabled}:{devices:KnownDevic
   <p role="status" className="mt-2 text-sm">{otaLabels[enrolled.state as keyof typeof otaLabels]}</p></>:<p role="status" className="mt-2 text-sm">Belum ada registrasi OTA yang terverifikasi untuk perangkat ini.</p>}
   {notice&&<p role="status" className="mt-2 text-sm">{notice}</p>}
   {error&&<p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
-  <button type="button" className="mt-3 min-h-11 rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" disabled={!mayQueue} onClick={()=>void submit()}>{busy?'Memproses…':'Mulai update'}</button>
-  <p className="mt-2 text-sm text-muted-foreground">{disabled?'Update ditahan selama pekerjaan masih mengantre atau status belum terbaru.':'Desktop Agent akan mulai ulang otomatis saat antrean kosong.'}</p>
+  <button type="button" className="mt-3 min-h-11 rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" disabled={!mayQueue} onClick={()=>void submit()}>{busy?'Memproses…':availability.button}</button>
+  <p className="mt-2 text-sm text-muted-foreground">{availability.hint}</p>
  </section>;
 }

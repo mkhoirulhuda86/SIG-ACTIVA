@@ -4,6 +4,9 @@ on:
     paths:
       - 'app/api/desktop-agent/**'
       - 'lib/desktop-agent/**'
+      - 'app/admin/desktop-agents/**'
+      - 'scripts/desktop-agent/ota/*trusted_ota_artifact.py'
+      - 'supabase/migrations/*ota_publisher_catalog.sql'
       - 'lib/hpp/agent-publish-routes.test.mjs'
       - '.github/workflows/ota-single-agent-server.yml'
       - 'middleware.ts'
@@ -30,4 +33,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run test:hpp
       - run: node --test lib/desktop-agent/ota-*.test.mjs
+      - run: node --test app/admin/desktop-agents/productionOtaView.test.mjs
+      - run: python3 -B scripts/desktop-agent/ota/test_validate_trusted_ota_artifact.py
       - run: pnpm exec tsc --noEmit
