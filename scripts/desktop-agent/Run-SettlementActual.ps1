@@ -120,6 +120,7 @@ try{
  $launch=[Diagnostics.ProcessStartInfo]::new($cfg.pythonExe)
  $launch.UseShellExecute=$false
  $launch.CreateNoWindow=$true
+ $launch.Environment['SIG_SETTLEMENT_HOST_PWSH']=(Get-Process -Id $PID).Path
  foreach($arg in @('-B',$adapter,'--request',$reqPath,'--config',$Config,'--work',$dir)){$launch.ArgumentList.Add($arg)}
  $proc=[Diagnostics.Process]::Start($launch)
  Write-SettlementTrace $jobTrace $runnerStage 'OK'
