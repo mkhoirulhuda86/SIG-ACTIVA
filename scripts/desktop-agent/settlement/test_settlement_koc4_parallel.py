@@ -49,7 +49,7 @@ class ParallelTest(unittest.TestCase):
             if path not in controls: controls[path]=Mock()
             return controls[path]
         for company, plant in (("2000","2*"),("7000","7*")):
-            with patch.multiple(p,COMPANY=company,YEAR=2027,PERIOD=3), patch.object(p,"f",side_effect=lambda _s,path:gui(path)), patch.object(p,"ready"), patch.object(p,"status"), patch.object(p,"selection"), patch.object(p,"report_result",return_value=NS(RowCount=0,VisibleRowCount=0)):
+            with patch.multiple(p,COMPANY=company,YEAR=2027,PERIOD=3), patch.object(p,"f",side_effect=lambda _s,path:gui(path)), patch.object(p,"ready"), patch.object(p,"status"), patch.object(p,"selection"), patch.object(p,"clear_material_filter"), patch.object(p,"verify_material_main"), patch.object(p,"report_result",return_value=NS(RowCount=0,VisibleRowCount=0)):
                 s.FindById.return_value=None
                 self.assertEqual(0,p.batch(s,1,2)["row_orders"])
                 self.assertEqual(plant,controls["wnd[0]/usr/ctxtRT_WERKS-LOW"].Text)
@@ -97,6 +97,27 @@ class ParallelTest(unittest.TestCase):
                 data['batches'][p.PRIORITY[company][0]]['empty_evidence']=None
                 with self.assertRaisesRegex(RuntimeError,'KOC4_EMPTY_BATCH_NOT_VERIFIED'):
                     p.validate_result(data)
+
+    def test_material_clear_covers_all_four_selection_tabs(self):
+        picked=[]
+        values={tab:NS(Text='populated',Changeable=True) for tab in p.MATERIAL_TABS}
+        def field(_s,tab,*_args):
+            picked.append(tab)
+            slot=values[tab]
+            return slot if slot.Text else None
+        with patch.object(p,'material_value',side_effect=field),patch.object(p,'material_action') as check:
+            p.scan_material(object(),True)
+            self.assertEqual(check.call_count,4)
+            self.assertEqual(set(picked),set(p.MATERIAL_TABS))
+            self.assertTrue(all(x.Text=='' for x in values.values()))
+
+    def test_material_reverification_rejects_hidden_value_without_editing(self):
+        field=NS(Text='populated',Changeable=True)
+        with patch.object(p,'material_value',side_effect=[None,None,None,field]),patch.object(p,'material_action') as action:
+            with self.assertRaisesRegex(RuntimeError,'KOC4_MATERIAL_FILTER_NOT_EMPTY'):
+                p.scan_material(object(),False)
+            self.assertEqual(field.Text,'populated')
+            action.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

@@ -87,6 +87,90 @@ def ready(s,home=False):
     if home: need(str(s.Info.Transaction).upper() in ('SESSION_MANAGER','SMEN'),'NEW_SESSION_NOT_HOME')
 def status(s):
     need(str(f(s,"wnd[0]/sbar").MessageType) not in ('E','A'),'KOC4_SAP_ERROR')
+MATERIAL_BUTTON = "wnd[0]/usr/btn%_RT_MATNR_%_APP_%-VALU_PUSH"
+MATERIAL_LOW = "wnd[0]/usr/ctxtRT_MATNR-LOW"
+MATERIAL_HIGH = "wnd[0]/usr/ctxtRT_MATNR-HIGH"
+MATERIAL_TABS = {
+    'SIVA': (3010,'tblSAPLALDBSINGLE', ('RSCSEL-SLOW_I',)),
+    'INTL': (3020,'tblSAPLALDBINTERVAL', ('RSCSEL-ILOW_I','RSCSEL-IHIGH_I')),
+    'NOSV': (3030,'tblSAPLALDBSINGLE_E', ('RSCSEL-SLOW_E',)),
+    'NOINT': (3040,'tblSAPLALDBINTERVAL_E', ('RSCSEL-ILOW_E','RSCSEL-IHIGH_E')),
+}
+def material_modal(s):
+    wait_idle(s,'MATERIAL_DIALOG')
+    m=s.FindById('wnd[1]',False)
+    need(s.Children.Count==2 and sig(s) and str(s.Info.Transaction).upper()=='KOC4'
+         and m is not None and str(m.Type)=='GuiModalWindow'
+         and str(m.Text).strip().casefold()=='multiple selection for material number',
+         'KOC4_MATERIAL_DIALOG_UNVERIFIED')
+def material_action(s, number, label):
+    material_modal(s)
+    b=f(s,f'wnd[1]/tbar[0]/btn[{number}]')
+    tool=' '.join(str(b.Tooltip).split()).split(' (',1)[0].casefold()
+    need(str(b.Type)=='GuiButton' and tool==label,'KOC4_MATERIAL_BUTTON_UNVERIFIED')
+    b.Press()
+def open_material(s):
+    selection(s,'MATERIAL_OPEN')
+    b=f(s,MATERIAL_BUTTON)
+    need(str(b.Type)=='GuiButton','KOC4_MATERIAL_BUTTON_UNVERIFIED')
+    b.Press()
+    material_modal(s)
+def material_value(s, tab, screen, table, columns):
+    material_modal(s)
+    base=f'wnd[1]/usr/tabsTAB_STRIP/tabp{tab}'
+    target=f(s,base)
+    need(str(target.Type)=='GuiTab','KOC4_MATERIAL_TAB_UNVERIFIED')
+    target.Select()
+    material_modal(s)
+    path=f'{base}/ssubSCREEN_HEADER:SAPLALDB:{screen}/{table}'
+    position=0
+    pages=0
+    while True:
+        g=f(s,path)
+        need(str(g.Type)=='GuiTableControl','KOC4_MATERIAL_TABLE_UNVERIFIED')
+        g.VerticalScrollbar.Position=position
+        material_modal(s)
+        g=f(s,path)
+        top=int(g.VerticalScrollbar.Position)
+        maximum,step=int(g.VerticalScrollbar.Maximum),int(g.VisibleRowCount)
+        need(top==position and 0<=maximum<=1000 and 0<step<=100,
+             'KOC4_MATERIAL_PAGE_UNVERIFIED')
+        fields=[x for x in items(g.Children) if str(x.Type)=='GuiCTextField']
+        need({str(x.Name) for x in fields}==set(columns),'KOC4_MATERIAL_FIELD_UNVERIFIED')
+        for field in fields:
+            if str(field.Text).strip(): return field
+        if top==maximum: return None
+        position=min(maximum,top+step)
+        pages+=1
+        need(pages<=130,'KOC4_MATERIAL_PAGE_UNVERIFIED')
+def scan_material(s, clear):
+    for tab,(screen,table,columns) in MATERIAL_TABS.items():
+        for attempt in range(65):
+            field=material_value(s,tab,screen,table,columns)
+            if field is None: break
+            need(clear and bool(field.Changeable),'KOC4_MATERIAL_FILTER_NOT_EMPTY')
+            need(attempt<64,'KOC4_MATERIAL_FILTER_LIMIT')
+            field.Text=''
+            need(not str(field.Text).strip(),'KOC4_MATERIAL_FILTER_NOT_EMPTY')
+            # Check entries before reading another page: ALDB compacts rows after edits.
+            material_action(s,0,'check entries')
+def verify_material_main(s):
+    selection(s,'MATERIAL_VERIFY')
+    for path in (MATERIAL_LOW,MATERIAL_HIGH):
+        field=f(s,path)
+        need(str(field.Type)=='GuiCTextField' and not str(field.Text).strip(),
+             'KOC4_MATERIAL_FILTER_NOT_EMPTY')
+def clear_material_filter(s):
+    # Clear all four tabs (include/exclude singles/ranges), not just the main fields.
+    open_material(s)
+    scan_material(s,True)
+    material_action(s,8,'copy')
+    verify_material_main(s)
+    # Re-open and verify persisted input; Copy the unchanged empty selection.
+    open_material(s)
+    scan_material(s,False)
+    material_action(s,8,'copy')
+    verify_material_main(s)
 def batch(s,lo,hi):
     wait_idle(s,'BEFORE_START')
     ready(s)
@@ -101,6 +185,7 @@ def batch(s,lo,hi):
     if area is not None:
         area.Text='SGG';f(s,"wnd[1]/tbar[0]/btn[0]").Press()
     selection(s,'BEFORE_INPUT')
+    clear_material_filter(s)
     for control,value in {
       'ctxtRT_WERKS-LOW':PLANTS[COMPANY],'ctxtRT_AUART-LOW':f'PM{lo:02d}','ctxtRT_AUART-HIGH':f'PM{hi:02d}',
       'txtP_PERIOV':f'{PERIOD:02d}','txtP_PERIOB':f'{PERIOD:02d}','txtP_GJAHRV':str(YEAR),'txtP_GJAHRB':str(YEAR)
@@ -108,6 +193,7 @@ def batch(s,lo,hi):
         wait_idle(s,'WRITE_INPUT')
         ready(s)
         f(s,'wnd[0]/usr/'+control).Text=value
+    verify_material_main(s)
     wait_idle(s,'BEFORE_EXECUTE')
     ready(s)
     f(s,'wnd[0]/tbar[1]/btn[8]').Press()
