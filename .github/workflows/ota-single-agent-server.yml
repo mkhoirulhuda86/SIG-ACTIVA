@@ -7,6 +7,8 @@ on:
       - 'app/admin/desktop-agents/**'
       - 'scripts/desktop-agent/ota/*trusted_ota_artifact.py'
       - 'scripts/desktop-agent/ota/*poll_trusted_ota_candidate.py'
+      - 'scripts/desktop-agent/ota/*pull_private_ota_candidate.py'
+      - 'app/api/internal/ota-publisher/**'
       - 'supabase/migrations/*ota_publisher_catalog.sql'
       - 'lib/hpp/agent-publish-routes.test.mjs'
       - '.github/workflows/ota-single-agent-server.yml'
@@ -37,4 +39,5 @@ jobs:
       - run: node --test app/admin/desktop-agents/productionOtaView.test.mjs
       - run: python3 -B scripts/desktop-agent/ota/test_validate_trusted_ota_artifact.py
       - run: python3 -B scripts/desktop-agent/ota/test_poll_trusted_ota_candidate.py
+      - run: python3 -B scripts/desktop-agent/ota/test_pull_private_ota_candidate.py
       - run: pnpm exec tsc --noEmit
