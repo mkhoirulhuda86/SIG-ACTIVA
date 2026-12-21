@@ -52,6 +52,47 @@ function Invoke-OtaLaunchCheck([string]$SlotRoot,[hashtable]$Slot,[scriptblock]$
         $health.challenge -ceq $challenge -and $health.version -ceq $Slot.version -and
         $health.manifestSha256 -ceq $Slot.manifestSha256 -and $health.ready -is [bool] -and $health.ready)
 }
+function Save-OtaVerifiedManifest([string]$Root,[string]$Digest,[byte[]]$Manifest,[byte[]]$Signature) {
+    Assert-OtaHash $Digest
+    if ($Manifest.Length -lt 2 -or $Manifest.Length -gt 65536 -or
+        $Signature.Length -lt 256 -or $Signature.Length -gt 1024) { throw 'OTA_SIDECAR_SIZE' }
+    if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Manifest)).ToLowerInvariant() -cne $Digest) { throw 'OTA_SIDECAR_DIGEST' }
+    $parent=[IO.Path]::Combine($Root,'verified-manifests')
+    [void][IO.Directory]::CreateDirectory($parent)
+    Assert-OtaLocalDirectory $parent
+    $dest=[IO.Path]::Combine($parent,$Digest)
+    if (-not [IO.Directory]::Exists($dest)) {
+        $temp=[IO.Path]::Combine($parent,'tmp-'+[guid]::NewGuid().ToString('N'))
+        [void][IO.Directory]::CreateDirectory($temp)
+        try {
+            Assert-OtaLocalDirectory $temp
+            foreach ($name in 'manifest.json','manifest.sig') {
+                $bytes=if ($name -ceq 'manifest.json') { $Manifest } else { $Signature }
+                $stream=[IO.File]::Open([IO.Path]::Combine($temp,$name),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+                try { $stream.Write([byte[]]$bytes,0,$bytes.Length); $stream.Flush($true) }
+                finally { $stream.Dispose() }
+            }
+            [IO.Directory]::Move($temp,$dest)
+        } finally {
+            if ([IO.Directory]::Exists($temp)) {
+                Assert-OtaLocalDirectory $temp
+                foreach ($name in 'manifest.json','manifest.sig') { [IO.File]::Delete([IO.Path]::Combine($temp,$name)) }
+                [IO.Directory]::Delete($temp)
+            }
+        }
+    }
+    Assert-OtaLocalDirectory $dest
+    foreach ($name in 'manifest.json','manifest.sig') {
+        $expected=if ($name -ceq 'manifest.json') { $Manifest } else { $Signature }
+        $info=[IO.FileInfo]::new([IO.Path]::Combine($dest,$name))
+        if (-not $info.Exists -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $info.Length -ne $expected.Length) { throw 'OTA_SIDECAR_CONFLICT' }
+        $stream=[IO.File]::Open($info.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        try {
+            if ($stream.Length -ne $expected.Length -or (Get-OtaHexDigest $stream) -cne
+                [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$expected)).ToLowerInvariant()) { throw 'OTA_SIDECAR_CONFLICT' }
+        } finally { $stream.Dispose() }
+    }
+}
 function Invoke-DesktopAgentOtaActivation {
     [CmdletBinding()]
     param(
@@ -113,10 +154,14 @@ function Invoke-DesktopAgentOtaActivation {
         $argsForVerifier.LastInstalledSequence=$highWater
         $argsForVerifier.LocalStagingRoot=$slots
         $argsForVerifier.Remove('Now')
+        # Both channels must retain the identical evidence needed for verified logon.
+        $argsForVerifier.ManifestBytes=([byte[]]$argsForVerifier.ManifestBytes).Clone()
+        $argsForVerifier.SignatureBytes=([byte[]]$argsForVerifier.SignatureBytes).Clone()
         $verified=Test-DesktopAgentOtaPackage @argsForVerifier
         if ($verified.status -cne 'STAGED') { throw 'RELEASE_NOT_STAGED' }
         $next=@{slot=[IO.Path]::GetFileName($verified.path);version=$verified.version;sequence=$verified.sequence;manifestSha256=$verified.manifestSha256;packageSha256=$verified.PackageSha256;runnerSha256=$verified.RunnerSha256}
         Assert-OtaSlotIdentity $next $slots
+        Save-OtaVerifiedManifest $root $next.manifestSha256 $argsForVerifier.ManifestBytes $argsForVerifier.SignatureBytes
         $plan=@{status='SWITCHING';previous=$current;next=$next;highWater=$next.sequence}
         Write-OtaState $journal $plan
         try {

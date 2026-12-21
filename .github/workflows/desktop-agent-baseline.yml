@@ -1,0 +1,37 @@
+name: Desktop Agent production baseline
+on:
+  pull_request:
+    paths:
+      - 'scripts/desktop-agent/**'
+      - '.github/workflows/desktop-agent-baseline.yml'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Parse production PowerShell
+        shell: pwsh
+        run: |
+          $errorsFound = @(Get-ChildItem scripts/desktop-agent -Recurse -Filter '*.ps1' | ForEach-Object {
+            $tokens=$null; $errors=$null
+            $null=[Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errors)
+            $errors
+          })
+          if ($errorsFound.Count) { $errorsFound | Out-String | Write-Host; throw 'PowerShell parse error' }
+      - name: Regression tests without SAP
+        shell: pwsh
+        run: |
+          python -B -m unittest discover -s scripts/desktop-agent/settlement -p test_settlement*.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test lib/desktop-agent/ota-idle-heartbeat.test.mjs lib/desktop-agent/ota-heartbeat-hint.test.mjs lib/desktop-agent/ota-production-fleet.test.mjs

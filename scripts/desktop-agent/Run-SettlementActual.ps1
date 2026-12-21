@@ -50,6 +50,40 @@ function Send-Actual([hashtable]$payload) {
  $payload.protocol=1
  Invoke-RestMethod -Method Post -Uri $endpoint -Headers @{Authorization=('Bearer '+$token)} -MaximumRedirection 0 -TimeoutSec 15 -ContentType 'application/json; charset=utf-8' -Body (ConvertTo-Json -InputObject $payload -Depth 7 -Compress)
 }
+
+function Write-SettlementTrace([string]$path,[string]$stage,[string]$event,[string]$code='') {
+ if(-not $path){return}
+ $row=[ordered]@{utc=[DateTime]::UtcNow.ToString('o');step=$stage;event=$event}
+ if($code){$row.code=$code}
+ try{
+  [IO.File]::AppendAllText($path,((ConvertTo-Json -InputObject $row -Compress)+[Environment]::NewLine),[Text.UTF8Encoding]::new($false))
+ }catch{} # Diagnostic writes do not alter the posting and replay gates.
+}
+function Read-SettlementAdapterLastStage([string]$path) {
+ try{
+  $lines=@(Get-Content -LiteralPath $path -Tail 40 -ErrorAction Stop)
+  $failed=$null;$last=$null
+  foreach($line in $lines){
+   try{$e=ConvertFrom-Json -InputObject $line -AsHashtable -ErrorAction Stop}catch{continue}
+   if($e -isnot [Collections.IDictionary] -or $e['step'] -isnot [string]){continue}
+   if($e['event'] -eq 'FAIL' -and -not $failed){$failed=$e['step']}
+   if($e['step'] -ne 'RESULT_LOCAL'){$last=$e['step']}
+  }
+  if($failed){return $failed}
+  return $last
+ }catch{return $null}
+}
+# Publish the permit only after the same-directory staging file is fully written and closed.
+# The non-overwriting move preserves the one-time permit and never exposes partial JSON.
+function Publish-PostingPermit([string]$path,$value) {
+ $pending=$path+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
+ try {
+  Write-OnceJson $pending $value
+  [IO.File]::Move($pending,$path)
+ }finally{
+  if([IO.File]::Exists($pending)){[IO.File]::Delete($pending)}
+ }
+}
 function Write-OnceJson([string]$path,$value) {
  $file=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
  try {
@@ -63,7 +97,7 @@ $ptr=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
 try{$token=[Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)}finally{[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr);$secure.Dispose()}
 if($token -cnotmatch '^[a-f0-9]{64}$'){throw 'Invalid production device token.'}
 $mutex=[Threading.Mutex]::new($false,'Local\SIGActiva-DesktopAgent-Worker')
-$owns=$false
+$owns=$false;$jobTrace=$null;$runnerStage="JOB_CLAIMED"
 try{
  try{$owns=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$owns=$true}
  if(-not $owns){throw 'SAP worker already active.'}
@@ -75,6 +109,12 @@ try{
  $dir=Join-Path $WorkRoot $job.id
  if(Test-Path -LiteralPath $dir){throw 'Job already has local evidence. Do not repeat.'}
  $req=@{id=$job.id;mode='ACTUAL_RUN';company=$job.parameters.company;year=$job.parameters.year;period=$job.parameters.period}
+ $jobTrace=$dir+'.runner-trace.jsonl'
+ $adapterTrace=$dir+'.adapter-trace.jsonl'
+ Write-SettlementTrace $jobTrace 'SAP_READY' 'OK'
+ Write-SettlementTrace $jobTrace 'JOB_CLAIMED' 'OK'
+ $runnerStage='LOCAL_PREFLIGHT'
+ Write-SettlementTrace $jobTrace $runnerStage 'START'
  $reqPath=$dir+'.request.json'
  Write-OnceJson $reqPath $req
  $launch=[Diagnostics.ProcessStartInfo]::new($cfg.pythonExe)
@@ -82,6 +122,7 @@ try{
  $launch.CreateNoWindow=$true
  foreach($arg in @('-B',$adapter,'--request',$reqPath,'--config',$Config,'--work',$dir)){$launch.ArgumentList.Add($arg)}
  $proc=[Diagnostics.Process]::Start($launch)
+ Write-SettlementTrace $jobTrace $runnerStage 'OK'
  $timer=[Diagnostics.Stopwatch]::StartNew()
  # Parent agent holds the shared mutex until this script returns. Standalone runs do not publish its status.
  $presenceFile=Get-Variable -Name statusPath -Scope 1 -ValueOnly -ErrorAction SilentlyContinue
@@ -101,31 +142,52 @@ try{
      $r=$null
      try{$r=Get-Content -LiteralPath $ready -Raw|ConvertFrom-Json}catch{}
      if($null -ne $r){
+      $runnerStage='POSTING_PERMISSION'
+      Write-SettlementTrace $jobTrace $runnerStage 'START'
       if($r.id -cne $job.id -or $r.manifest -cnotmatch '^[a-f0-9]{64}$' -or $r.orderCount -lt 1){throw 'Posting evidence is not tied to the leased job.'}
       $attemptedGrant=$true
       $grantCount=[int]$r.orderCount
       $ack=Send-Actual @{action='authorize';jobId=$job.id;lease=$job.lease;manifest=$r.manifest;orderCount=$grantCount}
       if($ack.authorized -ne $true -or $ack.id -cne $job.id){throw 'No authorized one-time posting grant.'}
-      Write-OnceJson (Join-Path $dir 'posting-permit.json') @{id=$job.id;manifest=$r.manifest;authorized=$true}
+      Publish-PostingPermit (Join-Path $dir 'posting-permit.json') @{id=$job.id;manifest=$r.manifest;authorized=$true}
+      Write-SettlementTrace $jobTrace $runnerStage 'OK'
      }
     }
    }
    Start-Sleep -Milliseconds 450
   }while($timer.Elapsed.TotalSeconds -lt 3850)
  }finally{
-  if(-not $proc.HasExited){$proc.Kill();$null=$proc.WaitForExit(3000)}
+  if(-not $proc.HasExited){
+   Write-SettlementTrace $jobTrace 'WORKER_EXIT' 'FAIL' 'WORKER_TIMED_OUT_OR_STOPPED'
+   $proc.Kill();$null=$proc.WaitForExit(3000)
+  }elseif($proc.ExitCode -ne 0){
+   Write-SettlementTrace $jobTrace 'WORKER_EXIT' 'FAIL' 'WORKER_NONZERO_EXIT'
+  }else{
+   Write-SettlementTrace $jobTrace 'WORKER_EXIT' 'OK'
+  }
   $proc.Dispose()
  }
+ $runnerStage='RESULT_LOCAL'
  $reportPath=Join-Path $dir 'result.json'
  $result=@{mode=$req.mode;company=$req.company;year=$req.year;period=$req.period;status='HELD';orders=$null;reason='AGENT_RESULT_MISSING'}
  if(Test-Path -LiteralPath $reportPath) {
   $o=Get-Content -LiteralPath $reportPath -Raw|ConvertFrom-Json
   if(-not $o.PSObject.Properties['reason']){$null=$result.Remove('reason')}
-  foreach($k in @('mode','company','year','period','status','orders','processedOrders','reason')){
+  foreach($k in @('mode','company','year','period','status','orders','processedOrders','reason','lastStage')){
    if($o.PSObject.Properties[$k]){$result[$k]=$o.$k}
   }
  }
  if($attemptedGrant -and $result.status -in @('HELD','NO_ORDERS')){$result.status='ACTUAL_UNVERIFIED';$result.orders=$grantCount}
+ if(-not $result['lastStage']){
+  $lastStage=Read-SettlementAdapterLastStage $adapterTrace
+  if($lastStage){$result.lastStage=$lastStage}
+ }
+ $runnerStage='RESULT_SERVER'
+ Write-SettlementTrace $jobTrace $runnerStage 'START'
  $ack=Send-Actual @{action='complete';jobId=$job.id;lease=$job.lease;result=$result}
+ Write-SettlementTrace $jobTrace $runnerStage 'OK'
  Write-Output ('Settlement status saved: '+$ack.status)
+}catch{
+ Write-SettlementTrace $jobTrace $runnerStage 'FAIL' 'RUNNER_REQUEST_OR_PROCESS_FAILED'
+ throw
 }finally{$token=$null;if($owns){$mutex.ReleaseMutex()};$mutex.Dispose()}

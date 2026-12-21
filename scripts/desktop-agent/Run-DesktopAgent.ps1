@@ -8,7 +8,14 @@ param(
  [string]$SettlementConfigPath,
  [string]$SettlementWorkRoot,
  [switch]$SaveToken,
- [switch]$Once
+ [switch]$Once,
+ [switch]$OtaStartupProbe,
+ [string]$OtaPinnedOrigin,
+ [string]$OtaRuntimeRoot,
+ [string]$OtaStopRequestPath,
+ [string]$OtaStopNonce,
+ [string]$OtaPreviewOidcFile,
+ [switch]$OtaPilotNoBusiness
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -16,13 +23,81 @@ Set-StrictMode -Version Latest
 $uri=[Uri]$BaseUrl
 if($uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -ne '/') { throw 'Use the exact approved HTTPS application origin, without path or query.' }
 $endpoint=$uri.GetLeftPart([UriPartial]::Authority)+'/api/desktop-agent'
+$agentRuntimeRoot=$PSScriptRoot
+$otaStaging=$false
+$otaNoBusiness=$false
+$otaProofSent=$false
+$script:otaLastContact=$null
+function Write-AgentWarning([string]$Message){
+ if($OtaStartupProbe -and -not $otaProofSent){[Console]::Error.WriteLine('WARNING: '+$Message)}
+ else{Write-Warning $Message}
+}
+$otaInput=$null
+$otaBootIdentity=@{bootId=$null;seq=$null;digest=$null}
+if(-not $OtaStartupProbe -and ($OtaPinnedOrigin -or $OtaRuntimeRoot -or $OtaStopRequestPath -or $OtaStopNonce -or $OtaPreviewOidcFile -or $OtaPilotNoBusiness)){throw 'OTA_PROBE_SCOPE'}
+if($OtaStartupProbe){
+ if($Once -or $SaveToken -or -not $TokenFile -or -not $OtaPinnedOrigin -or
+    $uri.GetLeftPart([UriPartial]::Authority) -cne $OtaPinnedOrigin -or
+    -not [Console]::IsInputRedirected -or -not [Console]::IsOutputRedirected){throw 'OTA_PROBE_SCOPE'}
+ if(-not $OtaRuntimeRoot -or -not [IO.Path]::IsPathFullyQualified($OtaRuntimeRoot) -or $OtaRuntimeRoot.StartsWith('\\')){throw 'OTA_RUNTIME_ROOT'}
+ $runtime=Get-Item -LiteralPath $OtaRuntimeRoot -ErrorAction Stop
+ if(-not $runtime.PSIsContainer -or ($runtime.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'OTA_RUNTIME_ROOT'}
+ $agentRuntimeRoot=$runtime.FullName
+ $otaStaging=$uri.GetLeftPart([UriPartial]::Authority) -cmatch '^https://sig-activa-[a-z0-9]{9}-hudas-projects-b6a5213c\.vercel\.app$'
+ if($OtaPilotNoBusiness -and $uri.AbsoluteUri -cne 'https://sigactiva.vercel.app/'){throw 'OTA_PILOT_SCOPE'}
+ $otaNoBusiness=$otaStaging -or $OtaPilotNoBusiness
+ $proofHelper=Get-Item -LiteralPath (Join-Path $agentRuntimeRoot 'ota\Publish-OtaWorkerStartupProof.ps1') -ErrorAction Stop
+ if($proofHelper.PSIsContainer -or ($proofHelper.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'OTA_PROBE_SOURCE'}
+ . $proofHelper.FullName
+ $otaInput=[IO.StreamReader]::new([Console]::OpenStandardInput())
+}
+# The replacement launcher may request a cooperative exit for its exact probe worker.
+# This channel is independent of the operator pause flag and is checked only between jobs.
+function Test-OtaStopDirectory([string]$Path){
+ try {
+  $item=Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+  while($item){
+   if($item -isnot [IO.DirectoryInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){return $false}
+   $item=$item.Parent
+  }
+  return $true
+ }catch{return $false}
+}
+$otaStopDir=$null
+if($OtaStopRequestPath -or $OtaStopNonce){
+ if($OtaStopNonce -cnotmatch '^[a-f0-9]{32}$' -or -not $OtaStopRequestPath){throw 'OTA_STOP_SCOPE'}
+ $slot=[IO.DirectoryInfo]::new($PSScriptRoot)
+ $slots=$slot.Parent
+ if(-not $slots -or $slots.Name -cne 'slots' -or -not $slots.Parent -or
+    -not (Test-OtaStopDirectory $slot.FullName)){throw 'OTA_STOP_SCOPE'}
+ $otaStopDir=Join-Path $slots.Parent.FullName 'stop'
+ $expected=Join-Path $otaStopDir ($OtaStopNonce+'.stop')
+ if(-not [IO.Path]::IsPathFullyQualified($OtaStopRequestPath) -or
+    -not [string]::Equals($expected,$OtaStopRequestPath,[StringComparison]::OrdinalIgnoreCase) -or
+    -not (Test-OtaStopDirectory $otaStopDir)){throw 'OTA_STOP_SCOPE'}
+ $OtaStopRequestPath=$expected
+}
+function Test-OtaReplacementStop {
+ if(-not $otaStopDir -or -not (Test-OtaStopDirectory $otaStopDir)){return $false}
+ try {
+  $request=Get-Item -LiteralPath $OtaStopRequestPath -Force -ErrorAction Stop
+  if($request.PSIsContainer -or ($request.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $request.Length -ne 32){return $false}
+  $stream=[IO.File]::Open($OtaStopRequestPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try{
+   if($stream.Length -ne 32){return $false}
+   $bytes=[byte[]]::new(32)
+   $stream.ReadExactly($bytes)
+   return ([Text.Encoding]::ASCII.GetString($bytes) -ceq $OtaStopNonce)
+  }finally{$stream.Dispose()}
+ }catch{return $false}
+}
 $catalog=Get-Content -LiteralPath $CatalogPath -Raw | ConvertFrom-Json
 if($catalog.protocol -ne 1){throw 'Unsupported local catalog protocol.'}
 $tbEntry=$catalog.handlers.PSObject.Properties['COST_TB_EXTRACT']
 $tbCapable=$false
 $tbCompactCapable=$false
 $tbCompanyCodes=@()
-if($null -ne $tbEntry){
+if(-not $otaNoBusiness -and $null -ne $tbEntry){
  $tbConfig=$tbEntry.Value
  try {
  if($tbConfig.productionOrigin -cne $uri.AbsoluteUri -or $uri.AbsoluteUri -cne 'https://sigactiva.vercel.app/' -or $PreviewBypassFile -or -not $TokenFile -or -not $SapProfilePath){
@@ -45,20 +120,26 @@ if($null -ne $tbEntry){
        (Get-FileHash -LiteralPath $adapterPath.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$tbConfig.adapterSha256){
       throw 'Approved local TB adapter hash did not match.'
    }
-   & $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 7000 | Out-Null
+   $configFile=Join-Path $agentRuntimeRoot 'TB2000-November-2026\production-tb-local.json'
+   if((Get-FileHash -LiteralPath $configFile).Hash.ToLowerInvariant() -cne [string]$tbConfig.configurationSha256){throw 'Production TB configuration digest mismatch'}
+   $installVars=Get-Content -LiteralPath $configFile -Raw|ConvertFrom-Json -AsHashtable
+   foreach($k in $installVars.Keys){if($k -notmatch '^SIG_ACTIVA_TB_(SAP_LIVE_MANIFEST)$|^SIG_ACTIVA_TB(?:7000|2000)_[A-Z0-9_]+$'){throw 'Unexpected production TB setting'};[Environment]::SetEnvironmentVariable($k,[string]$installVars[$k],'Process')}
+   $engineBody=Join-Path (Split-Path -Parent $engineEntry) 'build-cost-structure-executable.cjs'
+   if((Get-FileHash -LiteralPath $engineBody).Hash.ToLowerInvariant() -cne [string]$tbConfig.engineSha256){throw 'Portable Engine 1 digest mismatch'}
+   & $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 7000 3>&1 6>&1 | ForEach-Object {if($_ -is [Management.Automation.WarningRecord]){Write-AgentWarning $_.Message}}
    $tbCompanyCodes=@('7000')
-   $companyConfig=$tbConfig.PSObject.Properties['companyCodes']
-   if($null -ne $companyConfig -and $companyConfig.Value -ccontains '2000'){
-    try {& $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 2000 | Out-Null; $tbCompanyCodes+='2000'}
-    catch {Write-Warning 'TB 2000 adapter not ready; TB 7000 remains available.'}
+   if($tbConfig.companyCodes -ccontains '2000') {
+    try{& $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 2000 3>&1 6>&1 | ForEach-Object {if($_ -is [Management.Automation.WarningRecord]){Write-AgentWarning $_.Message}};$tbCompanyCodes+='2000'}
+    catch{Write-AgentWarning 'TB 2000 adapter not ready; TB 7000 remains available.'}
    }
-   $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+   $node=$env:SIG_ACTIVA_TB7000_NODE
+   if(-not (Test-Path -LiteralPath $node -PathType Leaf) -or [IO.Path]::GetFileName($node) -ine 'node.exe'){throw 'Installed Node is not available'}
    $tbCompactCapable=$true
  } else { throw 'Production TB requires the local workbook engine.' }
  } catch {
   $tbCapable=$false
   $tbCompactCapable=$false
-  Write-Warning 'TB adapter not ready; existing HPP and Settlement remain available.'
+  Write-AgentWarning 'TB adapter not ready; existing HPP and Settlement remain available.'
  }
 }
 if($SaveToken -and -not $TokenFile){throw 'Specify TokenFile when saving a token.'}
@@ -75,6 +156,10 @@ function Reveal([Security.SecureString]$s){
 $token=Reveal $secure
 if($token -cnotmatch '^[a-f0-9]{64}$'){throw 'Invalid token format.'}
 $headers=@{Authorization=('Bearer '+$token)}
+if($OtaPreviewOidcFile){
+ . (Join-Path $agentRuntimeRoot 'ota\NativeLauncher.ps1')
+ if($PreviewBypassFile -or -not (Test-OtaChannelOrigin 'staging' ($uri.GetLeftPart([UriPartial]::Authority)))){throw 'OTA_PREVIEW_SCOPE'}
+}
 if($PreviewBypassFile){
  # Optional Vercel protection bypass, provided by authorized deployment owner.
  # Local DPAPI-encrypted SecureString file, never Git or command line secret.
@@ -82,12 +167,16 @@ if($PreviewBypassFile){
  $headers['x-vercel-protection-bypass']=$bypass
 }
 function Send-Request($payload){
+ if($otaNoBusiness -and $payload.action -cne 'heartbeat'){throw 'OTA_PILOT_BLOCKED_BUSINESS_REQUEST'}
  $payload.protocol=1
  $payload.tbCompactCapable=$tbCompactCapable
  $payload.tbArchiveCapable=$tbCompactCapable
  $payload.tbRevisionCapable=$tbCompactCapable
  if($tbCapable){$payload.tbCapable=$true;$payload.tbCompanyCode='7000';$payload.tbCompanyCodes=@($tbCompanyCodes)}
  $json=ConvertTo-Json -InputObject $payload -Depth 15 -Compress
+ if($OtaPreviewOidcFile){
+  $headers['x-vercel-trusted-oidc-idp-token']=Read-OtaPreviewMachineCredential @{ExpectedChannel='staging';PreviewOidcFile=$OtaPreviewOidcFile}
+ }
  Invoke-RestMethod -Method Post -Uri $endpoint -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 15 -MaximumRedirection 0
 }
 function Send-Result($payload){
@@ -97,32 +186,72 @@ function Send-Result($payload){
  }
 }
 
-$workRoot=Join-Path $env:LOCALAPPDATA 'SIGActiva\DesktopAgent'
+$workRoot=Join-Path $env:LOCALAPPDATA $(if($otaStaging){'SIGActiva\DesktopAgentOtaStagingStatus'}else{'SIGActiva\DesktopAgent'})
 $null=New-Item -Path $workRoot -ItemType Directory -Force
 $statusPath=Join-Path $workRoot 'status.json'
+# OTA is optional and only uses the local, installer-supplied handler. It never starts at logon.
+$otaContext=$null
+if(-not $Once -and -not $SaveToken -and -not $PreviewBypassFile -and $TokenFile -and
+   ($uri.AbsoluteUri -ceq 'https://sigactiva.vercel.app/' -or $OtaStartupProbe)){
+ try{
+  $otaParent=Get-Item -LiteralPath (Join-Path $agentRuntimeRoot 'ota') -ErrorAction SilentlyContinue
+  if($otaParent -and $otaParent.PSIsContainer -and -not ($otaParent.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+   $otaHelper=Get-Item -LiteralPath (Join-Path $otaParent.FullName 'Invoke-DesktopAgentOtaHeartbeat.ps1') -ErrorAction SilentlyContinue
+   if($otaHelper -and -not $otaHelper.PSIsContainer -and -not ($otaHelper.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+    $otaHost=Get-Item -LiteralPath (Join-Path $otaParent.FullName 'Invoke-DesktopAgentOtaHandoffHost.ps1') -ErrorAction SilentlyContinue
+    if($otaHost -and -not $otaHost.PSIsContainer -and -not ($otaHost.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+     . $otaHelper.FullName
+     . $otaHost.FullName
+     $adapters=Get-DesktopAgentOtaHandoffAdapters -RuntimeRoot $agentRuntimeRoot -RunnerPath $PSCommandPath -BaseUrl $uri.AbsoluteUri -TokenFile $TokenFile -CatalogPath $CatalogPath -SapProfilePath $SapProfilePath -BootIdentity $(if($OtaStartupProbe){$otaBootIdentity})
+     if($adapters -is [System.Collections.IDictionary] -and $adapters['Send'] -is [scriptblock] -and $adapters['Observe'] -is [scriptblock] -and $adapters['StartOnce'] -is [scriptblock]){
+      $otaContext=Get-DesktopAgentOtaContext -RuntimeRoot $agentRuntimeRoot -BaseUrl ($uri.GetLeftPart([UriPartial]::Authority)) -TokenFile $TokenFile -CatalogPath $CatalogPath -SapProfilePath $SapProfilePath -Send $adapters['Send'] -Observe $adapters['Observe'] -StartOnce $adapters['StartOnce']
+     }
+    }
+   }
+  }
+ }catch{$otaContext=$null;Write-AgentWarning 'OTA is unavailable; normal Desktop Agent work remains enabled.'}
+}
 $mutex=[Threading.Mutex]::new($false,'Local\SIGActiva-DesktopAgent-Worker')
 $owns=$false
 $lastContact=$null
 $profile=$null
 $hpp=$catalog.handlers.PSObject.Properties['HPP_EXTRACT']
 # Optional local opt-in; the existing desktop tray still launches the same worker.
-if(-not $SettlementConfigPath -and $uri.AbsoluteUri -ceq 'https://sigactiva.vercel.app/' -and $TokenFile){
- $installedConfig=Join-Path $PSScriptRoot 'settlement.production.json'
+if(-not $otaNoBusiness -and -not $SettlementConfigPath -and $uri.AbsoluteUri -ceq 'https://sigactiva.vercel.app/' -and $TokenFile){
+ $installedConfig=Join-Path $agentRuntimeRoot 'settlement.production.json'
  if(Test-Path -LiteralPath $installedConfig -PathType Leaf){
   $SettlementConfigPath=$installedConfig
   $SettlementWorkRoot=Join-Path $env:LOCALAPPDATA 'SIGActiva\SettlementProductionJobs'
   $null=New-Item -Path $SettlementWorkRoot -ItemType Directory -Force
  }
 }
-$settlementOn=$null -ne $SettlementConfigPath -and $SettlementConfigPath -ne ''
+$settlementOn=-not $otaNoBusiness -and $null -ne $SettlementConfigPath -and $SettlementConfigPath -ne ''
 $settlementQueued=$false
 if($settlementOn -and (-not $TokenFile -or $uri.AbsoluteUri -cne 'https://sigactiva.vercel.app/' -or
  -not [IO.Path]::IsPathFullyQualified($SettlementConfigPath) -or -not [IO.Path]::IsPathFullyQualified($SettlementWorkRoot))){
  throw 'Settlement requires the approved production origin, stored token, and local configuration.'
 }
-. (Join-Path $PSScriptRoot 'RemoteSapLogin.ps1')
-$remoteSapLoginConfigured=$null -ne (Get-RemoteSapLoginConfig)
-$requiresSap=$remoteSapLoginConfigured -or $tbCapable -or $settlementOn -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')
+# Advertise the installed Settlement runner scope, not SAP account permissions.
+function Get-InstalledSettlementCompanies {
+ if(-not $settlementOn){return}
+ try {
+  $candidate=Get-Content -LiteralPath $SettlementConfigPath -Raw | ConvertFrom-Json
+  if($candidate.PSObject.Properties['allowActualRun'].Value -ne $true){return}
+  $configured=$candidate.PSObject.Properties['actualCompanies']
+  if($null -eq $configured){return '2000'}
+  if($configured.Value -isnot [array]){return}
+  $companies=@($configured.Value)
+  if($companies.Count -eq 0 -or @($companies | Where-Object {$_ -isnot [string] -or $_ -cnotin @('2000','7000')}).Count -gt 0){return}
+  return $companies | Select-Object -Unique
+ } catch { return }
+}
+$actualCompanyCodes=@(Get-InstalledSettlementCompanies)
+$requiresSap=$false
+if(-not $otaNoBusiness){
+ . (Join-Path $agentRuntimeRoot 'RemoteSapLogin.ps1')
+ $remoteSapLoginConfigured=$null -ne (Get-RemoteSapLoginConfig)
+ $requiresSap=$remoteSapLoginConfigured -or $tbCapable -or $settlementOn -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')
+}
 if($requiresSap -and -not $SapProfilePath){throw 'Provide -SapProfilePath for SAP extraction.'}
 function Read-LocalSapProfile {
  if(-not (Test-Path -LiteralPath $SapProfilePath -PathType Leaf)){return $null}
@@ -134,7 +263,7 @@ function Read-LocalSapProfile {
  return $candidate
 }
 function Write-Status([string]$state,[bool]$sapLoginNeeded=$false){
- $status=@{state=$state;updatedUtc=[DateTime]::UtcNow.ToString('o');lastContactUtc=$script:lastContact;sapLoginNeeded=$sapLoginNeeded}
+ $status=@{state=$state;updatedUtc=[DateTime]::UtcNow.ToString('o');lastContactUtc=$script:lastContact;otaLastContactUtc=$script:otaLastContact;sapLoginNeeded=$sapLoginNeeded}
  $swap=$statusPath+'.tmp'
  [IO.File]::WriteAllText($swap,(ConvertTo-Json $status -Compress))
  for($try=0;$try -lt 4;$try++){
@@ -145,8 +274,10 @@ function Write-Status([string]$state,[bool]$sapLoginNeeded=$false){
  }
 }
 function Heartbeat([string]$state){
- $sapLoginCapable=$null -ne $script:profile -and $null -ne (Get-RemoteSapLoginConfig)
- $reply=Send-Request @{action='heartbeat';state=$state;sapLoginCapable=$sapLoginCapable}
+ $sapLoginCapable=-not $otaNoBusiness -and $null -ne $script:profile -and $null -ne (Get-RemoteSapLoginConfig)
+ $payload=@{action='heartbeat';state=$state;sapLoginCapable=$sapLoginCapable;actualCompanyCodes=$actualCompanyCodes}
+ if($null -ne $otaContext -and $state -cin @('READY','WAITING_LOGIN')){$payload.otaProtocol=1}
+ $reply=Send-Request $payload
  if($reply.ok -ne $true){throw 'HEARTBEAT_REJECTED'}
  $script:lastContact=[DateTime]::UtcNow.ToString('o')
  $queued=$reply.PSObject.Properties['hasQueued']
@@ -164,7 +295,7 @@ function Get-SapReadiness([switch]$Open){
  try{$script:profile=Read-LocalSapProfile}catch{return 'SAP_BLOCKED'}
  if($null -eq $profile){return 'WAITING_LOGIN'}
  try{
-  $status=& (Join-Path $PSScriptRoot 'Ensure-SapSession.ps1') -Connection $profile.connection -System $profile.system -Client $profile.client -SapUser $profile.sapUser -Open:$Open -TimeoutSeconds 8
+  $status=& (Join-Path $agentRuntimeRoot 'Ensure-SapSession.ps1') -Connection $profile.connection -System $profile.system -Client $profile.client -SapUser $profile.sapUser -Open:$Open -TimeoutSeconds 8
   if($status -eq 'SAP_READY'){return 'READY'}
  }catch{
   if($_.Exception.Message -in @('SAP_NO_SESSION','SAP_LOGIN_REQUIRED','SAP_LOGON_UNAVAILABLE')){return 'WAITING_LOGIN'}
@@ -176,14 +307,38 @@ try{
  if(-not $owns){throw 'SIG Activa Desktop Agent is already running in this Windows session.'}
  Write-Status 'STARTING'
  $opened=$false
- Write-Host 'SIG Activa Desktop Agent. Press Ctrl+C to stop.'
+ if(-not $OtaStartupProbe){Write-Host 'SIG Activa Desktop Agent. Press Ctrl+C to stop.'}
  do{
-  if(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'pause-agent.flag')){break}
+  if((Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')) -or (Test-OtaReplacementStop)){break}
   $job=$null
   try{
-   $state=Get-SapReadiness
-   $ping=Heartbeat $state
-   if(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'pause-agent.flag')){break}
+   $handoff=$null
+   # Device-authenticated OTA runs before SAP readiness and before this worker takes any work.
+   if($null -ne $otaContext){
+    try{
+     $transport=& $otaContext.Send '/api/desktop-agent/ota' @{action='idleHeartbeat';protocol=1}
+     if((Get-DesktopAgentOtaField $transport 'ok') -ne $true -or (Get-DesktopAgentOtaField $transport 'otaIdle') -ne $true){throw 'OTA_IDLE_HEARTBEAT_REJECTED'}
+     $script:otaLastContact=[DateTime]::UtcNow.ToString('o')
+     if((Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')) -or (Test-OtaReplacementStop)){break}
+     if($OtaStartupProbe -and -not $otaProofSent){
+      $otaProofSent=Publish-OtaWorkerStartupProof -Enabled $true -OwnsWorkerMutex $owns -AcceptedHeartbeat $transport -State 'OTA_IDLE' -ContactUtc $script:otaLastContact -InputPipe $otaInput -OutputPipe ([Console]::Out) -BootIdentity $otaBootIdentity
+      if(-not $otaProofSent){throw 'OTA_PROBE_NOT_READY'}
+     }
+     $handoff=Invoke-DesktopAgentOtaHeartbeat -Context $otaContext -Heartbeat $transport -State 'OTA_IDLE'
+     if($handoff -ceq 'HANDOFF_ACCEPTED'){break}
+    }catch{
+     if($OtaStartupProbe -and -not $otaProofSent){throw}
+     Write-AgentWarning 'OTA handoff not confirmed; desktop worker continues.'
+    }
+   }elseif($OtaStartupProbe -and -not $otaProofSent){throw 'OTA_IDLE_CONTEXT_MISSING'}
+   if(Test-OtaReplacementStop){break}
+   # SAP readiness remains part of normal business work, not OTA startup or scheduling.
+   if($handoff -cne 'RECOVERY_PENDING'){
+    $state=if($otaNoBusiness){'READY'}else{Get-SapReadiness}
+    $ping=Heartbeat $state
+   }
+   if((Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')) -or (Test-OtaReplacementStop)){break}
+   if(-not $otaNoBusiness -and $handoff -cne 'RECOVERY_PENDING'){
    $loginCommand=$ping.PSObject.Properties['hasSapLoginCommand']
    if($state -eq 'WAITING_LOGIN' -and $loginCommand -and $loginCommand.Value -is [bool] -and $loginCommand.Value -and
       $null -ne $profile -and $null -ne (Get-RemoteSapLoginConfig)){
@@ -191,19 +346,20 @@ try{
      if(Invoke-RemoteSapLoginJob){$state=Get-SapReadiness;$ping=Heartbeat $state}
     } catch {Write-Warning 'Remote SAP login result could not be exchanged; no automatic login retry.'}
    }
+   if(Test-OtaReplacementStop){break}
    if($state -eq 'READY'){
     $opened=$false
     if($script:settlementQueued){
      Write-Status 'RUNNING'
      # Same worker thread and named mutex: cannot run concurrently with HPP.
-     try {& (Join-Path $PSScriptRoot 'Run-SettlementActual.ps1') -BaseUrl $uri -TokenFile $TokenFile -Config $SettlementConfigPath -WorkRoot $SettlementWorkRoot}
+     try {& (Join-Path $agentRuntimeRoot 'Run-SettlementActual.ps1') -BaseUrl $uri -TokenFile $TokenFile -Config $SettlementConfigPath -WorkRoot $SettlementWorkRoot}
      finally {$null=Heartbeat (Get-SapReadiness)}
     }else{
-     $poll=Send-Request @{action='poll'}
+     $poll=Send-Request @{action='poll';actualCompanyCodes=$actualCompanyCodes}
      $job=$poll.job
     }
    }elseif($tbCompactCapable -and $null -ne $ping.PSObject.Properties['hasRevision'] -and $ping.hasRevision -eq $true){
-    $poll=Send-Request @{action='poll';revisionOnly=$true}
+    $poll=Send-Request @{action='poll';revisionOnly=$true;actualCompanyCodes=$actualCompanyCodes}
     $job=$poll.job
    }elseif($state -eq 'WAITING_LOGIN' -and ($ping.hasQueued -eq $true -or $script:settlementQueued) -and $requiresSap -and $null -ne $profile -and $profile.openOnDemand -and -not $opened){
     $opened=$true
@@ -391,18 +547,20 @@ try{
      $null=Heartbeat (Get-SapReadiness)
     }
    }
+   }
   }catch{
+   if($OtaStartupProbe -and -not $otaProofSent){throw}
    Write-Status 'DISCONNECTED'
    Write-Warning 'Request not confirmed. Check SIG Activa connection, token and deployment protection.'
   }
   if(-not $Once){
    for($second=0;$second -lt 15;$second++){
-    if(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'pause-agent.flag')){break}
+    if((Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')) -or (Test-OtaReplacementStop)){break}
     Start-Sleep -Seconds 1
    }
   }
-  if(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'pause-agent.flag')){break}
+  if((Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')) -or (Test-OtaReplacementStop)){break}
  }while(-not $Once)
 }finally{
- try{if($owns){Write-Status 'STOPPED'}}finally{if($owns){$mutex.ReleaseMutex()};$mutex.Dispose()}
+ try{if($owns){Write-Status 'STOPPED'}}finally{if($owns){$mutex.ReleaseMutex()};$mutex.Dispose();if($null -ne $otaInput){$otaInput.Dispose()}}
 }

@@ -32,7 +32,7 @@ function New-OtaFinishProof {
  if($p.contactUtc -is [DateTime]){$contact=[DateTimeOffset]$p.contactUtc;$parsed=$true}
  elseif($p.contactUtc -is [DateTimeOffset]){$contact=$p.contactUtc;$parsed=$true}
  elseif($p.contactUtc -is [string]){$parsed=[DateTimeOffset]::TryParse($p.contactUtc,[ref]$contact)}
- if($p.state -cnotin 'READY','WAITING_LOGIN' -or -not $parsed -or
+ if($p.state -cnotin 'READY','WAITING_LOGIN','OTA_IDLE' -or -not $parsed -or
  ([DateTimeOffset]::UtcNow-$contact).TotalSeconds -gt 5 -or $contact -lt [DateTimeOffset]$Child.StartTime.ToUniversalTime() -or $contact -gt [DateTimeOffset]::UtcNow.AddSeconds(1)){throw 'OTA_CHILD_STALE_HEARTBEAT'}
  if($p.pid -ne $Child.Id -or $p.bootId -cne $Expected.startId -or $p.seq -ne $Expected.sequence -or $p.digest -cne $Expected.packageSha256 -or $p.nonce -cne $Expected.childNonce -or $Child.HasExited){throw 'OTA_CHILD_MISMATCH'}
  # Proof has been read; drain later worker output without retaining SAP log content.

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from contextlib import ExitStack, contextmanager, redirect_stderr
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -14,10 +15,57 @@ import sys
 import time
 from zipfile import ZipFile
 
-KOC_SHA = "1576aa06fa8d66bb85238bd27a9a4da7009e7643cd21474b6ef04f998847830f"
+KOC_SHA = "8c370d8680ccd27b021409f7a59f58b4452205448c3ea24eaf0207de57ab50d8"
 COMPANIES = {"7000", "2000"}
 VAR = "wnd[0]/usr/subBLOCK1:SAPLKASS:0100/"
 COLS = ("SCREEN", "TEXT", "KIND", "SIGN", "OPTION", "LOW", "HIGH")
+
+
+class JobTrace:
+    """Local per-process timeline; diagnostic failures must not affect posting."""
+    def __init__(self, path):
+        self.path = path
+        self.last_done = None
+        self.failed_stage = None
+        self.active_stage = None
+
+    def emit(self, step, event, elapsed_ms=None, code=None):
+        record = {"utc": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                  "step": step, "event": event}
+        if elapsed_ms is not None:
+            record["elapsedMs"] = elapsed_ms
+        if code is not None:
+            record["code"] = code
+        try:
+            with self.path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record, separators=(",", ":")) + "\n")
+                stream.flush()
+        except OSError:
+            pass  # Posting evidence files retain their original fail-closed behavior.
+
+    @contextmanager
+    def step(self, stage):
+        start = time.monotonic()
+        prior = self.active_stage
+        self.active_stage = stage
+        self.emit(stage, "START")
+        try:
+            yield
+        except Exception as exc:
+            if self.failed_stage is None:
+                self.failed_stage = stage
+            reason = str(exc) if isinstance(exc, Hold) else ""
+            code = reason if re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}", reason) else "UNEXPECTED_ERROR"
+            self.emit(stage, "FAIL", round((time.monotonic()-start)*1000), code)
+            raise
+        else:
+            self.last_done = stage
+            self.emit(stage, "OK", round((time.monotonic()-start)*1000))
+        finally:
+            self.active_stage = prior
+
+    def last_stage(self):
+        return self.failed_stage or self.active_stage or self.last_done
 
 
 class Hold(Exception):
@@ -77,15 +125,19 @@ def validate_variant(rows, company):
     return [r[5] for r in orders]
 
 
-def verify_saved(before, after, expected, company, *, allow_company_change=False):
+def verify_saved(before, after, expected, company, *, allow_company_change=False, trace=None):
     require(allow_company_change or variant_company(before) == company, "PM_SI_COMPANY_MISMATCH")
     got = validate_variant(after, company)
     require(len(got) == len(expected) and {int(v) for v in got} == {int(v) for v in expected},
             "PM_SI_SAVED_SCOPE_MISMATCH")
-    validate_variant(before, variant_company(before))
+    if not allow_company_change:
+        validate_variant(before, variant_company(before))
     editable = {"Order", "Company code"} if allow_company_change else {"Order"}
     other = lambda rows: Counter(tuple(r) for r in rows if r[1] not in editable)
-    require(other(before) == other(after), "PM_SI_OTHER_CRITERIA_CHANGED")
+    if other(before) != other(after):
+        if trace is not None:
+            trace.emit("PM_SI_FILTER_DIFF", "FAIL", code="PM_SI_OTHER_CRITERIA_CHANGED")
+        raise Hold("PM_SI_OTHER_CRITERIA_CHANGED")
 
 
 def classify_basic_list(tree):
@@ -116,7 +168,17 @@ def order_keys(orders):
     return keys
 
 
-def grid_values(grid, columns):
+def clipboard_matches(text, expected_keys):
+    if not isinstance(text, str):
+        return False
+    lines = [line.strip() for line in text.strip().splitlines()]
+    try:
+        return order_keys(lines) == expected_keys
+    except Hold:
+        return False
+
+
+def grid_values(grid, columns, *, skip_variant_orders=False):
     total = grid.RowCount
     step = grid.VisibleRowCount
     require(step > 0 or total == 0, "SAP_GRID_PAGING_UNVERIFIED")
@@ -126,8 +188,11 @@ def grid_values(grid, columns):
             grid.FirstVisibleRow = pos
             first = grid.FirstVisibleRow
             require(first <= pos < first + step, "SAP_GRID_PAGING_UNVERIFIED")
-        rows.extend([[str(grid.GetCellValue(i, col)).strip() for col in columns]
-                     for i in range(pos, min(total, pos + step))])
+        for i in range(pos, min(total, pos + step)):
+            if skip_variant_orders and str(grid.GetCellValue(i, "TEXT")).strip() == "Order":
+                rows.append(["", "Order", "", "", "", "", ""])
+            else:
+                rows.append([str(grid.GetCellValue(i, col)).strip() for col in columns])
     require(grid.RowCount == total and len(rows) == total, "SAP_GRID_CHANGED")
     return rows
 
@@ -138,6 +203,20 @@ def grid_values_without_scroll(grid, columns):
     rows = [[str(grid.GetCellValue(i, name)).strip() for name in columns] for i in range(total)]
     require(grid.RowCount == total and grid.FirstVisibleRow == first, "PM_SI_GRID_CHANGED")
     return rows
+
+
+def variant_display_rows(grid, *, skip_orders=False):
+    # SAP ALV can return blank cells for rows not currently materialized.
+    # Read each viewport and fail closed on incomplete display data.
+    top = grid.FirstVisibleRow
+    try:
+        rows = grid_values(grid, COLS, skip_variant_orders=skip_orders)
+        require(bool(rows) and all(row[1] for row in rows), "PM_SI_GRID_INCOMPLETE")
+        return [row for row in rows if not skip_orders or row[1] != "Order"]
+    finally:
+        if grid.FirstVisibleRow != top:
+            grid.FirstVisibleRow = top
+            require(grid.FirstVisibleRow == top, "PM_SI_SCROLL_RESTORE_FAILED")
 
 
 def single_selection_count(caption):
@@ -267,17 +346,17 @@ CLIPBOARD_WRITE_MAX_ATTEMPTS = 2
 
 
 @contextmanager
-def sap_clipboard(orders, *, before_verify=None):
+def sap_clipboard(orders, *, before_verify=None, write_budget=None):
     """Use one owner for the native clipboard transaction."""
     with ExitStack() as stack:
         with clipboard_step("OWNER"):
             owner = stack.enter_context(clipboard_window())
-        with _sap_clipboard(orders, owner, before_verify):
-            yield
+        with _sap_clipboard(orders, owner, before_verify, write_budget) as verify_content:
+            yield verify_content
 
 
 @contextmanager
-def _sap_clipboard(orders, owner, before_verify):
+def _sap_clipboard(orders, owner, before_verify, write_budget=None):
     """Preserve plain text and do not overwrite content written by another app."""
     import win32clipboard as cb
     import win32con as wc
@@ -307,7 +386,7 @@ def _sap_clipboard(orders, owner, before_verify):
 
     with clipboard_step("SNAPSHOT"):
         with opened_clipboard(cb, "SNAPSHOT", owner):
-            before = sequence()
+            snapshot_text = unicode_text()
             saved_formats = formats()
         extra = saved_formats - plain
         if extra:
@@ -325,20 +404,22 @@ def _sap_clipboard(orders, owner, before_verify):
     previous = None
     owned_sequence = None
     try:
-        retry_sequence = before
         for attempt in range(1, CLIPBOARD_WRITE_MAX_ATTEMPTS + 1):
             with clipboard_step("WRITE"):
                 with opened_clipboard(cb, "WRITE", owner):
-                    require(sequence() == retry_sequence and formats() <= (plain | extra),
-                            "WINDOWS_CLIPBOARD_CHANGED")
+                    require(formats() <= (plain | extra), "WINDOWS_CLIPBOARD_CHANGED")
                     current = unicode_text()
                     if attempt == 1:
+                        require(current == snapshot_text, "WINDOWS_CLIPBOARD_CHANGED")
                         previous = current
                         require(not saved_formats or isinstance(previous, str), "WINDOWS_CLIPBOARD_TEXT_UNVERIFIED")
                     else:
                         # The previous attempt restored the original content while locked.
-                        # Refuse to overwrite a new copy, even if its text is identical.
+                        # Fail closed if the current text is no longer the restored text.
                         require(current == previous, "WINDOWS_CLIPBOARD_CHANGED")
+                    if write_budget is not None:
+                        require(write_budget[0] > 0, "WINDOWS_CLIPBOARD_CHANGED")
+                        write_budget[0] -= 1
                     try:
                         cb.EmptyClipboard()
                     except Exception as exc:
@@ -359,7 +440,6 @@ def _sap_clipboard(orders, owner, before_verify):
                             except Exception as restore_exc:
                                 log_clipboard_error("ROLLBACK", restore_exc, attempt)
                                 raise
-                        retry_sequence = sequence()
                         if code not in CLIPBOARD_WRITE_RETRY_CODES or attempt == CLIPBOARD_WRITE_MAX_ATTEMPTS:
                             raise
                     else:
@@ -369,13 +449,16 @@ def _sap_clipboard(orders, owner, before_verify):
             # Release the native lock before waiting; revalidate sequence on reacquisition.
             # No SAP command or posting is retried.
             time.sleep(0.2)
+        def verify_content():
+            with clipboard_step("VERIFY"):
+                with opened_clipboard(cb, "VERIFY", owner):
+                    if unicode_text() != expected:
+                        print("clipboard_retry phase=VERIFY text_match=False", file=sys.stderr, flush=True)
+                        raise Hold("WINDOWS_CLIPBOARD_CHANGED")
         if before_verify is not None:
-            before_verify()  # Read-only SAP readiness, then validate clipboard again.
-        with clipboard_step("VERIFY"):
-            with opened_clipboard(cb, "VERIFY", owner):
-                require(sequence() == owned_sequence and unicode_text() == expected,
-                        "WINDOWS_CLIPBOARD_CHANGED")
-        yield
+            before_verify()
+        verify_content()
+        yield verify_content
     finally:
         if owned_sequence is not None:
             with clipboard_step("RESTORE"):
@@ -445,14 +528,16 @@ class Sap:
         require(bool(self.f("wnd[0]/usr/chkLKO74-TESTLAUF").Selected) == test_mode, "KO8G_RUN_MODE_UNVERIFIED")
         require(not self.f("wnd[0]/usr/chkLKO74-BATCH").Selected, "BACKGROUND_NOT_ALLOWED")
 
-    def read_variant(self):
+    def read_variant(self, *, skip_orders=False):
         self.main()
         self.f(VAR + "btnVAR_SHOW").Press()
         i = self.check()
         require((str(i.Program), int(i.ScreenNumber)) == ("SAPLSVAR", 279), "PM_SI_DISPLAY_UNVERIFIED")
         g = self.f("wnd[0]/usr/cntlALV_CONTAINER_3/shellcont/shell")
-        rows = grid_values_without_scroll(g, COLS)
-        self.f("wnd[0]/tbar[0]/btn[3]").Press()
+        try:
+            rows = variant_display_rows(g, skip_orders=skip_orders)
+        finally:
+            self.f("wnd[0]/tbar[0]/btn[3]").Press()
         self.main()
         return rows
 
@@ -504,8 +589,8 @@ class Sap:
         require(self.f(table_path).Type == "GuiTableControl", "SAP_ORDER_FIELDS_UNVERIFIED")
         upload = self.f("wnd[1]/tbar[0]/btn[24]")
         # SAP may append a keyboard-shortcut hint; the control label is exact.
-        tooltip = upload.Tooltip.strip().split(" (", 1)[0]
-        require(tooltip == "Upload from clipboard", "PM_SI_BULK_BUTTON_UNVERIFIED")
+        tooltip = upload.Tooltip.strip().split(" (", 1)[0].rstrip()
+        require(" ".join(tooltip.split()) == "Upload from clipboard", "PM_SI_BULK_BUTTON_UNVERIFIED")
         return upload
 
     def paste_orders_from_clipboard(self, expected, table_path):
@@ -517,14 +602,64 @@ class Sap:
             except Exception as exc:
                 raise Hold("SAP_ORDER_DIALOG_READY_CHECK_FAILED") from exc
 
-        with sap_clipboard(expected, before_verify=lambda: checked(self.wait_order_dialog_ready)):
-            # Clipboard verification may have waited for the local lock.
-            # Recheck SAP and resolve a fresh control without waiting, then press once.
-            upload = checked(self.checked_order_dialog_upload)
-            try:
-                upload.Press()
-            except Exception as exc:
-                raise Hold("PM_SI_CLIPBOARD_UPLOAD_FAILED") from exc
+        # One initial copy and up to two more attempts, all before pressing SAP Paste.
+        write_budget = [3]
+        for attempt in range(1, 4):
+            with ExitStack() as prepared:
+                try:
+                    verify_content = prepared.enter_context(sap_clipboard(
+                        expected, before_verify=lambda: checked(self.wait_order_dialog_ready),
+                        write_budget=write_budget))
+                    upload = checked(self.checked_order_dialog_upload)
+                    verify_content()
+                except Hold as exc:
+                    if str(exc) != "WINDOWS_CLIPBOARD_CHANGED" or attempt == 3 or not write_budget[0]:
+                        raise
+                else:
+                    # Nothing between final comparison and this one Paste except releasing the clipboard lock.
+                    try:
+                        upload.Press()
+                    except Exception as exc:
+                        raise Hold("PM_SI_CLIPBOARD_UPLOAD_FAILED") from exc
+                    return
+            print(f"clipboard_retry phase=BEFORE_PASTE attempt={attempt} remaining_writes={write_budget[0]}",
+                  file=sys.stderr, flush=True)
+            time.sleep(0.2)
+
+    def paste_production_orders(self, orders, table_path):
+        """Overwrite without reading or restoring old clipboard contents."""
+        import win32clipboard as cb
+        import win32con as wc
+
+        payload = "\r\n".join(orders)
+        keys = order_keys(orders)
+        with clipboard_window() as owner:
+            self.wait_order_dialog_ready(table_path)
+            for attempt in range(1, 4):
+                try:
+                    with clipboard_step("WRITE"):
+                        with opened_clipboard(cb, "WRITE", owner):
+                            cb.EmptyClipboard()
+                            cb.SetClipboardText(payload, wc.CF_UNICODETEXT)
+                except Hold as exc:
+                    if attempt == 3 or str(exc) == "WINDOWS_CLIPBOARD_OPEN_WRITE_FAILED":
+                        raise
+                else:
+                    upload = self.checked_order_dialog_upload(table_path)
+                    with clipboard_step("VERIFY"):
+                        with opened_clipboard(cb, "VERIFY", owner):
+                            fresh = (cb.GetClipboardData(wc.CF_UNICODETEXT)
+                                     if cb.IsClipboardFormatAvailable(wc.CF_UNICODETEXT) else None)
+                    if clipboard_matches(fresh, keys):
+                        try:
+                            upload.Press()
+                        except Exception as exc:
+                            raise Hold("PM_SI_CLIPBOARD_UPLOAD_FAILED") from exc
+                        return
+                    if attempt == 3:
+                        raise Hold("WINDOWS_CLIPBOARD_CHANGED")
+                print(f"clipboard_retry phase=BEFORE_PASTE attempt={attempt}", file=sys.stderr, flush=True)
+                time.sleep(0.2)
 
     def save_orders(self, company, prior, expected, *, previous_company=None, force_clipboard=False):
         self.main()
@@ -545,9 +680,13 @@ class Sap:
         require(self.f("wnd[1]").Text == "Multiple Selection for Order", "PM_SI_ORDER_DIALOG_UNVERIFIED")
         table_path = "wnd[1]/usr/tabsTAB_STRIP/tabpSIVA/ssubSCREEN_HEADER:SAPLALDB:3010/tblSAPLALDBSINGLE"
         table = lambda: self.f(table_path)
-        require(order_keys(table_orders(table, self.order_rows_visible)) == order_keys(prior), "PM_SI_CONCURRENT_CHANGE")
+        if force_clipboard:
+            self.checked_order_dialog_upload(table_path)
+        else:
+            require(order_keys(table_orders(table, self.order_rows_visible)) == order_keys(prior), "PM_SI_CONCURRENT_CHANGE")
         self.f("wnd[1]/tbar[0]/btn[16]").Press()
-        require(not table_orders(table, self.order_rows_visible), "PM_SI_OLD_ORDERS_NOT_CLEARED")
+        if not force_clipboard:
+            require(not table_orders(table, self.order_rows_visible), "PM_SI_OLD_ORDERS_NOT_CLEARED")
         upload = self.f("wnd[1]/tbar[0]/btn[24]")
         require("Upload from clipboard" in upload.Tooltip, "PM_SI_BULK_BUTTON_UNVERIFIED")
         current = table()
@@ -560,6 +699,8 @@ class Sap:
                 require(field.Type == "GuiCTextField" and field.Changeable and not str(field.Text).strip(),
                         "SAP_ORDER_CELL_UNVERIFIED")
                 field.Text = order
+        elif force_clipboard:
+            self.paste_production_orders(expected, table_path)
         else:
             self.paste_orders_from_clipboard(expected, table_path)
         self.check(2)
@@ -597,11 +738,11 @@ class Sap:
     def prepare(self, request, orders, work, *, allow_company_change=False, force_clipboard=False):
         self.to_ko8g(orders)
         self.set_period(request)
-        baseline = self.read_variant()
+        baseline = self.read_variant(skip_orders=True) if force_clipboard else self.read_variant()
         old_company = variant_company(baseline) if allow_company_change else request["company"]
-        prior = validate_variant(baseline, old_company)
+        prior = [] if force_clipboard else validate_variant(baseline, old_company)
         write_once(work / "variant-before.private.json", baseline)
-        if old_company != request["company"] or set(map(int, prior)) != set(map(int, orders)):
+        if force_clipboard or old_company != request["company"] or set(map(int, prior)) != set(map(int, orders)):
             # The hidden Windows worker may not have a visible stderr console.
             # Persist diagnostics locally, before the posting-permit boundary.
             with (work / "clipboard.private.log").open("x", encoding="utf-8") as diagnostic, redirect_stderr(diagnostic):
@@ -633,12 +774,15 @@ def write_once(path, content):
         json.dump(content, stream, ensure_ascii=False)
 
 
-def extract_orders(args, request, source, report):
+def extract_orders(args, request, source, report, *, txt_only=False):
     engine = args.work / source.name
     shutil.copyfile(source, engine)
     require(hashlib.sha256(engine.read_bytes()).hexdigest() == KOC_SHA, "KOC4_ENGINE_HASH_MISMATCH")
     host = Path(os.environ["SystemRoot"]) / "System32" / "cscript.exe"
-    proc = subprocess.run([str(host), "//nologo", "//T:3600", str(engine)],
+    command = [str(host), "//nologo", "//T:3600", str(engine)]
+    if txt_only:
+        command.append("--txt-only")
+    proc = subprocess.run(command,
                           input=f'{request["company"]}\n{request["period"]}\n{request["year"]}\n1\n',
                           capture_output=True, text=True, errors="replace", timeout=3620,
                           creationflags=subprocess.CREATE_NO_WINDOW)
@@ -652,12 +796,16 @@ def extract_orders(args, request, source, report):
     year_period = f'{request["year"]}{request["period"]:02d}'
     company = request["company"]
     order_file = args.work / f"KOC4_Orders_{company}_{year_period}.txt"
-    workbook = list(args.work.glob(f"KOC4_FULL_{company}_{year_period}_*.xlsx"))
-    require(len(workbook) == 1 and order_file.is_file(), "KOC4_ARTIFACTS_MISSING")
-    with ZipFile(workbook[0]) as z:
-        require(z.testzip() is None and b'Order_Unik' in z.read("xl/workbook.xml"), "KOC4_WORKBOOK_UNVERIFIED")
+    require(order_file.is_file(), "KOC4_ARTIFACTS_MISSING")
+    artifacts = []
+    if not txt_only:
+        workbook = list(args.work.glob(f"KOC4_FULL_{company}_{year_period}_*.xlsx"))
+        require(len(workbook) == 1, "KOC4_ARTIFACTS_MISSING")
+        with ZipFile(workbook[0]) as z:
+            require(z.testzip() is None and b'Order_Unik' in z.read("xl/workbook.xml"), "KOC4_WORKBOOK_UNVERIFIED")
+        artifacts.append(workbook[0].name)
     orders = parse_orders(order_file.read_text(encoding="utf-8-sig"), count)
-    report["artifacts"] = [workbook[0].name, order_file.name]
+    report["artifacts"] = artifacts + [order_file.name]
     return orders
 
 

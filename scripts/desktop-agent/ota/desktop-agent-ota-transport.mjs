@@ -111,7 +111,8 @@ export function createDesktopAgentOtaTransport({origin,pinnedOrigin,channel,mach
    return {status:status===outcome?status:'UNVERIFIED'};
   }
   return Object.freeze({
-   async prepare(before,claimToken,verifyStage){
+   async prepare(before,claimToken,verifyStage,assignment=null){
+    if(assignment!==null&&(!keys(assignment,'targetId','releaseId')||!is(assignment.targetId,UUID)||!is(assignment.releaseId,UUID)))fail('OTA_INVALID_ASSIGNMENT');
     before=observation(before);
     if(!is(claimToken,HASH)||typeof verifyStage!=='function')fail('OTA_INVALID_LOCAL_ATTEMPT');
     const restartNonce=field(await call(API,{action:'baselineChallenge',...tuple(before)}),'restartNonce');
@@ -122,9 +123,10 @@ export function createDesktopAgentOtaTransport({origin,pinnedOrigin,channel,mach
     const pending=field(await call(API,{...wire,proof}),'pending');
     if(typeof pending!=='boolean')fail('OTA_INVALID_RESPONSE');
     await onBaselineAccepted(before);
-    if(!pending)return {status:'NO_UPDATE'};
-    const target=field(await call(API,{action:'claim',claimToken}),'target');
+    if(!pending||(channel==='production'&&!assignment))return {status:'NO_UPDATE'};
+    const target=field(await call(API,{action:'claim',claimToken,...(channel==='production'?assignment:{})}),'target');
     if(target===null)return {status:'NO_UPDATE'};
+    if(assignment&&(target.targetId??target.id)!==assignment.targetId||assignment&&target.releaseId!==assignment.releaseId)fail('OTA_UNEXPECTED_ASSIGNMENT');
     const release=negotiate(target,{keyId,key,channel},before,clock);
     const zip=await call(ARTIFACT,{targetId:release.targetId,generation:release.generation,claimToken},release.packageBytes);
     if(sha(zip)!==release.packageSha256)fail('OTA_PACKAGE_HASH_MISMATCH');

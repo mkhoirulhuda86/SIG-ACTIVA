@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([Parameter(Mandatory=$true)][string]$RequestPath,[Parameter(Mandatory=$true)][string]$ResultPath)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -30,11 +30,29 @@ function Return-SapAfterHpp {
 try{& $engine -Bulan ([int]$r.period) -Tahun ([int]$r.year) -StatusOrder Semua -BarisCKM3N 'Ending Inventory' -JsonPath $src *> (Join-Path $dir 'local-sap.log')}finally{Return-SapAfterHpp}
 $a=Get-Content -LiteralPath $src -Raw|ConvertFrom-Json
 if($a.year -ne $r.year -or $a.period -ne $r.period -or $a.scope -cne '7STAR' -or $a.statusOrder -cne 'Semua' -or $a.priceCategory -cne 'Ending Inventory' -or @($a.rows).Count -lt 1 -or @($a.rows).Count -gt @($r.scope).Count){throw 'Wrong source scope'}
+# Exact fixed-point arithmetic. The HPP wire format uses decimal text, not binary floats.
+function Convert-HppScaledInteger([object]$value){
+ if($value -isnot [string] -or $value -cnotmatch '\A-?[0-9]{1,26}(?:\.[0-9]{1,12})?\z'){throw 'Invalid source value'}
+ $negative=$value.StartsWith('-')
+ $parts=$value.TrimStart('-').Split('.')
+ $fraction=if($parts.Count -eq 2){$parts[1]}else{''}
+ $digits=$parts[0]+$fraction.PadRight(12,'0')
+ $n=[System.Numerics.BigInteger]::Parse($digits,[Globalization.NumberStyles]::None,[Globalization.CultureInfo]::InvariantCulture)
+ if($negative){return [System.Numerics.BigInteger]::Negate($n)}
+ return $n
+}
+function Test-HppSourceAmounts($row){
+ $c=Convert-HppScaledInteger $row.cogm
+ $p=Convert-HppScaledInteger $row.price
+ $null=Convert-HppScaledInteger $row.deliveryQty
+ $divisor=if($row.priceDivisor -eq 1){[System.Numerics.BigInteger]::One}elseif($row.priceDivisor -eq 1000){[System.Numerics.BigInteger]::new(1000)}else{throw 'Invalid source value'}
+ if([System.Numerics.BigInteger]::Multiply($c,$divisor) -ne $p){throw 'Invalid source value'}
+}
 $map=@{}
 foreach($x in $a.rows){
  $key="$($x.code)|$($x.plant)"
  if($map.ContainsKey($key) -or $x.currency -cne 'IDR' -or $x.category -cne 'Ending Inventory' -or $x.priceDivisor -notin 1,1000){throw 'Invalid source row'}
- if($x.cogm -cnotmatch '^-?\d{1,26}(\.\d{1,12})?$' -or $x.deliveryQty -cnotmatch '^-?\d{1,26}(\.\d{1,12})?$' -or [decimal]$x.cogm -ne [decimal]$x.price/[decimal]$x.priceDivisor){throw 'Invalid source value'}
+ Test-HppSourceAmounts $x
  $map[$key]=$x
 }
 $expected=@{}
