@@ -29,7 +29,8 @@ export function realisasiPostingDate(value: string): string {
   return match[1] + match[2] + match[3];
 }
 
-function descriptionFor(item: JournalAccrual, realisasi: JournalRealisasi): string {
+// Keep the existing grouping granularity; the exported SGTXT is independent of transaction notes.
+function groupingDescriptionFor(item: JournalAccrual, realisasi: JournalRealisasi): string {
   return clean(realisasi.keterangan) || clean(item.deskripsi);
 }
 
@@ -38,7 +39,7 @@ export function realisasiLineText(item: JournalAccrual, realisasi: JournalRealis
   const suffix = postingDate.slice(4, 6) + postingDate.slice(2, 4);
   const available = MAX_LINE_TEXT - prefix.length - suffix.length - 2;
   if (available < 0) throw new Error('Nomor PO terlalu panjang untuk line text jurnal.');
-  const description = descriptionFor(item, realisasi).slice(0, available).trimEnd();
+  const description = clean(item.deskripsi).slice(0, available).trimEnd();
   return [prefix, description, suffix].filter(Boolean).join(' ');
 }
 
@@ -53,7 +54,7 @@ export function groupedRealisasiRows(entries: Entry[]): JournalRow[] {
   for (const { item, realisasi } of entries) {
     const postingDate = realisasiPostingDate(realisasi.tanggalRealisasi);
     const lineText = realisasiLineText(item, realisasi, postingDate);
-    const groupKey = JSON.stringify([item.id, item.kdAkr, postingDate.slice(0, 6), descriptionFor(item, realisasi)]);
+    const groupKey = JSON.stringify([item.id, item.kdAkr, postingDate.slice(0, 6), groupingDescriptionFor(item, realisasi)]);
     let group = groups.get(groupKey);
     if (!group) {
       group = { item, postingDate, lineText, costs: new Map() };
