@@ -173,11 +173,11 @@ try{
  if(Test-Path -LiteralPath $reportPath) {
   $o=Get-Content -LiteralPath $reportPath -Raw|ConvertFrom-Json
   if(-not $o.PSObject.Properties['reason']){$null=$result.Remove('reason')}
-  foreach($k in @('mode','company','year','period','status','orders','processedOrders','reason','lastStage')){
+  foreach($k in @('mode','company','year','period','status','orders','processedOrders','reason','lastStage','orderSummary')){
    if($o.PSObject.Properties[$k]){$result[$k]=$o.$k}
   }
  }
- if($attemptedGrant -and $result.status -in @('HELD','NO_ORDERS')){$result.status='ACTUAL_UNVERIFIED';$result.orders=$grantCount}
+ if($attemptedGrant -and $result.status -in @('HELD','NO_ORDERS','TEST_ALL_SKIPPED')){$result.status='ACTUAL_UNVERIFIED';$result.orders=$grantCount;$null=$result.Remove('orderSummary')}
  if(-not $result['lastStage']){
   $lastStage=Read-SettlementAdapterLastStage $adapterTrace
   if($lastStage){$result.lastStage=$lastStage}
