@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { isHandak, isHandakGL } from '@/lib/accrual-journal-text';
 import { broadcast } from '@/lib/sse';
 import { requireFinanceRead, requireFinanceWrite } from '@/lib/api-auth';
 import { logAuditEvent } from '@/lib/audit';
@@ -40,6 +41,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 });
     }
 
+    const periodeRef = await prisma.accrualPeriode.findUnique({
+      where: { id: parseInt(accrualPeriodeId) },
+      select: { accrualId: true, accrual: { select: { companyCode: true, noPo: true, kdAkr: true } } },
+    });
+    if (isHandak(periodeRef?.accrual) && !isHandakGL(kdAkunBiaya)) {
+      return NextResponse.json({ error: 'Pilih GL biaya HANDAK yang valid.' }, { status: 400 });
+    }
+
     const entry = await prisma.accrualPeriodeCostCenter.create({
       data: {
         accrualPeriodeId: parseInt(accrualPeriodeId),
@@ -55,10 +64,6 @@ export async function POST(request: NextRequest) {
     // Recalculate amountAccrual = sum of all cost center entries for this periode
     await recalcPeriodeAmount(parseInt(accrualPeriodeId));
 
-    const periodeRef = await prisma.accrualPeriode.findUnique({
-      where: { id: parseInt(accrualPeriodeId) },
-      select: { accrualId: true },
-    });
     broadcast('accrual', { id: periodeRef?.accrualId });
     logAuditEvent({ request, user: auth.user, action: 'accrual.costcenter.create', target: String(accrualPeriodeId), success: true });
     return NextResponse.json(entry, { status: 201 });
@@ -79,6 +84,14 @@ export async function PUT(request: NextRequest) {
 
     const body = await request.json();
     const { costCenter, kdAkunBiaya, amount, headerText, lineText, keterangan } = body;
+
+    const entryRef = await prisma.accrualPeriodeCostCenter.findUnique({
+      where: { id: parseInt(id) },
+      select: { accrualPeriode: { select: { accrual: { select: { companyCode: true, noPo: true, kdAkr: true } } } } },
+    });
+    if (isHandak(entryRef?.accrualPeriode.accrual) && !isHandakGL(kdAkunBiaya)) {
+      return NextResponse.json({ error: 'Pilih GL biaya HANDAK yang valid.' }, { status: 400 });
+    }
 
     const entry = await prisma.accrualPeriodeCostCenter.update({
       where: { id: parseInt(id) },

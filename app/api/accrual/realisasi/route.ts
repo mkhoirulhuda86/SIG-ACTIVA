@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { isHandak, isHandakGL } from '@/lib/accrual-journal-text';
 import { broadcast } from '@/lib/sse';
 import { sendPushToAll } from '@/lib/webpush';
 import { requireFinanceRead, requireFinanceWrite } from '@/lib/api-auth';
@@ -21,6 +22,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const periodeRef = await prisma.accrualPeriode.findUnique({
+      where: { id: parseInt(accrualPeriodeId) },
+      select: { accrualId: true, accrual: { select: { companyCode: true, noPo: true, kdAkr: true } } },
+    });
+    if (isHandak(periodeRef?.accrual) && !isHandakGL(kdAkunBiaya)) {
+      return NextResponse.json({ error: 'Pilih GL biaya HANDAK yang valid.' }, { status: 400 });
+    }
+
     const realisasi = await prisma.accrualRealisasi.create({
       data: {
         accrualPeriodeId: parseInt(accrualPeriodeId),
@@ -34,10 +43,6 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    const periodeRef = await prisma.accrualPeriode.findUnique({
-      where: { id: parseInt(accrualPeriodeId) },
-      select: { accrualId: true },
-    });
     broadcast('accrual', { id: periodeRef?.accrualId });
     logAuditEvent({ request, user: auth.user, action: 'accrual.realisasi.create', target: String(accrualPeriodeId), success: true });
     sendPushToAll({ title: 'Realisasi Ditambahkan', body: 'Realisasi accrual baru berhasil disimpan', url: '/monitoring-accrual', priority: 'medium' }).catch(() => {});
@@ -182,8 +187,11 @@ export async function PUT(request: NextRequest) {
 
     const realisasiRef = await prisma.accrualRealisasi.findUnique({
       where: { id: parseInt(id) },
-      select: { accrualPeriode: { select: { accrualId: true } } },
+      select: { accrualPeriode: { select: { accrualId: true, accrual: { select: { companyCode: true, noPo: true, kdAkr: true } } } } },
     });
+    if (isHandak(realisasiRef?.accrualPeriode.accrual) && !isHandakGL(kdAkunBiaya)) {
+      return NextResponse.json({ error: 'Pilih GL biaya HANDAK yang valid.' }, { status: 400 });
+    }
     const realisasi = await prisma.accrualRealisasi.update({
       where: {
         id: parseInt(id),

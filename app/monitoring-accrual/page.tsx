@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { parseReviewScope, accrualReviewKey, accrualNeedsReview } from '@/lib/ui/dashboard-monitoring-review';
 import SettlementPreview from './SettlementPreview';
-import { groupedRealisasiRows, realisasiLineText, realisasiPostingDate } from '@/lib/accrual-journal-text';
+import { groupedRealisasiRows, realisasiLineText, realisasiPostingDate, isHandak, isHandakGL, HANDAK_GL_ACCOUNTS, HANDAK_GL_TEXT, handakDetailError, handakAccrualDetails } from '@/lib/accrual-journal-text';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Search, Download, Plus, MoreVertical, X, Edit2, Trash2, Upload, ChevronDown, ChevronRight, TrendingDown, Activity, DollarSign, AlertTriangle } from 'lucide-react';
@@ -125,6 +125,30 @@ interface RealisasiData {
   keterangan?: string;
   kdAkunBiaya?: string;
   costCenter?: string;
+}
+
+function expenseAccountLabel(item: Accrual): string {
+  return isHandak(item) ? HANDAK_GL_TEXT : item.kdAkunBiaya;
+}
+
+function checkHandakDetails(item: Accrual, details: (CostCenterEntry | RealisasiData)[], expected?: number): boolean {
+  const error = handakDetailError(item, details, expected);
+  if (error) { toast.error(error); return false; }
+  return true;
+}
+
+function HandakGLSelect({ id, value, onChange }: { id: string; value: string; onChange: (value: string) => void }) {
+  return (
+    <select id={id} name="kdAkunBiaya" required value={isHandakGL(value) ? value.trim() : ''} onChange={e => onChange(e.target.value)}
+      className="w-full min-h-11 px-3 py-2 bg-white border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-red-500">
+      <option value="">Pilih akun biaya HANDAK</option>
+      {HANDAK_GL_ACCOUNTS.map(gl => <option key={gl.code} value={gl.code}>{gl.code} - {gl.name}</option>)}
+    </select>
+  );
+}
+
+function HandakGLList() {
+  return <div className="space-y-0.5">{HANDAK_GL_ACCOUNTS.map(gl => <div key={gl.code} title={gl.name} className="whitespace-nowrap font-mono">{gl.code}</div>)}</div>;
 }
 
 // Saldo awal: nilai tetap dari import (saldo akhir/outstanding). Tidak ada logika periode – tidak berubah saat periode berganti.
@@ -740,7 +764,7 @@ function MonitoringView() {
     return accrualData.filter(item => itemTotalsCache.has(item.id) &&
       (!reviewRequested || (reviewScope != null && accrualNeedsReview({ ...item, periodes: item.periodes ?? [] }, reviewScope))) && (
       !searchLower ||
-      [item.kdAkr, item.kdAkunBiaya, item.vendor, item.deskripsi, item.klasifikasi, item.noPo]
+      [item.kdAkr, expenseAccountLabel(item), item.vendor, item.deskripsi, item.klasifikasi, item.noPo]
         .some(value => (value ?? '').toLowerCase().includes(searchLower))
     ) && matchesColumnFilters(mainFilters, column => {
       const totals = itemTotalsCache.get(item.id)!;
@@ -749,7 +773,7 @@ function MonitoringView() {
         case 'No PO': return item.noPo;
         case 'Assignment/Order': return item.alokasi;
         case 'Kode Akun Accrual': return item.kdAkr;
-        case 'Kode Akun Biaya': return item.kdAkunBiaya;
+        case 'Kode Akun Biaya': return expenseAccountLabel(item);
         case 'Vendor': return item.vendor;
         case 'Deskripsi': return item.deskripsi;
         case 'Header Text': return item.headerText;
@@ -1165,6 +1189,8 @@ function MonitoringView() {
 
   // Download Jurnal SAP per Kode Akun
   const handleDownloadJurnalSAPPerKodeAkun = async (kodeAkun: string, items: Accrual[], format: 'excel' | 'txt', companyCode: string, jenis: 'accrual' | 'realisasi', headerText = '', lineText = '') => {
+    // HANDAK is only mapped for company 7000; never export it under company 2000.
+    items = items.filter(item => !isHandak(item) || item.companyCode === companyCode);
     try {
       const resolveFallbackAccrualAmount = (item: Accrual): number => {
         const totalPeriode = (item.periodes || []).reduce((sum, p) => sum + Math.abs(Number(p.amountAccrual || 0)), 0);
@@ -1232,7 +1258,7 @@ function MonitoringView() {
             }).slice(-1)[0] || item.periodes?.[0];
             const periodAmount = activePeriode ? Math.abs(activePeriode.amountAccrual) : 0;
             // Fallback ke saldoAwal untuk item import (amountAccrual = 0 tapi saldoAwal terisi)
-            const effectiveAmount = periodAmount > 0 ? periodAmount : resolveFallbackAccrualAmount(item);
+            const effectiveAmount = isHandak(item) ? periodAmount : periodAmount > 0 ? periodAmount : resolveFallbackAccrualAmount(item);
             if (effectiveAmount > 0) {
               const docDate = `${todayAcc.getFullYear()}${String(todayAcc.getMonth() + 1).padStart(2, '0')}${String(todayAcc.getDate()).padStart(2, '0')}`;
               const mmyy = `${String(todayAcc.getMonth() + 1).padStart(2, '0')}${String(todayAcc.getFullYear()).slice(-2)}`;
@@ -1240,8 +1266,11 @@ function MonitoringView() {
               const lt = (lineText || `pcd ${item.noPo || ''} ${item.deskripsi || ''} ${mmyy}`).trim();
               
               // Kumpulkan rincian dari periode aktif saja
-              const allRincian = activePeriode?.costcenters || [];
+              const allRincian = isHandak(item)
+                ? handakAccrualDetails(item, activePeriode?.costcenters || [], effectiveAmount)
+                : activePeriode?.costcenters || [];
               
+              if (isHandak(item) && allRincian.length === 0) return;
               if (allRincian.length > 0) {
                 // Group by kdAkunBiaya+costCenter
                 const grp = new Map<string, { kdAkunBiaya: string; costCenter: string; amount: number; headerText: string; lineText: string }>();
@@ -1326,7 +1355,7 @@ function MonitoringView() {
             }).slice(-1)[0] || item.periodes?.[0];
             const periodAmountTxt = activePeriodeTxt ? Math.abs(activePeriodeTxt.amountAccrual) : 0;
             // Fallback ke saldoAwal untuk item import (amountAccrual = 0 tapi saldoAwal terisi)
-            const effectiveAmountTxt = periodAmountTxt > 0 ? periodAmountTxt : resolveFallbackAccrualAmount(item);
+            const effectiveAmountTxt = isHandak(item) ? periodAmountTxt : periodAmountTxt > 0 ? periodAmountTxt : resolveFallbackAccrualAmount(item);
             if (effectiveAmountTxt > 0) {
               const docDate = `${todayAcc.getFullYear()}${String(todayAcc.getMonth() + 1).padStart(2, '0')}${String(todayAcc.getDate()).padStart(2, '0')}`;
               const mmyy = `${String(todayAcc.getMonth() + 1).padStart(2, '0')}${String(todayAcc.getFullYear()).slice(-2)}`;
@@ -1334,8 +1363,11 @@ function MonitoringView() {
               const lt = (lineText || `pcd ${item.noPo || ''} ${item.deskripsi || ''} ${mmyy}`).trim();
               
               // Kumpulkan rincian dari periode aktif saja
-              const allRincian = activePeriodeTxt?.costcenters || [];
+              const allRincian = isHandak(item)
+                ? handakAccrualDetails(item, activePeriodeTxt?.costcenters || [], effectiveAmountTxt)
+                : activePeriodeTxt?.costcenters || [];
               
+              if (isHandak(item) && allRincian.length === 0) return;
               if (allRincian.length > 0) {
                 // Group by kdAkunBiaya+costCenter
                 const grp = new Map<string, { kdAkunBiaya: string; costCenter: string; amount: number; headerText: string; lineText: string }>();
@@ -1397,6 +1429,9 @@ function MonitoringView() {
           }
         });
         
+        for (const { item, realisasi } of allRealisasi) {
+          if (!checkHandakDetails(item, [realisasi])) return;
+        }
         if (allRealisasi.length === 0) {
           toast.info('Tidak ada realisasi untuk kode akun ini.');
           return;
@@ -1493,7 +1528,7 @@ function MonitoringView() {
       }
     } catch (error) {
       console.error('Error generating jurnal SAP per kode akun:', error);
-      toast.error('Gagal membuat jurnal SAP per kode akun. Silakan coba lagi.');
+      toast.error(error instanceof Error && error.message.startsWith('HANDAK:') ? error.message : 'Gagal membuat jurnal SAP per kode akun. Silakan coba lagi.');
     }
   };
 
@@ -1522,7 +1557,17 @@ function MonitoringView() {
       ];
       const ht = headerText || item.headerText || '';
       let currentRow = 3;
-      for (const r of realisasiList) {
+      if (isHandak(item)) {
+        if (!checkHandakDetails(item, realisasiList)) return;
+        const entries = groupedRealisasiRows(realisasiList.map(realisasi => ({ item, realisasi })));
+        if (entries.length === 0) { toast.info('Tidak ada realisasi HANDAK yang bisa dijurnal.'); return; }
+        for (const entry of entries) {
+          const row = worksheet.getRow(currentRow++); row.height = 15;
+          row.values = ['', companyCode, 'SA', entry.postingDate, entry.postingDate, 'IDR', '', ht || item.deskripsi,
+            '', entry.account, entry.amount, entry.lineText, '', entry.costCenter, '', '', '', '', 'G'];
+          row.getCell(11).numFmt = '0';
+        }
+      } else for (const r of realisasiList) {
         const docDate = realisasiPostingDate(r.tanggalRealisasi);
         const bktxt = ht || r.keterangan || `Realisasi ${r.tanggalRealisasi}`;
         const sgtxt = realisasiLineText(item, r, docDate);
@@ -1566,7 +1611,13 @@ function MonitoringView() {
     const companyCode = item.companyCode || '2000';
     const ht = headerText || item.headerText || '';
     const rows: string[][] = [];
-    for (const r of realisasiList) {
+    if (isHandak(item)) {
+      if (!checkHandakDetails(item, realisasiList)) return;
+      const entries = groupedRealisasiRows(realisasiList.map(realisasi => ({ item, realisasi })));
+      if (entries.length === 0) { toast.info('Tidak ada realisasi HANDAK yang bisa dijurnal.'); return; }
+      for (const entry of entries) rows.push(['', companyCode, 'SA', entry.postingDate, entry.postingDate, 'IDR', '',
+        ht || item.deskripsi, '', entry.account, entry.amount.toString(), entry.lineText, '', entry.costCenter, '', '', '', '', 'G']);
+    } else for (const r of realisasiList) {
       const docDate = realisasiPostingDate(r.tanggalRealisasi);
       const bktxt = ht || r.keterangan || `Realisasi ${r.tanggalRealisasi}`;
       const sgtxt = realisasiLineText(item, r, docDate);
@@ -1601,7 +1652,10 @@ function MonitoringView() {
     const lt = (lineText || `pcd ${item.noPo || ''} ${item.deskripsi || ''} ${mmyy}`).trim();
     
     const rows: string[][] = [];
-    const rincian = periode.costcenters || [];
+    const rawRincian = periode.costcenters || [];
+    if (!checkHandakDetails(item, rawRincian, periode.amountAccrual)) return;
+    const rincian = isHandak(item) ? handakAccrualDetails(item, rawRincian, periode.amountAccrual) : rawRincian;
+    if (isHandak(item) && rincian.length === 0) { toast.info('Tidak ada accrual HANDAK yang bisa dijurnal pada periode ini.'); return; }
     
     if (rincian.length > 0) {
       // Punya rincian: N baris debit (per rincian) + 1 baris kredit (sum kdAkr)
@@ -1639,6 +1693,7 @@ function MonitoringView() {
 
   // Download Jurnal SAP TXT per Realisasi
   const handleDownloadJurnalSAPPerRealisasiTxt = (realisasi: RealisasiData, item: Accrual) => {
+    if (isHandak(item)) { toast.info('Download jurnal gabungan HANDAK dari menu jurnal pada baris periode.'); return; }
     const companyCode = item.companyCode || '2000';
     
     // Parse tanggal realisasi
@@ -1776,7 +1831,10 @@ function MonitoringView() {
         row.getCell(18).value = ''; row.getCell(19).value = 'G';
       };
       
-      const rincian = periode.costcenters || [];
+      const rawRincian = periode.costcenters || [];
+      if (!checkHandakDetails(item, rawRincian, periode.amountAccrual)) return;
+      const rincian = isHandak(item) ? handakAccrualDetails(item, rawRincian, periode.amountAccrual) : rawRincian;
+      if (isHandak(item) && rincian.length === 0) { toast.info('Tidak ada accrual HANDAK yang bisa dijurnal pada periode ini.'); return; }
       if (rincian.length > 0) {
         // Punya rincian: 1 baris KREDIT (kdAkr, sum negatif) + N baris DEBIT per rincian
         const total = rincian.reduce((s, r) => s + Math.abs(r.amount), 0);
@@ -1808,6 +1866,7 @@ function MonitoringView() {
 
   // Download Jurnal SAP per Realisasi
   const handleDownloadJurnalSAPPerRealisasi = async (realisasi: RealisasiData, item: Accrual) => {
+    if (isHandak(item)) { toast.info('Download jurnal gabungan HANDAK dari menu jurnal pada baris periode.'); return; }
     try {
       const { ExcelJS: ExcelJSLib } = await loadExcelLibraries();
       const companyCode = item.companyCode || '2000';
@@ -1928,6 +1987,7 @@ function MonitoringView() {
 
   // Download Jurnal SAP Excel untuk Group Cost Element (semua realisasi dalam group)
   const handleDownloadJurnalSAPPerCostElementGroup = async (realisasiItems: RealisasiData[], item: Accrual, costElement: string, headerText = '', lineText = '') => {
+    if (isHandak(item)) { toast.info('Download jurnal gabungan HANDAK dari menu jurnal pada baris periode.'); return; }
     try {
       const { ExcelJS: ExcelJSLib } = await loadExcelLibraries();
       const companyCode = item.companyCode || '2000';
@@ -2008,6 +2068,7 @@ function MonitoringView() {
 
   // Download Jurnal SAP TXT untuk Group Cost Element (semua realisasi dalam group)
   const handleDownloadJurnalSAPPerCostElementGroupTxt = (realisasiItems: RealisasiData[], item: Accrual, costElement: string, headerText = '', lineText = '') => {
+    if (isHandak(item)) { toast.info('Download jurnal gabungan HANDAK dari menu jurnal pada baris periode.'); return; }
     const companyCode = item.companyCode || '2000';
     
     const rows = groupedRealisasiRows(realisasiItems.map(realisasi => ({ item, realisasi }))).map(entry => [
@@ -2033,6 +2094,7 @@ function MonitoringView() {
 
   // Download Jurnal SAP Excel untuk Group Rincian Accrual (per kdAkunBiaya)
   const handleDownloadJurnalSAPPerRincianGroup = async (entries: CostCenterEntry[], item: Accrual, kdAkunBiaya: string, headerText = '', lineText = '') => {
+    if (isHandak(item)) { toast.info('Download jurnal gabungan HANDAK dari menu jurnal pada baris periode.'); return; }
     try {
       const { ExcelJS: ExcelJSLib } = await loadExcelLibraries();
       const companyCode = item.companyCode || '2000';
@@ -2084,6 +2146,7 @@ function MonitoringView() {
 
   // Download Jurnal SAP TXT untuk Group Rincian Accrual (per kdAkunBiaya)
   const handleDownloadJurnalSAPPerRincianGroupTxt = (entries: CostCenterEntry[], item: Accrual, kdAkunBiaya: string, headerText = '', lineText = '') => {
+    if (isHandak(item)) { toast.info('Download jurnal gabungan HANDAK dari menu jurnal pada baris periode.'); return; }
     const companyCode = item.companyCode || '2000';
     const today = new Date();
     const docDate = `${today.getFullYear()}${String(today.getMonth()+1).padStart(2,'0')}${String(today.getDate()).padStart(2,'0')}`;
@@ -2106,6 +2169,7 @@ function MonitoringView() {
 
   
   const handleDownloadJurnalSAPTxt = (item: Accrual, headerText = '', lineText = '') => {
+    if (isHandak(item)) { toast.info('Download jurnal gabungan HANDAK dari menu jurnal pada baris periode.'); return; }
     // Use company code from item
     const companyCode = item.companyCode || '2000';
     
@@ -2262,6 +2326,7 @@ function MonitoringView() {
       ];
       const year = new Date(item.startDate).getFullYear();
       const entries = (item.periodes ?? []).flatMap(periode => (periode.realisasis ?? []).map(realisasi => ({ item, realisasi })));
+      if (!checkHandakDetails(item, entries.map(entry => entry.realisasi))) return;
       let currentRow = 3;
       for (const entry of groupedRealisasiRows(entries)) {
         const row = worksheet.getRow(currentRow++);
@@ -2489,7 +2554,7 @@ function MonitoringView() {
           noPo: formData.noPo || null,
           kdAkr: formData.kdAkr || '-',
           alokasi: formData.assignment || null,
-          kdAkunBiaya: formData.kdAkunBiaya || '-',
+          kdAkunBiaya: isHandak(formData) ? '-' : formData.kdAkunBiaya || '-',
           vendor: formData.vendor || '-',
           deskripsi: formData.deskripsi || '-',
           headerText: formData.headerText || null,
@@ -2650,7 +2715,9 @@ function MonitoringView() {
   const handleRealisasiSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedPeriode) return;
-    
+    if (isHandak(currentAccrualItem) && !isHandakGL(realisasiForm.kdAkunBiaya)) {
+      toast.error('Pilih salah satu dari tiga GL HANDAK.'); return;
+    }
     setSubmittingRealisasi(true);
     try {
       const isEditing = editingRealisasiId !== null;
@@ -2840,9 +2907,9 @@ function MonitoringView() {
     setQuickRincianAccrual(accrual);
     setQuickRincianPeriode(periode);
     setQuickRincianForm({
-      kdAkunBiaya: accrual.kdAkunBiaya || '',
+      kdAkunBiaya: isHandak(accrual) ? '' : accrual.kdAkunBiaya || '',
       costCenter: accrual.costCenter || '',
-      amount: Math.abs(periode.amountAccrual).toString(),
+      amount: isHandak(accrual) ? '' : Math.abs(periode.amountAccrual).toString(),
       headerText: accrual.headerText || '',
       lineText: '',
       keterangan: '',
@@ -2853,6 +2920,9 @@ function MonitoringView() {
   const handleQuickRincianSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickRincianPeriode || !quickRincianAccrual) return;
+    if (isHandak(quickRincianAccrual) && !isHandakGL(quickRincianForm.kdAkunBiaya)) {
+      toast.error('Pilih salah satu dari tiga GL HANDAK.'); return;
+    }
     setSubmittingQuickRincian(true);
     try {
       const response = await fetch('/api/accrual/periode-costcenter', {
@@ -2941,6 +3011,9 @@ function MonitoringView() {
   const handleCostCenterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!costCenterModalPeriode) return;
+    if (isHandak(costCenterModalAccrual) && !isHandakGL(costCenterForm.kdAkunBiaya)) {
+      toast.error('Pilih salah satu dari tiga GL HANDAK.'); return;
+    }
     const periodeId = costCenterModalPeriode.id;
     if (periodeId == null) {
       toast.error('Periode belum memiliki id. Tidak bisa simpan cost center.');
@@ -3805,7 +3878,7 @@ function MonitoringView() {
                           <td className="px-4 py-3.5 whitespace-nowrap">
                             <span className="text-slate-800 font-semibold text-xs">{item.kdAkr}</span>
                           </td>
-                          <td className="px-4 py-3.5 text-slate-700 text-xs">{item.kdAkunBiaya}</td>
+                          <td className="px-4 py-3.5 text-slate-700 text-xs">{isHandak(item) ? <HandakGLList /> : item.kdAkunBiaya}</td>
                           <td className="px-4 py-3.5 text-slate-600 text-xs">{item.vendor}</td>
                           <td className="px-4 py-3.5 text-slate-600 text-xs max-w-xs truncate" title={item.deskripsi}>{item.deskripsi}</td>
                           <td className="px-4 py-3.5 text-slate-500 text-xs max-w-xs truncate" title={item.headerText || '-'}>{item.headerText || '-'}</td>
@@ -4099,14 +4172,14 @@ function MonitoringView() {
                 {/* Kode Akun Biaya */}
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-2">Kode Akun Biaya</label>
-                  <input
+                  {isHandak(formData) ? <div className="border border-gray-300 rounded-lg px-4 py-2.5 text-sm text-gray-700"><HandakGLList /><p className="text-xs text-gray-600 mt-1">Nominal masing-masing GL diisi pada rincian periode.</p></div> : <input
                     type="text"
                     name="kdAkunBiaya"
                     value={formData.kdAkunBiaya}
                     onChange={handleInputChange}
                     className="w-full px-4 py-2.5 bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-transparent text-sm transition-all"
                     placeholder="Masukkan kode akun biaya"
-                  />
+                  />}
                 </div>
 
                 {/* Vendor */}
@@ -4368,6 +4441,7 @@ function MonitoringView() {
 
             {/* Modal Body */}
             <div className="overflow-y-auto p-6 bg-gray-50" style={{ maxHeight: 'calc(90vh - 180px)' }}>
+              {isHandak(currentAccrualItem) && <p className="mb-3 text-sm text-slate-700">HANDAK: simpan nilai tiap GL secara terpisah, lalu download jurnal gabungan dari menu jurnal pada baris periode.</p>}
               {/* Info Periode */}
               <div className="bg-white rounded-lg border border-gray-200 p-4 mb-6">
                 <div className="grid grid-cols-3 gap-4 text-center">
@@ -4460,17 +4534,17 @@ function MonitoringView() {
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-semibold text-gray-700 mb-2">
+                    <label htmlFor={isHandak(currentAccrualItem) ? "handak-realisasi-gl" : undefined} className="block text-sm font-semibold text-gray-700 mb-2">
                       Kode Akun Biaya
                     </label>
-                    <input
+                    {isHandak(currentAccrualItem) ? <HandakGLSelect id="handak-realisasi-gl" value={realisasiForm.kdAkunBiaya} onChange={value => setRealisasiForm(prev => ({ ...prev, kdAkunBiaya: value }))} /> : <input
                       type="text"
                       name="kdAkunBiaya"
                       value={realisasiForm.kdAkunBiaya}
                       onChange={handleRealisasiInputChange}
                       className="w-full px-4 py-2.5 bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-transparent text-sm transition-all"
                       placeholder="Masukkan kode akun biaya"
-                    />
+                    />}
                   </div>
                   <div>
                     <label className="block text-sm font-semibold text-gray-700 mb-2">
@@ -4648,7 +4722,7 @@ function MonitoringView() {
                               </div>
                               <div className="flex items-center gap-3">
                                 {/* Download Button untuk semua transaksi dalam group */}
-                                {!realisasiViewOnly && canEdit && items.length > 0 && (
+                                {!realisasiViewOnly && canEdit && items.length > 0 && !isHandak(currentAccrualItem) && (
                                   <div className="relative">
                                     <button
                                       onClick={(e) => {
@@ -4853,6 +4927,7 @@ function MonitoringView() {
             {/* Body */}
             <div className="overflow-y-auto p-6 bg-gray-50 flex-1">
               {/* Info Accrual Induk */}
+              {isHandak(costCenterModalAccrual) && <p className="mb-3 text-sm text-slate-700">HANDAK: simpan nilai tiap GL secara terpisah, lalu download jurnal gabungan dari menu jurnal pada baris periode.</p>}
               {costCenterModalAccrual && (
                 <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 mb-4">
                   <p className="text-xs font-semibold text-amber-700 mb-2 uppercase tracking-wide">Data Accrual</p>
@@ -4863,7 +4938,7 @@ function MonitoringView() {
                     </div>
                     <div>
                       <span className="text-gray-500">Kode Akun Biaya</span>
-                      <p className="font-semibold text-gray-800">{costCenterModalAccrual.kdAkunBiaya}</p>
+                      <p className="font-semibold text-gray-800">{expenseAccountLabel(costCenterModalAccrual)}</p>
                     </div>
                     <div>
                       <span className="text-gray-500">Cost Center</span>
@@ -4879,8 +4954,8 @@ function MonitoringView() {
                       type="button"
                       onClick={() => setCostCenterForm({
                         costCenter: costCenterModalAccrual.costCenter || '',
-                        kdAkunBiaya: costCenterModalAccrual.kdAkunBiaya || '',
-                        amount: Math.abs(costCenterModalPeriode.amountAccrual).toString(),
+                        kdAkunBiaya: isHandak(costCenterModalAccrual) ? '' : costCenterModalAccrual.kdAkunBiaya || '',
+                        amount: isHandak(costCenterModalAccrual) ? '' : Math.abs(costCenterModalPeriode.amountAccrual).toString(),
                         headerText: costCenterModalAccrual.headerText || '',
                         lineText: '',
                         keterangan: '',
@@ -4973,15 +5048,15 @@ function MonitoringView() {
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-semibold text-gray-700 mb-2">Kode Akun Biaya</label>
-                    <input
+                    <label htmlFor={isHandak(costCenterModalAccrual) ? "handak-accrual-gl" : undefined} className="block text-sm font-semibold text-gray-700 mb-2">Kode Akun Biaya</label>
+                    {isHandak(costCenterModalAccrual) ? <HandakGLSelect id="handak-accrual-gl" value={costCenterForm.kdAkunBiaya} onChange={value => setCostCenterForm(prev => ({ ...prev, kdAkunBiaya: value }))} /> : <input
                       type="text"
                       name="kdAkunBiaya"
                       value={costCenterForm.kdAkunBiaya}
                       onChange={handleCostCenterInputChange}
                       className="w-full px-4 py-2.5 bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-transparent text-sm"
                       placeholder="Masukkan kode akun biaya"
-                    />
+                    />}
                   </div>
                   <div>
                     <label className="block text-sm font-semibold text-gray-700 mb-2">Header Text (bktxt)</label>
@@ -5138,7 +5213,7 @@ function MonitoringView() {
                               </div>
                               <div className="flex items-center gap-3">
                                 {/* Download Jurnal Button */}
-                                {costCenterModalAccrual && (
+                                {costCenterModalAccrual && !isHandak(costCenterModalAccrual) && (
                                   <div className="relative">
                                     <button
                                       onClick={(e) => {
@@ -5696,6 +5771,16 @@ function MonitoringView() {
               <button onClick={() => setShowQuickRincianModal(false)} className="text-white hover:text-teal-100 rounded-full hover:bg-white/10 p-1"><X size={22} /></button>
             </div>
             <form onSubmit={handleQuickRincianSubmit} className="p-6 space-y-4">
+              {isHandak(quickRincianAccrual) && <>
+                <div>
+                  <label htmlFor="handak-quick-gl" className="block text-xs font-semibold text-gray-600 mb-1">Kode Akun Biaya</label>
+                  <HandakGLSelect id="handak-quick-gl" value={quickRincianForm.kdAkunBiaya} onChange={value => setQuickRincianForm(prev => ({ ...prev, kdAkunBiaya: value }))} />
+                </div>
+                <div>
+                  <label htmlFor="handak-quick-cc" className="block text-xs font-semibold text-gray-600 mb-1">Cost Center</label>
+                  <input id="handak-quick-cc" type="text" value={quickRincianForm.costCenter} onChange={e => setQuickRincianForm(prev => ({ ...prev, costCenter: e.target.value }))} className="w-full min-h-11 px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-teal-500" />
+                </div>
+              </>}
               <div>
                 <label className="block text-xs font-semibold text-gray-600 mb-1">Amount</label>
                 <input
@@ -5707,7 +5792,7 @@ function MonitoringView() {
                   autoFocus
                   required
                 />
-                <p className="text-[11px] text-gray-400 mt-1">Kode akun & cost center otomatis dari data accrual. Edit detail lainnya lewat Rincian Accrual.</p>
+                <p className="text-xs text-gray-600 mt-1">{isHandak(quickRincianAccrual) ? 'Isi nominal untuk GL yang dipilih. Tambahkan rincian untuk GL lainnya secara terpisah.' : 'Kode akun & cost center otomatis dari data accrual. Edit detail lainnya lewat Rincian Accrual.'}</p>
               </div>
               <div className="flex justify-end gap-3 pt-2">
                 <button

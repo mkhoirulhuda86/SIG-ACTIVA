@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { isHandak, isHandakGL } from '@/lib/accrual-journal-text';
 import * as XLSX from 'xlsx';
 import { broadcast } from '@/lib/sse';
 import { sendPushToAll } from '@/lib/webpush';
@@ -447,12 +448,14 @@ export async function POST(request: NextRequest) {
       let periodeId: number;
       let accrualId: number;
       let periodeBulan: string;
+      let handak = false;
 
       // If targetPeriode is provided, use it directly without matching
       if (targetPeriode) {
         periodeId = targetPeriode.id;
         accrualId = targetPeriode.accrual.id;
         periodeBulan = targetPeriode.bulan;
+        handak = isHandak(targetPeriode.accrual);
       } else {
         // Global import: PO first, otherwise Partner order no. -> Assignment/Order.
         const poNumber = sapValue(row, columns, 'poNumber'); // Purchasing Document
@@ -483,6 +486,16 @@ export async function POST(request: NextRequest) {
         periodeId = match.periodeId;
         accrualId = match.accrualId;
         periodeBulan = match.periodeBulan;
+        if (match.accrualNoPo?.trim().toUpperCase() === 'HANDAK') {
+          const accrual = await prisma.accrual.findUnique({ where: { id: accrualId }, select: { companyCode: true, noPo: true, kdAkr: true } });
+          handak = isHandak(accrual);
+        }
+      }
+
+      if (handak && (!isHandakGL(costElement) || periodeBulan !== bulanKeyFromDate(postingDate))) {
+        errors.push(`Baris ${i + 2}: HANDAK memerlukan GL 61310003, 61310001 atau 61310005 dan tanggal pada periode ${periodeBulan}.`);
+        errorCount++;
+        continue;
       }
 
       // Build keterangan from available fields (kept for backward compat)
