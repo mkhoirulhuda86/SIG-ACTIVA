@@ -15,7 +15,7 @@ import sys
 import time
 from zipfile import ZipFile
 
-KOC_SHA = "8c370d8680ccd27b021409f7a59f58b4452205448c3ea24eaf0207de57ab50d8"
+KOC_SHA = "1576aa06fa8d66bb85238bd27a9a4da7009e7643cd21474b6ef04f998847830f"
 COMPANIES = {"7000", "2000"}
 VAR = "wnd[0]/usr/subBLOCK1:SAPLKASS:0100/"
 COLS = ("SCREEN", "TEXT", "KIND", "SIGN", "OPTION", "LOW", "HIGH")
@@ -346,17 +346,17 @@ CLIPBOARD_WRITE_MAX_ATTEMPTS = 2
 
 
 @contextmanager
-def sap_clipboard(orders, *, before_verify=None, write_budget=None):
+def sap_clipboard(orders, *, before_verify=None):
     """Use one owner for the native clipboard transaction."""
     with ExitStack() as stack:
         with clipboard_step("OWNER"):
             owner = stack.enter_context(clipboard_window())
-        with _sap_clipboard(orders, owner, before_verify, write_budget) as verify_content:
-            yield verify_content
+        with _sap_clipboard(orders, owner, before_verify):
+            yield
 
 
 @contextmanager
-def _sap_clipboard(orders, owner, before_verify, write_budget=None):
+def _sap_clipboard(orders, owner, before_verify):
     """Preserve plain text and do not overwrite content written by another app."""
     import win32clipboard as cb
     import win32con as wc
@@ -386,7 +386,7 @@ def _sap_clipboard(orders, owner, before_verify, write_budget=None):
 
     with clipboard_step("SNAPSHOT"):
         with opened_clipboard(cb, "SNAPSHOT", owner):
-            snapshot_text = unicode_text()
+            before = sequence()
             saved_formats = formats()
         extra = saved_formats - plain
         if extra:
@@ -404,22 +404,20 @@ def _sap_clipboard(orders, owner, before_verify, write_budget=None):
     previous = None
     owned_sequence = None
     try:
+        retry_sequence = before
         for attempt in range(1, CLIPBOARD_WRITE_MAX_ATTEMPTS + 1):
             with clipboard_step("WRITE"):
                 with opened_clipboard(cb, "WRITE", owner):
-                    require(formats() <= (plain | extra), "WINDOWS_CLIPBOARD_CHANGED")
+                    require(sequence() == retry_sequence and formats() <= (plain | extra),
+                            "WINDOWS_CLIPBOARD_CHANGED")
                     current = unicode_text()
                     if attempt == 1:
-                        require(current == snapshot_text, "WINDOWS_CLIPBOARD_CHANGED")
                         previous = current
                         require(not saved_formats or isinstance(previous, str), "WINDOWS_CLIPBOARD_TEXT_UNVERIFIED")
                     else:
                         # The previous attempt restored the original content while locked.
-                        # Fail closed if the current text is no longer the restored text.
+                        # Refuse to overwrite a new copy, even if its text is identical.
                         require(current == previous, "WINDOWS_CLIPBOARD_CHANGED")
-                    if write_budget is not None:
-                        require(write_budget[0] > 0, "WINDOWS_CLIPBOARD_CHANGED")
-                        write_budget[0] -= 1
                     try:
                         cb.EmptyClipboard()
                     except Exception as exc:
@@ -440,6 +438,7 @@ def _sap_clipboard(orders, owner, before_verify, write_budget=None):
                             except Exception as restore_exc:
                                 log_clipboard_error("ROLLBACK", restore_exc, attempt)
                                 raise
+                        retry_sequence = sequence()
                         if code not in CLIPBOARD_WRITE_RETRY_CODES or attempt == CLIPBOARD_WRITE_MAX_ATTEMPTS:
                             raise
                     else:
@@ -449,16 +448,13 @@ def _sap_clipboard(orders, owner, before_verify, write_budget=None):
             # Release the native lock before waiting; revalidate sequence on reacquisition.
             # No SAP command or posting is retried.
             time.sleep(0.2)
-        def verify_content():
-            with clipboard_step("VERIFY"):
-                with opened_clipboard(cb, "VERIFY", owner):
-                    if unicode_text() != expected:
-                        print("clipboard_retry phase=VERIFY text_match=False", file=sys.stderr, flush=True)
-                        raise Hold("WINDOWS_CLIPBOARD_CHANGED")
         if before_verify is not None:
-            before_verify()
-        verify_content()
-        yield verify_content
+            before_verify()  # Read-only SAP readiness, then validate clipboard again.
+        with clipboard_step("VERIFY"):
+            with opened_clipboard(cb, "VERIFY", owner):
+                require(sequence() == owned_sequence and unicode_text() == expected,
+                        "WINDOWS_CLIPBOARD_CHANGED")
+        yield
     finally:
         if owned_sequence is not None:
             with clipboard_step("RESTORE"):
@@ -602,29 +598,14 @@ class Sap:
             except Exception as exc:
                 raise Hold("SAP_ORDER_DIALOG_READY_CHECK_FAILED") from exc
 
-        # One initial copy and up to two more attempts, all before pressing SAP Paste.
-        write_budget = [3]
-        for attempt in range(1, 4):
-            with ExitStack() as prepared:
-                try:
-                    verify_content = prepared.enter_context(sap_clipboard(
-                        expected, before_verify=lambda: checked(self.wait_order_dialog_ready),
-                        write_budget=write_budget))
-                    upload = checked(self.checked_order_dialog_upload)
-                    verify_content()
-                except Hold as exc:
-                    if str(exc) != "WINDOWS_CLIPBOARD_CHANGED" or attempt == 3 or not write_budget[0]:
-                        raise
-                else:
-                    # Nothing between final comparison and this one Paste except releasing the clipboard lock.
-                    try:
-                        upload.Press()
-                    except Exception as exc:
-                        raise Hold("PM_SI_CLIPBOARD_UPLOAD_FAILED") from exc
-                    return
-            print(f"clipboard_retry phase=BEFORE_PASTE attempt={attempt} remaining_writes={write_budget[0]}",
-                  file=sys.stderr, flush=True)
-            time.sleep(0.2)
+        with sap_clipboard(expected, before_verify=lambda: checked(self.wait_order_dialog_ready)):
+            # Clipboard verification may have waited for the local lock.
+            # Recheck SAP and resolve a fresh control without waiting, then press once.
+            upload = checked(self.checked_order_dialog_upload)
+            try:
+                upload.Press()
+            except Exception as exc:
+                raise Hold("PM_SI_CLIPBOARD_UPLOAD_FAILED") from exc
 
     def paste_production_orders(self, orders, table_path):
         """Overwrite without reading or restoring old clipboard contents."""
@@ -735,8 +716,13 @@ class Sap:
         self.f("wnd[0]/tbar[0]/btn[3]").Press()
         self.main()
 
-    def prepare(self, request, orders, work, *, allow_company_change=False, force_clipboard=False):
-        self.to_ko8g(orders)
+    def prepare(self, request, orders, work, *, allow_company_change=False, force_clipboard=False, from_home=False):
+        if from_home:
+            self.home()
+            self.command("/nKO8G")
+            self.main()
+        else:
+            self.to_ko8g(orders)
         self.set_period(request)
         baseline = self.read_variant(skip_orders=True) if force_clipboard else self.read_variant()
         old_company = variant_company(baseline) if allow_company_change else request["company"]

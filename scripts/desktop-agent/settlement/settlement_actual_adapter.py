@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import re
 import time
-from settlement_test_adapter import Sap, Hold, JobTrace, validate, require, extract_orders, write_once, KOC_SHA, classify_basic_list, COMPANIES, verify_saved
+from settlement_test_adapter import Sap, Hold, JobTrace, validate, require, write_once, classify_basic_list, COMPANIES, verify_saved
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
@@ -128,6 +128,24 @@ def execute_once(sap, work, job_id, digest, count, result_out=None):
             result_out["processedOrders"]=None
     return outcome
 
+def extract_parallel(sap, request, profile, work, report):
+    from settlement_koc4_parallel import run as read_batches, validate_result
+    result=read_batches(request["company"],request["year"],request["period"],profile,str(sap.s.Id))
+    summary={k:v for k,v in result.items() if k!="orders"}
+    write_once(work/"koc4-parallel.private.json",summary)
+    orders=validate_result(result)
+    sap.home()
+    report["orders"]=len(orders)
+    if not orders:
+        report["status"]="NO_ORDERS"
+    else:
+        period=f'{request["year"]}{request["period"]:02d}'
+        artifact=work/f'KOC4_Orders_{request["company"]}_{period}.txt'
+        with artifact.open("x",encoding="utf-8") as f:
+            f.write("\n".join(orders)+"\n")
+        report["artifacts"]=[artifact.name]
+    return orders
+
 def run(args):
     raw=read(args.request)
     request=validate_actual(raw)
@@ -136,10 +154,8 @@ def run(args):
     with trace.step("LOCAL_PREFLIGHT"):
         config=read(args.config)
         require(config.get("allowActualRun") is True and request["company"] in allowed_companies(config),"ACTUAL_SCOPE_NOT_ARMED")
-        source=Path(__file__).resolve().with_name("Settlement_Uji_KOC4.vbs")
         profile=Path(config["sapProfile"])
-        require(source.is_absolute() and source.is_file() and source.name=="Settlement_Uji_KOC4.vbs" and
-                profile.is_absolute() and hashlib.sha256(source.read_bytes()).hexdigest()==KOC_SHA,"KOC4_ENGINE_UNVERIFIED")
+        require(profile.is_absolute() and profile.is_file(),"SAP_PROFILE_UNAVAILABLE")
     with trace.step("SAP_READY"):
         sap=Sap(read(profile));sap.home()
         sap.job_trace=trace
@@ -147,7 +163,7 @@ def run(args):
     report={**request,"status":"HELD","orders":None,"processedOrders":None,"artifacts":[]}
     try:
         with trace.step("KOC4"):
-            orders=extract_orders(args,request,source,report,txt_only=True)
+            orders=extract_parallel(sap,request,profile,args.work,report)
         if not orders:
             if str(sap.check().Transaction).upper()=="KOC4":
                 sap.command("/n")
@@ -155,7 +171,7 @@ def run(args):
             report["processedOrders"]=0
             return 0
         with trace.step("PREPARE_KO8G"):
-            sap.prepare(request,orders,args.work,allow_company_change=True,force_clipboard=True)
+            sap.prepare(request,orders,args.work,allow_company_change=True,force_clipboard=True,from_home=True)
         with trace.step("POSTING_PERMISSION"):
             # Preserve the legacy digest and grant protocol for all companies.
             manifest=hashlib.sha256(json.dumps({"scope":request,"orders":sorted(map(int,orders))},
