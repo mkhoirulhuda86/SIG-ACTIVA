@@ -1,24 +1,30 @@
 #Requires -Version 7.2
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='InstalledBaseline')]
 param(
- [Parameter(Mandatory)][string]$VerifiedSlot,
+ [Parameter(Mandatory,ParameterSetName='InstalledBaseline')][string]$VerifiedSlot,
  [Parameter(Mandatory)][string]$OutputParent,
- [Parameter(Mandatory)][ValidatePattern('^[a-fA-f0-9]{64}$')][string]$ExpectedRunnerSha256,
- [switch]$FromRepository
+ [Parameter(Mandatory,ParameterSetName='InstalledBaseline')][ValidatePattern('^[a-fA-f0-9]{64}$')][string]$ExpectedRunnerSha256,
+ [Parameter(ParameterSetName='InstalledBaseline')][switch]$FromRepository,
+ [Parameter(Mandatory,ParameterSetName='RepositoryBuild')][switch]$RepositoryOnly
 )
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'NativeLauncher.ps1')
 $repo=Split-Path -Parent $PSScriptRoot
-$root=(Get-Item -LiteralPath $VerifiedSlot -ErrorAction Stop).FullName
-$source=Get-OtaSafeAbsoluteFile (Join-Path $root 'Run-DesktopAgent.ps1')
-if ((Get-FileHash -LiteralPath $source).Hash -cne $ExpectedRunnerSha256.ToUpperInvariant()){throw 'OTA_BASELINE_CHANGED'}
 $parent=(Get-Item -LiteralPath $OutputParent).FullName
-if($parent -ieq $root -or $parent.StartsWith($root.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'OTA_OUTPUT_INSIDE_INSTALLATION'}
+if(-not $RepositoryOnly){
+ $root=(Get-Item -LiteralPath $VerifiedSlot -ErrorAction Stop).FullName
+ $source=Get-OtaSafeAbsoluteFile (Join-Path $root 'Run-DesktopAgent.ps1')
+ if ((Get-FileHash -LiteralPath $source).Hash -cne $ExpectedRunnerSha256.ToUpperInvariant()){throw 'OTA_BASELINE_CHANGED'}
+ if($parent -ieq $root -or $parent.StartsWith($root.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'OTA_OUTPUT_INSIDE_INSTALLATION'}
+}else{
+ $worktree=([IO.DirectoryInfo]::new($repo).Parent.Parent).FullName
+ if($parent -ieq $worktree -or $parent.StartsWith($worktree.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'OTA_OUTPUT_INSIDE_REPOSITORY'}
+}
 $payload=Join-Path $parent ('sig-settlement-parallel-ota-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $payload
 $expected='(Join-Path $agentRuntimeRoot ''Run-SettlementActual.ps1'')'
 $replacement='(Join-Path $PSScriptRoot ''Run-SettlementActual.ps1'')'
-$runnerInput=if($FromRepository){Get-OtaSafeAbsoluteFile (Join-Path $repo 'Run-DesktopAgent.ps1')}else{$source}
+$runnerInput=if($FromRepository -or $RepositoryOnly){Get-OtaSafeAbsoluteFile (Join-Path $repo 'Run-DesktopAgent.ps1')}else{$source}
 $code=[IO.File]::ReadAllText($runnerInput)
 if(([regex]::Matches($code,[regex]::Escape($expected))).Count -ne 1){throw 'OTA_SETTLEMENT_HOOK_AMBIGUOUS'}
 $newRunner=Join-Path $payload 'Run-DesktopAgent.ps1'
@@ -63,6 +69,6 @@ foreach($f in @($newRunner,(Join-Path $payload 'Run-SettlementActual.ps1'))){
 }
 [pscustomobject]@{
  PayloadRoot=$payload
- BaselineSha256=$ExpectedRunnerSha256.ToLowerInvariant()
+ BaselineSha256=$(if(-not $RepositoryOnly){$ExpectedRunnerSha256.ToLowerInvariant()})
  Files=@('Run-DesktopAgent.ps1','Run-SettlementActual.ps1')+@($items | ForEach-Object { 'settlement/'+$_ })
 }
