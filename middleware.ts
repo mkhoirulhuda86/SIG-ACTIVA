@@ -130,6 +130,15 @@ export async function middleware(request: NextRequest) {
   // Exact maintenance endpoint authenticates independently with a constant-time CRON_SECRET check.
   if (pathname === '/api/balance-monitoring/maintenance' && method === 'GET') return applySecurityHeaders(NextResponse.next());
 
+  // The publisher uses a distinct machine credential, verified by this exact handler.
+  if (pathname === '/api/internal/ota-publisher/source') {
+    const allowed = process.env.VERCEL_ENV === 'production' &&
+      process.env.SIG_OTA_PUBLISHER_RELAY === '1' && method === 'GET' &&
+      request.nextUrl.origin === 'https://sigactiva.vercel.app';
+    return applySecurityHeaders(allowed ? NextResponse.next() :
+      NextResponse.json({reason:'OTA_RELAY_NOT_AVAILABLE'}, {status:404,headers:{'Cache-Control':'private, no-store'}}));
+  }
+
   const token = request.cookies.get(getSessionCookieName())?.value;
   const session = await verifySessionToken(token);
   const isAuthenticated = Boolean(session);
