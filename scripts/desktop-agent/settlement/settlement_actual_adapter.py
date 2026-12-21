@@ -101,6 +101,98 @@ def basic_count(sap, tree, prepared):
     value=next(iter(distinct))
     return value if value is not None and 0<=value<=prepared else None
 
+def test_error_rows(sap, tree, orders):
+    """Read only attributable rows from a completely visible, verified grid.
+
+    Missing detail is not a clean test. Do not guess order/message associations
+    from positions or text in different columns or SAP screens.
+    """
+    scope={int(v) for v in orders}
+    found=[]
+    def nodes(value):
+        if isinstance(value,dict):
+            if "Id" in value:
+                yield value
+            for x in value.values():
+                yield from nodes(x)
+        elif isinstance(value,list):
+            for x in value:
+                yield from nodes(x)
+    def norm(v):
+        return " ".join(str(v or "").strip().lower().split())
+    for n in nodes(tree):
+        cid=n.get("Id","")
+        if not isinstance(cid,str) or "/wnd[0]/" not in cid:
+            continue
+        if n.get("Type")!="GuiGridView" and n.get("SubType")!="GridView":
+            continue
+        try:
+            g=sap.f("wnd[0]/"+cid.split("/wnd[0]/",1)[1])
+            if not 0<g.RowCount<=min(g.VisibleRowCount,500):
+                continue
+            cols={}
+            for col in g.ColumnOrder:
+                names={norm(v) for v in g.GetColumnTitles(col)}
+                if norm(col)=="aufnr" or names & {"order","order number","order no."}:
+                    cols.setdefault("order",set()).add(col)
+                if names & {"message","message text","error message"}:
+                    cols.setdefault("message",set()).add(col)
+                if norm(col) in {"msgty","msgtyp"} or names & {"message type","severity"}:
+                    cols.setdefault("severity",set()).add(col)
+            if any(len(cols.get(k,()))!=1 for k in ("order","message")):
+                continue
+            order=next(iter(cols["order"]))
+            message=next(iter(cols["message"]))
+            sev=cols.get("severity",set())
+            severity=next(iter(sev)) if len(sev)==1 else None
+            if order==message or severity in (order,message):
+                continue
+            for i in range(g.RowCount):
+                number=str(g.GetCellValue(i,order) or "").strip()
+                text=str(g.GetCellValue(i,message) or "").strip()
+                if re.fullmatch(r"[0-9]{1,12}",number) and int(number) in scope and text:
+                    level=norm(g.GetCellValue(i,severity)) if severity is not None else ""
+                    row={"order":number,"message":text[:1000],
+                         "kind":"ERROR" if level in {"e","a","x","error","abort"} else "UNVERIFIED_SEVERITY"}
+                    if row not in found:
+                        found.append(row)
+                        if len(found)>=500:
+                            return found
+        except Exception:
+            # This evidence is optional; never interpret parser/COM failure as clearance.
+            continue
+    return found
+
+def test_gate(sap, work, orders, manifest):
+    """The posting permit must not exist when this simulation starts."""
+    require(not (work/"posting-ready.json").exists() and
+            not (work/"posting-permit.json").exists(),"KO8G_TEST_STARTED_AFTER_POSTING_GRANT")
+    sap.main(test_mode=True)
+    require(bool(sap.f("wnd[0]/usr/chkLKO74-LIST").Selected),"KO8G_TEST_DETAIL_LIST_NOT_SELECTED")
+    execute=sap.f("wnd[0]/tbar[1]/btn[8]")
+    require(str(execute.Tooltip).startswith("Execute"),"KO8G_TEST_EXECUTE_UNVERIFIED")
+    write_once(work/"test-attempt.private.json",{"mode":"TEST_RUN","manifest":manifest,"orders":len(orders)})
+    execute.Press()
+    info=sap.check()
+    require(str(info.Program)=="SAPLOBJ1_PROCESSING_LOG" and
+            "Basic list" in sap.f("wnd[0]").Text,"KO8G_TEST_OUTCOME_UNVERIFIED")
+    tree=json.loads(sap.s.GetObjectTree(sap.f("wnd[0]").Id,["Id","Type","SubType","Text","DisplayedText"]))
+    write_once(work/"ko8g-test-evidence.private.json",tree)
+    status=classify_basic_list(tree)
+    if status=="TEST_EXCEPTION":
+        rows=test_error_rows(sap,tree,orders)
+        write_once(work/"ko8g-test-messages.private.json",{
+            "manifest":manifest,"status":status,"detailsComplete":False,
+            "messageDetail":"ROWS_OBSERVED" if rows else "ORDER_MESSAGE_NOT_AVAILABLE",
+            "orderMessages":rows})
+        raise Hold("KO8G_TEST_EXCEPTION_BEFORE_POSTING")
+    require(status=="TEST_PASSED","KO8G_TEST_OUTCOME_UNVERIFIED")
+    # This is the same session and verified Basic List, not a new SAP transaction.
+    btn=sap.f("wnd[0]/tbar[0]/btn[3]")
+    require(str(btn.Tooltip).strip().lower().startswith("back"),"KO8G_TEST_RETURN_UNVERIFIED")
+    btn.Press()
+    sap.main(test_mode=True)
+
 def execute_once(sap, work, job_id, digest, count, result_out=None):
     # Verify again at the last moment, before changing the checkbox.
     sap.main()
@@ -178,10 +270,17 @@ def run(args):
             return 0
         with trace.step("PREPARE_KO8G"):
             sap.prepare(request,orders,args.work,allow_company_change=True,force_clipboard=True,from_home=True)
+        # Bind the dry run and subsequent production permit to the same job data.
+        manifest=hashlib.sha256(json.dumps({"scope":request,"orders":sorted(map(int,orders))},
+                                          separators=(",",":"),sort_keys=True).encode()).hexdigest()
+        with trace.step("KO8G_TEST_GATE"):
+            test_gate(sap,args.work,orders,manifest)
+        with trace.step("RECHECK_TESTED_SCOPE"):
+            verify_saved(read(args.work/"variant-before.private.json"),sap.read_variant(),orders,
+                         request["company"],allow_company_change=True,trace=trace)
+            sap.set_period(request)
+            require(bool(sap.f("wnd[0]/usr/chkLKO74-LIST").Selected),"KO8G_TEST_DETAIL_LIST_NOT_SELECTED")
         with trace.step("POSTING_PERMISSION"):
-            # Preserve the legacy digest and grant protocol for all companies.
-            manifest=hashlib.sha256(json.dumps({"scope":request,"orders":sorted(map(int,orders))},
-                                              separators=(",",":"),sort_keys=True).encode()).hexdigest()
             write_once(args.work/"posting-ready.json",{"id":raw["id"],"manifest":manifest,"orderCount":len(orders)})
             read_permit(args.work,raw["id"],manifest)
         with trace.step("RECHECK_PM_SI"):
