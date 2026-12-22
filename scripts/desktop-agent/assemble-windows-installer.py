@@ -21,17 +21,19 @@ LOCK_GROUPS={
  "tb2000Pins":("engines/tb/live/adib/","tb2000-input-hashes.json"),
 }
 REQUIRED_CONFIG={"catalog","sapProfile","configFiles","schemaVersion","environment"}
-REQUIRED_ENV={"NodeExe","SIG_ACTIVA_TB_SAP_LIVE_MANIFEST","SIG_ACTIVA_TB2000_ADIB_ROOT","SIG_ACTIVA_TB2000_PYTHON","SIG_ACTIVA_TB2000_PYTHON_SHA256","SIG_ACTIVA_TB7000_DMO_APPROVAL","SIG_ACTIVA_TB7000_DMO_APPROVAL_SHA256"}
+REQUIRED_ENV={"NodeExe","SIG_ACTIVA_TB_SAP_LIVE_MANIFEST","SIG_ACTIVA_TB2000_ADIB_ROOT","SIG_ACTIVA_TB2000_PYTHON","SIG_ACTIVA_TB2000_PYTHON_SHA256","SIG_ACTIVA_TB7000_DMO_APPROVAL","SIG_ACTIVA_TB7000_DMO_APPROVAL_SHA256","SIG_ACTIVA_TB7000_PYTHON","SIG_ACTIVA_TB7000_R1_TEMPLATE","SIG_ACTIVA_TB7000_R1_TEMPLATE_SHA256","SIG_ACTIVA_TB7000_COLLECTOR_MANIFEST","SIG_ACTIVA_TB7000_COLLECTOR_MANIFEST_SHA256","SIG_ACTIVA_TB7000_MODULE_MANIFEST","SIG_ACTIVA_TB7000_MODULE_MANIFEST_SHA256"}
 STEM_DENY={"con","aux","nul","prn",*(f"com{i}" for i in range(10)),*(f"lpt{i}" for i in range(10))}
 FORBIDDEN=re.compile(r"(^\.env|^device-token|^sap-profile|^pause-agent|^status\.json$|^ota-profile|^ota-activation|^current\.json$|^credentials?\.(json|txt|xml)$|^secrets?\.(json|txt|xml)$|^passwords?\.(json|txt|xml)$|\.dpapi$|\.pfx$|\.p12$|\.pem$|\.key$|\.private\.|\.log$)",re.I)
+BOOTSTRAP_NAME="PowerShell-7.7.1-win-x64.zip"
+BOOTSTRAP_SHA256="8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48"
 CAP=192*1024**2
-MAX_EXTRACTED=384*1024**2
+MAX_EXTRACTED=512*1024**2
 def sha(x): return hashlib.sha256(x).hexdigest()
 def jsonbytes(x): return json.dumps(x,ensure_ascii=True,separators=(",",":")).encode()
 def safe(name):
  if not isinstance(name,str) or len(name)>180: raise ValueError("bad package path")
  for part in name.split("/"):
-  if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*",part) or part.endswith(".") or part.split(".")[0].casefold() in STEM_DENY or FORBIDDEN.search(part): raise ValueError("unsafe package path: "+name)
+  if not (re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*",part) or part==".signature.p7s" and re.fullmatch(r"prerequisites/pwsh/Modules/[A-Za-z0-9_.-]+/\.signature\.p7s",name)) or part.endswith(".") or part.split(".")[0].casefold() in STEM_DENY or (FORBIDDEN.search(part) and not re.fullmatch(r"prerequisites/pwsh/System\.Private\.(CoreLib|DataContractSerialization|Uri|Windows\.Core|Windows\.GdiPlus|Xml|Xml\.Linq)\.dll",name)): raise ValueError("unsafe package path: "+name)
  return name
 def source_file(root,name):
  p=root
@@ -89,6 +91,10 @@ def config(raw,artifacts):
   return safe(n)
  for p in (h["adapterPath"],t["adapterPath"],t["engineEntry"],settling["pythonExe"],settling["koc4Script"],c["configFiles"]["hpp-engine.local.json"]["enginePath"],c["environment"]["SIG_ACTIVA_TB_SAP_LIVE_MANIFEST"],c["environment"]["SIG_ACTIVA_TB2000_PYTHON"],c["environment"]["NodeExe"]):
   if ref(p) not in artifacts: raise ValueError("required runtime input missing: "+p)
+ for key in ("SIG_ACTIVA_TB7000_R1_TEMPLATE","SIG_ACTIVA_TB7000_COLLECTOR_MANIFEST","SIG_ACTIVA_TB7000_MODULE_MANIFEST"):
+  n=ref(c["environment"][key])
+  if n not in artifacts or sha(artifacts[n])!=c["environment"][key+"_SHA256"]: raise ValueError("missing or unverified TB 7000 input: "+key)
+ if c["environment"]["SIG_ACTIVA_TB7000_PYTHON"]!=c["environment"]["SIG_ACTIVA_TB2000_PYTHON"]: raise ValueError("TB toolchain must use the same pinned Python")
  engine_body=str(pathlib.PurePosixPath(ref(t["engineEntry"])).parent/"build-cost-structure-executable.cjs")
  if engine_body not in artifacts or t.get("engineSha256")!=sha(artifacts[engine_body]): raise ValueError("TB portable engine pin mismatch")
  if pathlib.PurePosixPath(ref(c["environment"]["NodeExe"])).name!="node.exe": raise ValueError("approved portable Node required")
@@ -157,6 +163,7 @@ def main():
  keys=a.add_mutually_exclusive_group(required=True)
  keys.add_argument("--key",type=pathlib.Path);keys.add_argument("--cng-key-name")
  a.add_argument("--archive",type=pathlib.Path,help="New outer ZIP containing the signed installer directory")
+ a.add_argument("--bootstrap-pwsh-zip",type=pathlib.Path,help="Exact official PowerShell archive for the production one-click entry point")
  a.add_argument("--commit",required=True);a.add_argument("--channel",required=True,choices=("staging","production"))
  a.add_argument("--origin",required=True)
  a.add_argument("--version",required=True);a.add_argument("--sequence",type=int,required=True)
@@ -188,6 +195,14 @@ def main():
   artifacts[helper]=installer_file(helper)
  required_seed={"ota-bootstrap/manifest.json","ota-bootstrap/manifest.sig","ota-bootstrap/package.zip","ota-bootstrap/publisher.pub"}
  if not required_seed.issubset(artifacts): raise ValueError("approved signed OTA seed missing; do not distribute a reduced-feature installer")
+ if x.channel=="production" and x.bootstrap_pwsh_zip is None: raise ValueError("official portable PowerShell bootstrap archive required for production")
+ if x.bootstrap_pwsh_zip is not None:
+  bootstrap=x.bootstrap_pwsh_zip.resolve(strict=True)
+  if bootstrap.name!=BOOTSTRAP_NAME or sha(bootstrap.read_bytes())!=BOOTSTRAP_SHA256: raise ValueError("official PowerShell archive digest mismatch")
+  with zipfile.ZipFile(bootstrap) as ps:
+   expected={i.filename for i in ps.infolist() if not i.is_dir()}
+   actual={n[len("prerequisites/pwsh/"):] for n in artifacts if n.startswith("prerequisites/pwsh/")}
+   if expected!=actual or any(ps.read(n)!=artifacts["prerequisites/pwsh/"+n] for n in expected): raise ValueError("bootstrap differs from signed PowerShell runtime")
  seed=json.loads(artifacts["ota-bootstrap/manifest.json"])
  verify_seed_source(seed,artifacts,x.channel,x.version,x.sequence)
  artifacts["deployment-defaults.json"]=config(x.defaults.read_bytes(),artifacts)
@@ -253,7 +268,11 @@ def main():
      marker=placeholder.encode("ascii")
      if b.count(marker)!=1: raise ValueError("bootstrap must have one exact pin placeholder: "+placeholder)
      b=b.replace(marker,value.encode("ascii"))
+   if name=="Install-SIG-Activa.bat" and x.bootstrap_pwsh_zip is None:
+    pass # staging fixture uses the Windows script directly, never the production BAT.
    (bundle/name).write_bytes(b)
+  if x.bootstrap_pwsh_zip is not None:
+   (bundle/BOOTSTRAP_NAME).write_bytes(bootstrap.read_bytes())
   if x.out.exists(): raise ValueError("output path already exists")
   os.rename(bundle,x.out)
   if x.archive:
@@ -262,5 +281,6 @@ def main():
    with zipfile.ZipFile(outzip,"x",compression=zipfile.ZIP_DEFLATED,compresslevel=6) as outer:
     for name in ("Install-SIG-Activa.bat","Install-SIG-Activa.ps1","package.zip","manifest.json","manifest.sig"):
      outer.write(x.out/name,arcname=name)
+    if x.bootstrap_pwsh_zip is not None: outer.write(x.out/BOOTSTRAP_NAME,arcname=BOOTSTRAP_NAME)
   print(json.dumps({"commit":x.commit,"releaseId":doc["releaseId"],"packageSha256":doc["packageSha256"]}))
 if __name__=="__main__":main()
