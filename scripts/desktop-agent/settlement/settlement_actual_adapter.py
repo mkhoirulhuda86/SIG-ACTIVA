@@ -36,73 +36,22 @@ def allowed_companies(config):
             all(isinstance(v,str) and v in COMPANIES for v in values), "ACTUAL_COMPANY_CONFIG_INVALID")
     return set(values)
 
-def basic_count(sap, tree, prepared):
-    """Read only the explicit Basic List Processing category / Number result."""
-    found = []
-    cells = defaultdict(list)
-    def normalized(text):
-        return " ".join(str(text or "").lower().split())
-    def as_count(text):
-        txt = str(text or "").strip()
-        if not re.fullmatch(r"\d+|\d{1,3}(?:[.,]\d{3})+",txt):
-            return None
-        return int(txt.replace(".","").replace(",",""))
-    def props(node):
-        if isinstance(node,dict):
-            if "Id" in node:
-                yield node
-            for value in node.values():
-                yield from props(value)
-        elif isinstance(node,list):
-            for item in node:
-                yield from props(item)
-    for p in props(tree):
-        cid=p.get("Id","")
-        if not isinstance(cid,str) or "/wnd[0]/" not in cid:
-            continue
-        classic=re.fullmatch(r"(.+)/(?:lbl|txt|ctxt|btn)[^/\[]*\[(\d+),(\d+)\]", cid)
-        if classic:
-            text=p.get("DisplayedText") or p.get("Text")
-            if normalized(text):
-                cells[(classic[1],int(classic[3]))].append((int(classic[2]),text))
-        if p.get("SubType")=="GridView" or p.get("Type")=="GuiGridView":
-            try:
-                g=sap.f("wnd[0]/"+cid.split("/wnd[0]/",1)[1])
-                if not 0<g.RowCount<=min(g.VisibleRowCount,100):
-                    continue
-                headers={}
-                for col in g.ColumnOrder:
-                    for title in g.GetColumnTitles(col):
-                        key=normalized(title)
-                        if key:
-                            headers.setdefault(key,set()).add(col)
-                category=headers.get("processing category",set())
-                number=headers.get("number",set())
-                if len(category)!=1 or len(number)!=1:
-                    continue
-                for row in range(g.RowCount):
-                    if normalized(g.GetCellValue(row,next(iter(category))))=="settlement executed":
-                        found.append(as_count(g.GetCellValue(row,next(iter(number)))))
-            except (TypeError,ValueError,AttributeError,OSError):
-                continue
-    # Classic lists expose label/number cells on a shared row and known header columns.
-    for (container,y),row in cells.items():
-        category=[x for x,text in row if normalized(text)=="processing category"]
-        number=[x for x,text in row if normalized(text)=="number"]
-        if len(category)!=1 or len(number)!=1:
-            continue
-        for (other,z), values in cells.items():
-            if other!=container or z<=y:
-                continue
-            if any(x==category[0] and normalized(text)=="settlement executed" for x,text in values):
-                numbers=[as_count(text) for x,text in values if x>=number[0] and as_count(text) is not None]
-                if len(numbers)==1:
-                    found.append(numbers[0])
-    distinct=set(found)
-    if len(distinct)!=1:
+def nonerror_count(outcome, eligible_orders, failed, *, errors_complete):
+    """Business success = eligible orders processed without reported error, not FI documents."""
+    if eligible_orders is None:
         return None
-    value=next(iter(distinct))
-    return value if value is not None and 0<=value<=prepared else None
+    scope={int(v) for v in eligible_orders}
+    if len(scope)!=len(eligible_orders):
+        return None
+    bad={int(row["order"]) for row in failed}
+    if not bad <= scope:
+        return None
+    if outcome=="ACTUAL_COMPLETED" and not bad:
+        return len(scope)
+    if outcome=="ACTUAL_EXCEPTION" and errors_complete and bad:
+        return len(scope)-len(bad)
+    return None
+
 
 MAX_TEST_ROUNDS = 3
 MAX_REPORTED_ERRORS = 500
@@ -548,6 +497,7 @@ def execute_once(sap, work, job_id, digest, count, result_out=None, eligible_ord
     if eligible_orders is not None:
         wait_ready(sap,"ACTUAL_RESULT")
     failed=[]
+    errors_complete=False
     tree=None
     if getattr(sap.s, "Children", None) is not None and sap.s.Children.Count == 2:
         i=sap.check(2)
@@ -556,6 +506,7 @@ def execute_once(sap, work, job_id, digest, count, result_out=None, eligible_ord
         try:
             failed=read_classic_messages(sap,work,"ko8g-actual-messages.private.json",
                                         {int(x) for x in (eligible_orders or [])})
+            errors_complete=bool(failed)
         except Exception:
             # Preserve SAP's explicit error counter, without inventing order IDs.
             failed=[]
@@ -583,15 +534,13 @@ def execute_once(sap, work, job_id, digest, count, result_out=None, eligible_ord
                 if try_open_basic_messages(sap,tree):
                     failed=read_classic_messages(sap,work,"ko8g-actual-messages.private.json",
                                                  {int(v) for v in eligible_orders})
+                    errors_complete=bool(failed)
             except Exception:
                 failed=[]
             finally:
                 close_posting_message_view(sap)
     if result_out is not None and outcome in ("ACTUAL_COMPLETED","ACTUAL_EXCEPTION"):
-        try:
-            result_out["processedOrders"]=basic_count(sap,tree,count) if tree is not None else None
-        except Exception:
-            result_out["processedOrders"]=None
+        result_out["processedOrders"]=nonerror_count(outcome,eligible_orders,failed,errors_complete=errors_complete)
         if eligible_orders is not None:
             result_out["_failedPostingOrders"]=sorted({row["order"] for row in failed})
             actual_gl={}
@@ -682,6 +631,7 @@ def run(args):
                 success=None
             if len(failed)+len(excluded)>MAX_REPORTED_ERRORS:
                 failed=[]
+                success=None
             report["processedOrders"]=success
             report["orderSummary"]=summary(candidate_count,success,excluded,failed,test_gl=test_gl,posting_gl=posting_gl)
             # Evidence is written already. A navigation error must not cause a second Execute.

@@ -14,10 +14,18 @@ export type SettlementOrderSummary = {
 };
 export type SuccessfulCountInput = {status:unknown;orders?:unknown;processedOrders?:unknown;executed?:unknown;orderSummary?:SettlementOrderSummary};
 
-// Verified SAP count is preferred. When KO8G completed without errors,
-// the operator's reporting rule counts the orders admitted by the posting permit.
+// Business success counts orders processed without reported error, not FI documents.
+// Historical selective results with an explicit clean actual completion, exact permit
+// and no known errors may use that same count even if their old parser returned null.
 export function settlementSuccessCount(result:SuccessfulCountInput, prepared?:number|null):number|null {
-  if(result.orderSummary!==undefined)return result.orderSummary.successfulCount;
+  if(result.orderSummary!==undefined){
+    const summary=result.orderSummary;
+    if(summary.successfulCount!==null)return summary.successfulCount;
+    if(result.status==='ACTUAL_COMPLETED'&&result.executed===true&&isCount(prepared)&&prepared>0&&
+       result.orders===prepared&&summary.candidateCount===prepared+summary.skippedTestOrders.length&&
+       summary.failedPostingOrders.length===0&&summary.unresolvedCount===null)return prepared;
+    return null;
+  }
   if(result.status==='NO_ORDERS')return 0;
   if(result.status!=='ACTUAL_COMPLETED'&&result.status!=='ACTUAL_EXCEPTION')return null;
   if(isCount(result.processedOrders)&&(!isCount(prepared)||result.processedOrders<=prepared))return result.processedOrders;
@@ -160,12 +168,15 @@ export function actualSummary(scope:ActualScope, raw:unknown, prepared:number|nu
   if (!(r.orders===null || isCount(r.orders)) || (prepared!==null && r.orders!==prepared) ||
       (r.status==='NO_ORDERS' && r.orders!==0)) throw Error('Invalid order count');
   if(r.status==='TEST_ALL_SKIPPED'&&r.orderSummary===undefined) throw Error('Missing selective Settlement summary');
-  const orderSummary=r.orderSummary===undefined?undefined:normalizeOrderSummary(r.orderSummary,r.status,r.orders,prepared);
+  let orderSummary=r.orderSummary===undefined?undefined:normalizeOrderSummary(r.orderSummary,r.status,r.orders,prepared);
   if(orderSummary&&r.processedOrders!==undefined&&r.processedOrders!==orderSummary.successfulCount)
     throw Error('Conflicting Settlement success count');
   const processedOrders=settlementSuccessCount({
     status:r.status,orders:r.orders,processedOrders:r.processedOrders,executed:prepared!==null,orderSummary,
   },prepared);
+  if(orderSummary&&orderSummary.successfulCount===null&&processedOrders!==null){
+    orderSummary={...orderSummary,successfulCount:processedOrders,unresolvedCount:0};
+  }
   const reason=typeof r.reason==='string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(r.reason)?r.reason:undefined;
   // orders is the prepared count; processedOrders follows the no-error result rule above.
   return {...scope,status:r.status as ActualStatus,orders:r.orders,processedOrders,reason,
