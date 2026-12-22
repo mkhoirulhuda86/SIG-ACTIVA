@@ -9,7 +9,7 @@ const maximumColumnWidth=1024;
 const boundWidth=(v:number,index:number)=>Math.min(maximumColumnWidth,Math.max(columnMinimums[index],v));
 
 type Scope={company:string;year:number;period:number;deviceId:string};
-type Outcome={status:string;processedOrders?:number|null;orders?:number|null;executed?:boolean|null;orderSummary?:SettlementOrderSummary};
+type Outcome={status:string;processedOrders?:number|null;orders?:number|null;executed?:boolean|null;orderSummary?:SettlementOrderSummary;followUpTest?:unknown};
 type Job=Scope&{id:string;status:string;source?:string;createdAt?:string;updatedAt?:string;result?:Outcome;preparedOrderCount?:number|null};
 type Actual={history?:{available:boolean;hiddenBefore:string|null;canClear:boolean};postingEnabled:boolean;defaultDeviceId:string;companies:string[];devices:SelectableAgentDevice[];jobs:Job[]};
 const HISTORY_PAGE_SIZE=6;
@@ -45,10 +45,10 @@ export function SettlementHistoryNote({result,preparedOrderCount}:{result:Outcom
  }
  return <span>{label[result.status]||'Periksa status SAP'}</span>;
 }
-export function SettlementOrderDetails({summary}:{summary:SettlementOrderSummary}){
+export function SettlementOrderDetails({summary,testRunLabel='Test Run'}:{summary:SettlementOrderSummary;testRunLabel?:string}){
   const accounts=new Map((summary.errorAccounts??[]).map(row=>[row.order,row.glAccounts]));
   const rows=[
-    ...summary.skippedTestOrders.map(id=>({id,phase:'Test Run'})),
+    ...summary.skippedTestOrders.map(id=>({id,phase:testRunLabel})),
     ...summary.failedPostingOrders.map(id=>({id,phase:'Posting'})),
   ];
   if(rows.length===0)return <p>Tidak ada order eror yang teridentifikasi.</p>;
@@ -72,6 +72,65 @@ export function SettlementOrderDetails({summary}:{summary:SettlementOrderSummary
       </tbody>
     </table>
   </div>;
+}
+
+type SettlementFollowUp={
+  observedAt:string;latestKoc4ObservedAt:string;notInLatestKoc4Count:number;
+  testSummary:SettlementOrderSummary;sapMessages:string[];
+};
+
+export function readSettlementFollowUp(value:unknown, originalCandidates:number):SettlementFollowUp|null{
+  const asRecord=(v:unknown)=>v!==null&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:null;
+  const annotated=asRecord(value);
+  const boundedCount=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=originalCandidates;
+  const date=(v:unknown):v is string=>typeof v==='string'&&v.length<=40&&/^\d{4}-\d{2}-\d{2}T/.test(v)&&Number.isFinite(Date.parse(v));
+  if(!annotated||annotated.source!=='RECONCILIATION_AFTER_ACTUAL'||annotated.testedAfterOriginalPosting!==true||
+     annotated.originalPostingSuccessVerified!==false||!boundedCount(annotated.candidateCount)||
+     !boundedCount(annotated.notInLatestKoc4Count)||!date(annotated.observedAt)||!date(annotated.latestKoc4ObservedAt)||
+     !Array.isArray(annotated.errors)||annotated.errors.length<1||annotated.errors.length>Math.min(annotated.candidateCount,500))return null;
+  const orders=new Set<string>();
+  const sapMessages=new Set<string>();
+  const errorAccounts:NonNullable<SettlementOrderSummary['errorAccounts']>=[];
+  for(const error of annotated.errors){
+    const row=asRecord(error);
+    if(!row||row.phase!=='TEST_RUN'||typeof row.order!=='string'||!/^\d{1,12}$/.test(row.order)||!/[1-9]/.test(row.order))return null;
+    const order=row.order.padStart(12,'0');
+    if(orders.has(order))return null;
+    orders.add(order);
+    const codes=new Set<string>();
+    const glAccounts:string[]=[];
+    if(Array.isArray(row.glAccounts)&&row.glAccounts.length<=8){
+      for(const code of row.glAccounts){
+        if(typeof code!=='string'||!/^\d{1,10}$/.test(code)||!/[1-9]/.test(code))continue;
+        const canonical=code.padStart(10,'0');
+        if(codes.has(canonical))continue;
+        codes.add(canonical);
+        glAccounts.push(code);
+      }
+    }
+    errorAccounts.push({order,phase:'TEST_RUN',glAccounts});
+    if(typeof row.messageCode==='string'&&/^[A-Z]{2,6}\d{3}$/.test(row.messageCode)){
+      const knownText=row.messageCode==='KD503'&&row.message==='Complete allocation structure PM';
+      sapMessages.add(knownText?'KD503: Complete allocation structure PM':row.messageCode);
+    }
+  }
+  return {
+    observedAt:annotated.observedAt,latestKoc4ObservedAt:annotated.latestKoc4ObservedAt,
+    notInLatestKoc4Count:annotated.notInLatestKoc4Count,sapMessages:[...sapMessages],
+    testSummary:{candidateCount:annotated.candidateCount,successfulCount:null,skippedTestOrders:[...orders],
+      failedPostingOrders:[],unresolvedCount:null,errorAccounts},
+  };
+}
+
+export function SettlementFollowUpDetails({followUp}:{followUp:SettlementFollowUp}){
+  return <section aria-label="Test Run lanjutan" className="space-y-2">
+    <h5 className="font-semibold">Test Run lanjutan</h5>
+    <p className="text-sm">Jumlah berhasil pada posting asli belum terverifikasi. Hasil ini bukan eror posting asli.</p>
+    <p className="text-sm">{followUp.notInLatestKoc4Count} order tidak lagi muncul di KOC4 terbaru ({when(followUp.latestKoc4ObservedAt)}); ini bukan jumlah berhasil posting.</p>
+    <p className="text-sm">{followUp.testSummary.candidateCount} order diuji setelah posting asli ({when(followUp.observedAt)}).</p>
+    {followUp.sapMessages.length>0&&<p className="text-sm">Pesan SAP: {followUp.sapMessages.join('; ')}</p>}
+    <SettlementOrderDetails summary={followUp.testSummary} testRunLabel="Test Run lanjutan"/>
+  </section>;
 }
 
 function SettlementSelectiveNote({result}:{result:Outcome}){
@@ -104,7 +163,7 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
  const [readFailed,setReadFailed]=useState(false);
  const [historyPage,setHistoryPage]=useState(0);
  const [historyBusy,setHistoryBusy]=useState(false);
- const [errorDetails,setErrorDetails]=useState<{summary:SettlementOrderSummary;company:string;period:number;year:number}|null>(null);
+ const [errorDetails,setErrorDetails]=useState<{summary:SettlementOrderSummary;followUp?:SettlementFollowUp;company:string;period:number;year:number}|null>(null);
  const errorDialog=useRef<HTMLDialogElement>(null);
  const errorStatusButton=useRef<HTMLButtonElement|null>(null);
  useEffect(()=>{
@@ -221,7 +280,10 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
           <p className="text-sm text-slate-600">Company {errorDetails.company} · Periode {String(errorDetails.period).padStart(2,'0')}/{errorDetails.year}</p></div>
         <button type="button" className="min-h-11 rounded border px-3 text-sm" onClick={()=>errorDialog.current?.close()}>Tutup</button>
       </div>
-      <SettlementOrderDetails summary={errorDetails.summary}/>
+      {exceptionCount(errorDetails.summary)>0&&<section aria-label="Order eror dari job asli" className="mb-4">
+        <SettlementOrderDetails summary={errorDetails.summary}/>
+      </section>}
+      {errorDetails.followUp&&<SettlementFollowUpDetails followUp={errorDetails.followUp}/>}
     </>}
   </dialog>
   <dialog ref={reviewDialog} aria-labelledby="settlement-posting-review-title" className="m-auto w-[min(28rem,calc(100vw-2rem))] rounded-xl border border-slate-200 bg-white p-5 text-sm shadow-xl backdrop:bg-slate-900/40"
@@ -287,28 +349,33 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
         <tbody className="divide-y divide-slate-100">
           {pageJobs.map(j=>{
             const device=data.devices.find(candidate=>candidate.id===j.deviceId);
+            const followUp=j.result?.status==='ACTUAL_EXCEPTION'&&j.result.orderSummary?.successfulCount===null
+              ? readSettlementFollowUp(j.result.followUpTest,j.result.orderSummary.candidateCount) : null;
             return <tr key={j.id}>
             <td className="whitespace-nowrap px-3 py-2 font-medium">{String(j.period).padStart(2,'0')}/{j.year}</td>
             <td className="px-3 py-2">{j.company}</td>
             <td className="break-words px-3 py-2">{device?.name??"Tidak aktif"}</td>
             <td className="break-words px-3 py-2">
               {j.result&&outcomeInStatus(j.result)
-                ? j.result.orderSummary&&exceptionCount(j.result.orderSummary)>0
+                ? j.result.orderSummary&&(exceptionCount(j.result.orderSummary)>0||followUp)
                   ? <button type="button" aria-haspopup="dialog" title="Lihat detail order eror"
                       className={statusClass(j.result)+' text-left underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-700'}
                       onClick={event=>{
                         const summary=j.result?.orderSummary;
                         if(!summary)return;
                         errorStatusButton.current=event.currentTarget;
-                        setErrorDetails({summary,company:j.company,period:j.period,year:j.year});
-                      }}><SettlementHistoryNote result={j.result} preparedOrderCount={j.preparedOrderCount}/></button>
+                        setErrorDetails({summary,followUp:followUp??undefined,company:j.company,period:j.period,year:j.year});
+                      }}><SettlementHistoryNote result={j.result} preparedOrderCount={j.preparedOrderCount}/>
+                        {followUp&&<span className="block">{exceptionCount(followUp.testSummary)} eror Test Run lanjutan</span>}
+                      </button>
                   : <span className={statusClass(j.result)}><SettlementHistoryNote result={j.result} preparedOrderCount={j.preparedOrderCount}/></span>
                 : <span className={'rounded-full px-2 py-1 font-medium '+(j.status==='UNVERIFIED'?'bg-amber-100 text-amber-900':j.status==='DONE'?'bg-emerald-50 text-emerald-900':'bg-slate-100 text-slate-800')}>{label[j.status]||j.status}</span>}
             </td>
             <td className="px-3 py-2">{j.source==='SCHEDULE'?'Jadwal':j.source==='MANUAL'?'Manual':'–'}</td>
             <td className="px-3 py-2">{when(j.createdAt)}</td>
             <td className="break-words px-3 py-2">
-              {j.result?.orderSummary ? <SettlementSelectiveNote result={j.result}/> :
+              {followUp ? <span>{followUp.notInLatestKoc4Count} order tidak lagi muncul di KOC4 terbaru, bukan jumlah berhasil posting.</span> :
+                 j.result?.orderSummary ? <SettlementSelectiveNote result={j.result}/> :
                  j.result ? (outcomeInStatus(j.result)?'–':<SettlementHistoryNote result={j.result}/>) :
                 j.status==='QUEUED'?'Menunggu Desktop Agent':j.status==='RUNNING'?'Menyiapkan order SAP':j.status==='POSTING'?'Menunggu hasil SAP':j.status==='UNVERIFIED'?'Cek log SAP sebelum melanjutkan':'–'}
             </td>
