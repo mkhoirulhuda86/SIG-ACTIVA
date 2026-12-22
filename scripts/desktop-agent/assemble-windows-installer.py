@@ -150,7 +150,8 @@ foreach($settlementOtaFile in $settlementOtaFiles.Keys){
   if runner.count(a)!=1 or runner.count(b)!=1: raise ValueError("main runner generator anchors changed")
   expected=runner.replace(a,"(Join-Path $PSScriptRoot 'Run-SettlementActual.ps1')").replace(b,b+"\n"+guard)
   if norm(target["Run-DesktopAgent.ps1"])!=expected: raise ValueError("seed runner differs from pinned main recipe")
-\ndef main():
+
+def main():
  a=argparse.ArgumentParser()
  for k in ("repo","approved-root","lock","defaults","installer-source","out"): a.add_argument("--"+k,type=pathlib.Path,required=True)
  keys=a.add_mutually_exclusive_group(required=True)
