@@ -69,15 +69,12 @@ test('historical follow-up remains distinct from original posting and KOC4 count
   assert.ok(followUp);
   assert.equal(followUp.testSummary.successfulCount,null);
   assert.equal(followUp.testSummary.failedPostingOrders.length,0);
-  const text=render(ui.SettlementFollowUpDetails,{followUp});
+  const text=render(ui.SettlementOrderDetails,{summary:{...summary,skippedTestOrders:[],failedPostingOrders:[]},followUp});
   assert.match(text,/Test Run lanjutan/);
-  assert.match(text,/Jumlah berhasil pada posting asli belum terverifikasi/);
-  assert.match(text,/Hasil Test Run lanjutan bukan eror posting asli/);
-  assert.match(text,/77 order tidak lagi muncul di KOC4 terbaru/);
-  assert.match(text,/ini bukan jumlah berhasil posting/);
+  assert.equal((text.match(/<table\b/g)||[]).length,1);
+  assert.equal((text.match(/scope="col"/g)||[]).length,3);
   assert.match(text,/000000000101<\/th><td[^>]*>Test Run lanjutan<\/td><td[^>]*>0000600123/);
-  assert.match(text,/KD503: Complete allocation structure PM/);
-  assert.doesNotMatch(text,/77 berhasil|DO_NOT_RENDER_EVIDENCE_HASH/);
+  assert.doesNotMatch(text,/77 berhasil|rekonsiliasi KOC4|Pesan SAP|KD503|DO_NOT_RENDER_EVIDENCE_HASH/);
 });
 
 test('unverified source, counts and wrong phases cannot become a historical follow-up',()=>{
@@ -94,9 +91,9 @@ test('user-approved KOC4 reconciliation uses 77 successes while retaining Test R
   assert.equal(render(ui.SettlementHistoryNote,{result}),'<span>78 order • 77 berhasil • 1 eror</span>');
   const normalized=ui.readSettlementFollowUp(approved,78,77);
   assert.equal(normalized.approvedSuccessCount,77);
-  const detail=render(ui.SettlementFollowUpDetails,{followUp:normalized});
-  assert.match(detail,/77 berhasil berdasarkan rekonsiliasi KOC4 \(bukan bukti dokumen posting\)/);
-  assert.match(detail,/Hasil Test Run lanjutan bukan eror posting asli/);
+  const detail=render(ui.SettlementOrderDetails,{summary:base,followUp:normalized});
+  assert.equal((detail.match(/<table\b/g)||[]).length,1);
+  assert.doesNotMatch(detail,/77 berhasil|rekonsiliasi KOC4|Pesan SAP|KD503/);
   assert.match(detail,/000000000101<\/th><td[^>]*>Test Run lanjutan/);
   assert.equal(ui.readSettlementFollowUp(approved,78,null),null);
   assert.equal(ui.readSettlementFollowUp({...approved,userApprovedSuccessCount:76},78,77),null);
@@ -104,4 +101,14 @@ test('user-approved KOC4 reconciliation uses 77 successes while retaining Test R
   assert.equal(ui.readSettlementFollowUp(historicalAnnotation,78,77),null);
   assert.equal(render(ui.SettlementHistoryNote,{result:{...result,followUpTest:historicalAnnotation}}),
     '<span>78 order • 77 berhasil • eror belum teridentifikasi</span>');
+});
+
+test('historical and original errors share a single three-column table with accurate phases',()=>{
+  const followUp=ui.readSettlementFollowUp(historicalAnnotation,78);
+  const text=render(ui.SettlementOrderDetails,{summary,followUp});
+  assert.equal((text.match(/<table\b/g)||[]).length,1);
+  assert.equal((text.match(/scope="col"/g)||[]).length,3);
+  assert.match(text,/000000000101<\/th><td[^>]*>Test Run<\/td>/);
+  assert.match(text,/000000000102<\/th><td[^>]*>Posting<\/td>/);
+  assert.match(text,/000000000101<\/th><td[^>]*>Test Run lanjutan<\/td><td[^>]*>0000600123/);
 });
