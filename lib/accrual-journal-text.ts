@@ -40,7 +40,7 @@ export function handakAccrualDetails(item: HandakKey, entries: Detail[], expecte
   for (const entry of entries) {
     if (!entry.amount) continue;
     const kdAkunBiaya = entry.kdAkunBiaya!.trim();
-    const costCenter = entry.costCenter || item.costCenter || '';
+    const costCenter = accrualJournalCostCenter(item, entry);
     const key = JSON.stringify([kdAkunBiaya, costCenter]);
     const existing = groups.get(key);
     if (existing) existing.amount += Math.abs(entry.amount);
@@ -55,6 +55,18 @@ export function handakAccrualDetails(item: HandakKey, entries: Detail[], expecte
 // Keep the PO and posting-period suffix intact; only shorten the description.
 const MAX_LINE_TEXT = 50;
 const clean = (value?: string | null): string => (value ?? '').replace(/\s+/g, ' ').trim();
+
+// Accrual is maintained in Activa: use its period detail, then its master.
+type CostCenterSource = { costCenter?: string | null };
+export function accrualJournalCostCenter(item: CostCenterSource, detail?: CostCenterSource | null): string {
+  return (detail?.costCenter ?? '').trim() || (item.costCenter ?? '').trim();
+}
+
+// Realisasi reverses the SAP cost center, not the planned/master cost center.
+// Empty source cost centers must stay empty; never invent a cost assignment.
+export function realisasiJournalCostCenter(realisasi: CostCenterSource): string {
+  return (realisasi.costCenter ?? '').trim();
+}
 
 type JournalAccrual = {
   id: number;
@@ -120,7 +132,7 @@ export function groupedRealisasiRows(entries: Entry[]): JournalRow[] {
     }
     if (postingDate > group.postingDate) group.postingDate = postingDate;
     const account = isHandak(item) ? clean(realisasi.kdAkunBiaya) : realisasi.kdAkunBiaya || item.kdAkunBiaya || '';
-    const costCenter = realisasi.costCenter || item.costCenter || '';
+    const costCenter = realisasiJournalCostCenter(realisasi);
     const key = JSON.stringify([account, costCenter]);
     const cost = group.costs.get(key);
     const amount = Math.abs(realisasi.amount);
