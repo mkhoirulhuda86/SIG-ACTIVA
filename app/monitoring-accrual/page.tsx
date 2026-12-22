@@ -7,7 +7,7 @@ import { useSearchParams } from 'next/navigation';
 import { parseReviewScope, accrualReviewKey, accrualNeedsReview } from '@/lib/ui/dashboard-monitoring-review';
 import SettlementPreview from './SettlementPreview';
 import { groupedRealisasiRows, realisasiLineText, realisasiPostingDate, isHandak, isHandakGL, HANDAK_GL_ACCOUNTS, HANDAK_GL_TEXT, handakDetailError, handakAccrualDetails, accrualJournalCostCenter, realisasiJournalCostCenter } from '@/lib/accrual-journal-text';
-import { accrualJournalDetails, costCenterAllocationLabel, MAX_COST_CENTERS, parseAllocationDraft, percentageBasisPoints, type CostCenterAllocation, type CostCenterAllocationDraft } from '@/lib/accrual-cost-center-allocation';
+import { accrualJournalDetails, selectAccrualJournalPeriod, costCenterAllocationLabel, MAX_COST_CENTERS, parseAllocationDraft, percentageBasisPoints, type CostCenterAllocation, type CostCenterAllocationDraft } from '@/lib/accrual-cost-center-allocation';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Search, Download, Plus, MoreVertical, X, Edit2, Trash2, Upload, ChevronDown, ChevronRight, TrendingDown, Activity, DollarSign, AlertTriangle } from 'lucide-react';
@@ -1206,13 +1206,9 @@ function MonitoringView() {
     // HANDAK is only mapped for company 7000; never export it under company 2000.
     items = items.filter(item => !isHandak(item) || item.companyCode === companyCode);
     try {
-      const resolveFallbackAccrualAmount = (item: Accrual): number => {
-        const totalPeriode = (item.periodes || []).reduce((sum, p) => sum + Math.abs(Number(p.amountAccrual || 0)), 0);
-        if (totalPeriode > 0) return totalPeriode;
-        return getSaldoAwal(item);
-      };
-
       if (jenis === 'accrual') {
+        // One calendar date for both formats; journal only the current month's accrual.
+        const todayAcc = new Date();
         // Download Jurnal Accrual untuk semua item dalam kode akun
         if (format === 'excel') {
           const { ExcelJS: ExcelJSLib } = await loadExcelLibraries();
@@ -1258,21 +1254,11 @@ function MonitoringView() {
             { width: 10 }, { width: 12 }, { width: 12 }, { width: 5 }
           ];
           
-          const bulanMapAcr: Record<string, number> = { 'Jan': 0, 'Feb': 1, 'Mar': 2, 'Apr': 3, 'Mei': 4, 'Jun': 5, 'Jul': 6, 'Agu': 7, 'Sep': 8, 'Okt': 9, 'Nov': 10, 'Des': 11 };
           let currentRow = 3;
           
           items.forEach((item) => {
-            const todayAcc = new Date();
-            const activePeriode = item.periodes?.find(p => {
-              const [bn, ts] = p.bulan.split(' ');
-              return bulanMapAcr[bn] === todayAcc.getMonth() && parseInt(ts) === todayAcc.getFullYear();
-            }) || item.periodes?.filter(p => {
-              const [bn, ts] = p.bulan.split(' ');
-              return new Date(parseInt(ts), bulanMapAcr[bn], 1) <= todayAcc;
-            }).slice(-1)[0] || item.periodes?.[0];
-            const periodAmount = activePeriode ? Math.abs(activePeriode.amountAccrual) : 0;
-            // Fallback ke saldoAwal untuk item import (amountAccrual = 0 tapi saldoAwal terisi)
-            const effectiveAmount = isHandak(item) ? periodAmount : periodAmount > 0 ? periodAmount : resolveFallbackAccrualAmount(item);
+            const activePeriode = selectAccrualJournalPeriod(item.periodes, todayAcc);
+            const effectiveAmount = activePeriode ? Math.abs(activePeriode.amountAccrual) : 0;
             if (effectiveAmount > 0) {
               const docDate = `${todayAcc.getFullYear()}${String(todayAcc.getMonth() + 1).padStart(2, '0')}${String(todayAcc.getDate()).padStart(2, '0')}`;
               const mmyy = `${String(todayAcc.getMonth() + 1).padStart(2, '0')}${String(todayAcc.getFullYear()).slice(-2)}`;
@@ -1356,20 +1342,10 @@ function MonitoringView() {
         } else {
           // Format TXT
           const rows: string[][] = [];
-          const bulanMapAcrTxt: Record<string, number> = { 'Jan': 0, 'Feb': 1, 'Mar': 2, 'Apr': 3, 'Mei': 4, 'Jun': 5, 'Jul': 6, 'Agu': 7, 'Sep': 8, 'Okt': 9, 'Nov': 10, 'Des': 11 };
           
           items.forEach((item) => {
-            const todayAcc = new Date();
-            const activePeriodeTxt = item.periodes?.find(p => {
-              const [bn, ts] = p.bulan.split(' ');
-              return bulanMapAcrTxt[bn] === todayAcc.getMonth() && parseInt(ts) === todayAcc.getFullYear();
-            }) || item.periodes?.filter(p => {
-              const [bn, ts] = p.bulan.split(' ');
-              return new Date(parseInt(ts), bulanMapAcrTxt[bn], 1) <= todayAcc;
-            }).slice(-1)[0] || item.periodes?.[0];
-            const periodAmountTxt = activePeriodeTxt ? Math.abs(activePeriodeTxt.amountAccrual) : 0;
-            // Fallback ke saldoAwal untuk item import (amountAccrual = 0 tapi saldoAwal terisi)
-            const effectiveAmountTxt = isHandak(item) ? periodAmountTxt : periodAmountTxt > 0 ? periodAmountTxt : resolveFallbackAccrualAmount(item);
+            const activePeriodeTxt = selectAccrualJournalPeriod(item.periodes, todayAcc);
+            const effectiveAmountTxt = activePeriodeTxt ? Math.abs(activePeriodeTxt.amountAccrual) : 0;
             if (effectiveAmountTxt > 0) {
               const docDate = `${todayAcc.getFullYear()}${String(todayAcc.getMonth() + 1).padStart(2, '0')}${String(todayAcc.getDate()).padStart(2, '0')}`;
               const mmyy = `${String(todayAcc.getMonth() + 1).padStart(2, '0')}${String(todayAcc.getFullYear()).slice(-2)}`;
@@ -1651,6 +1627,10 @@ function MonitoringView() {
 
   // Download Jurnal SAP TXT per Periode
   const handleDownloadJurnalSAPPerPeriodeTxt = (item: Accrual, periode: AccrualPeriode, headerText = '', lineText = '') => {
+    if (!Number.isFinite(periode.amountAccrual) || periode.amountAccrual === 0) {
+      toast.info('Tidak ada nilai accrual yang bisa dijurnal pada periode ini.');
+      return;
+    }
     const companyCode = item.companyCode || '2000';
     
     if (!item.companyCode) {
@@ -1780,6 +1760,10 @@ function MonitoringView() {
 
   // Download Jurnal SAP per Periode
   const handleDownloadJurnalSAPPerPeriode = async (item: Accrual, periode: AccrualPeriode, headerText = '', lineText = '') => {
+    if (!Number.isFinite(periode.amountAccrual) || periode.amountAccrual === 0) {
+      toast.info('Tidak ada nilai accrual yang bisa dijurnal pada periode ini.');
+      return;
+    }
     try {
       const { ExcelJS: ExcelJSLib } = await loadExcelLibraries();
       const companyCode = item.companyCode || '2000';
