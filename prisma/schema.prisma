@@ -1218,6 +1218,7 @@ model Accrual {
   totalAmount   Float // Total amount keseluruhan (bisa 0; total accrual = sum periodes.amountAccrual)
   saldoAwal     Float? // Saldo awal dari import (saldo akhir/outstanding), fixed
   costCenter    String?
+  costCenterAllocations Json @default("[]") // Master CC percentages in integer basis points
   startDate     DateTime // Tanggal mulai periode pertama
   jumlahPeriode Int // Berapa bulan/periode
   pembagianType String   @default("otomatis") // "otomatis" atau "manual"
