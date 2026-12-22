@@ -49,12 +49,15 @@ export function SettlementHistoryNote({result,preparedOrderCount}:{result:Outcom
  }
  return <span>{label[result.status]||'Periksa status SAP'}</span>;
 }
-export function SettlementOrderDetails({summary,testRunLabel='Test Run'}:{summary:SettlementOrderSummary;testRunLabel?:string}){
-  const accounts=new Map((summary.errorAccounts??[]).map(row=>[row.order,row.glAccounts]));
-  const rows=[
-    ...summary.skippedTestOrders.map(id=>({id,phase:testRunLabel})),
-    ...summary.failedPostingOrders.map(id=>({id,phase:'Posting'})),
-  ];
+export function SettlementOrderDetails({summary,followUp}:{summary:SettlementOrderSummary;followUp?:SettlementFollowUp}){
+  const makeRows=(source:SettlementOrderSummary,testRunLabel:string)=>{
+    const accounts=new Map((source.errorAccounts??[]).map(row=>[row.order,row.glAccounts]));
+    return [
+      ...source.skippedTestOrders.map(id=>({id,phase:testRunLabel,gl:accounts.get(id)})),
+      ...source.failedPostingOrders.map(id=>({id,phase:'Posting',gl:accounts.get(id)})),
+    ];
+  };
+  const rows=[...makeRows(summary,'Test Run'),...(followUp?makeRows(followUp.testSummary,'Test Run lanjutan'):[])];
   if(rows.length===0)return <p>Tidak ada order eror yang teridentifikasi.</p>;
   return <div className="max-h-80 overflow-auto rounded border border-slate-200" tabIndex={0} aria-label="Daftar order eror">
     <table className="w-full text-left text-sm">
@@ -65,9 +68,8 @@ export function SettlementOrderDetails({summary,testRunLabel='Test Run'}:{summar
         <th scope="col" className="px-3 py-2">GL akun eror</th>
       </tr></thead>
       <tbody className="divide-y divide-slate-100">
-        {rows.map(({id,phase})=>{
-          const gl=accounts.get(id);
-          return <tr key={id}>
+        {rows.map(({id,phase,gl})=>{
+          return <tr key={`${id}:${phase}`}>
             <th scope="row" className="whitespace-nowrap px-3 py-2 font-mono font-normal">{id}</th>
             <td className="px-3 py-2">{phase}</td>
             <td className="break-words px-3 py-2">{gl?.length?gl.join(', '):'Belum terbaca'}</td>
@@ -131,18 +133,6 @@ export function readSettlementFollowUp(value:unknown, originalCandidates:number,
     testSummary:{candidateCount:annotated.candidateCount,successfulCount:null,skippedTestOrders:Array.from(orders),
       failedPostingOrders:[],unresolvedCount:null,errorAccounts},
   };
-}
-
-export function SettlementFollowUpDetails({followUp}:{followUp:SettlementFollowUp}){
-  return <section aria-label="Test Run lanjutan" className="space-y-2">
-    <h5 className="font-semibold">Test Run lanjutan</h5>
-    <p className="text-sm">{followUp.approvedSuccessCount===null?'Jumlah berhasil pada posting asli belum terverifikasi.':
-      `${followUp.approvedSuccessCount} berhasil berdasarkan rekonsiliasi KOC4 (bukan bukti dokumen posting).`} Hasil Test Run lanjutan bukan eror posting asli.</p>
-    <p className="text-sm">{followUp.notInLatestKoc4Count} order tidak lagi muncul di KOC4 terbaru ({when(followUp.latestKoc4ObservedAt)}); ini bukan jumlah berhasil posting.</p>
-    <p className="text-sm">{followUp.testSummary.candidateCount} order diuji setelah posting asli ({when(followUp.observedAt)}).</p>
-    {followUp.sapMessages.length>0&&<p className="text-sm">Pesan SAP: {followUp.sapMessages.join('; ')}</p>}
-    <SettlementOrderDetails summary={followUp.testSummary} testRunLabel="Test Run lanjutan"/>
-  </section>;
 }
 
 function SettlementSelectiveNote({result}:{result:Outcome}){
@@ -292,10 +282,7 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
           <p className="text-sm text-slate-600">Company {errorDetails.company} · Periode {String(errorDetails.period).padStart(2,'0')}/{errorDetails.year}</p></div>
         <button type="button" className="min-h-11 rounded border px-3 text-sm" onClick={()=>errorDialog.current?.close()}>Tutup</button>
       </div>
-      {exceptionCount(errorDetails.summary)>0&&<section aria-label="Order eror dari job asli" className="mb-4">
-        <SettlementOrderDetails summary={errorDetails.summary}/>
-      </section>}
-      {errorDetails.followUp&&<SettlementFollowUpDetails followUp={errorDetails.followUp}/>}
+      <SettlementOrderDetails summary={errorDetails.summary} followUp={errorDetails.followUp}/>
     </>}
   </dialog>
   <dialog ref={reviewDialog} aria-labelledby="settlement-posting-review-title" className="m-auto w-[min(28rem,calc(100vw-2rem))] rounded-xl border border-slate-200 bg-white p-5 text-sm shadow-xl backdrop:bg-slate-900/40"
@@ -378,7 +365,6 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
                         errorStatusButton.current=event.currentTarget;
                         setErrorDetails({summary,followUp:followUp??undefined,company:j.company,period:j.period,year:j.year});
                       }}><SettlementHistoryNote result={j.result} preparedOrderCount={j.preparedOrderCount}/>
-                        {followUp&&<span className="block">{exceptionCount(followUp.testSummary)} eror Test Run lanjutan</span>}
                       </button>
                   : <span className={statusClass(j.result)}><SettlementHistoryNote result={j.result} preparedOrderCount={j.preparedOrderCount}/></span>
                 : <span className={'rounded-full px-2 py-1 font-medium '+(j.status==='UNVERIFIED'?'bg-amber-100 text-amber-900':j.status==='DONE'?'bg-emerald-50 text-emerald-900':'bg-slate-100 text-slate-800')}>{label[j.status]||j.status}</span>}
@@ -386,9 +372,9 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
             <td className="px-3 py-2">{j.source==='SCHEDULE'?'Jadwal':j.source==='MANUAL'?'Manual':'–'}</td>
             <td className="px-3 py-2">{when(j.createdAt)}</td>
             <td className="break-words px-3 py-2">
-              {followUp ? <span>{followUp.approvedSuccessCount===null
-                 ? `${followUp.notInLatestKoc4Count} order tidak lagi muncul di KOC4 terbaru, bukan jumlah berhasil posting.`
-                 : `${followUp.approvedSuccessCount} berhasil berdasarkan rekonsiliasi KOC4 (bukan bukti dokumen posting).`}</span> :
+              {followUp ? <span title={followUp.approvedSuccessCount===null
+                 ? 'Jumlah berhasil posting belum terverifikasi.'
+                 : 'Jumlah berhasil berdasarkan rekonsiliasi KOC4, bukan bukti dokumen posting.'}>{followUp.approvedSuccessCount===null?'Perlu verifikasi':'Rekonsiliasi KOC4'}</span> :
                  j.result?.orderSummary ? <SettlementSelectiveNote result={j.result}/> :
                  j.result ? (outcomeInStatus(j.result)?'–':<SettlementHistoryNote result={j.result}/>) :
                 j.status==='QUEUED'?'Menunggu Desktop Agent':j.status==='RUNNING'?'Menyiapkan order SAP':j.status==='POSTING'?'Menunggu hasil SAP':j.status==='UNVERIFIED'?'Cek log SAP sebelum melanjutkan':'–'}
