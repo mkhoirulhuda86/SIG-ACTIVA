@@ -101,6 +101,12 @@ export async function middleware(request: NextRequest) {
 
   // OTA uses a shared default-off exact machine path. Handlers independently
   // deny all traffic until a reviewed store is bound and the single paired device authenticates.
+  if (pathname === '/api/desktop-agent/ota/bootstrap') {
+    const profile = otaProfile(process.env);
+    const allowed = profile?.fleet === true && profile.channel === 'production' && profile.origin === request.nextUrl.origin && method === 'GET';
+    return applySecurityHeaders(allowed ? NextResponse.next() :
+      NextResponse.json({error:'OTA Production belum tersedia.'},{status:404,headers:{'Cache-Control':'private, no-store'}}));
+  }
   if (pathname === '/api/desktop-agent/ota' || pathname === '/api/desktop-agent/ota/artifact' || pathname === '/api/desktop-agent/ota/enroll') {
     const profile = otaProfile(process.env);
     const allowed = profile?.origin === request.nextUrl.origin && method === 'POST';
