@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 import re
 import time
-from settlement_test_adapter import Sap, Hold, JobTrace, validate, require, write_once, classify_basic_list, COMPANIES, verify_saved
+from settlement_test_adapter import Sap, Hold, JobTrace, validate, require, write_once, classify_basic_list, basic_list_flags, COMPANIES, verify_saved
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
@@ -109,8 +109,11 @@ def user_area_message_rows(tree, scope, *, expected_errors, expected_termination
             rows[y][x] = item
     def label(item):
         return str(item.get("Text") or item.get("DisplayedText") or "").strip()
-    require(any(label(row.get(1, {})) == "Typ" and label(row.get(5, {})) == "Message text"
-                for row in rows.values()), "KO8G_MESSAGE_HEADER_UNVERIFIED")
+    # The header is needed to attribute error rows, not to prove an explicit
+    # zero-error/zero-termination counter on the verified message dialog.
+    if expected_errors:
+        require(any(label(row.get(1, {})) == "Typ" and label(row.get(5, {})) == "Message text"
+                    for row in rows.values()), "KO8G_MESSAGE_HEADER_UNVERIFIED")
     sender = None
     errors = []
     for y in sorted(rows):
@@ -359,7 +362,7 @@ def try_open_basic_messages(sap, tree):
     return sap.s.Children.Count == 2
 
 
-def return_test_selection(sap):
+def return_test_selection(sap, *, modal_error_count=None):
     if sap.s.Children.Count == 2:
         require(str(sap.check(2).Program) == "SAPMSSY0"
                 and sap.f("wnd[1]").Text == MESSAGE_WINDOW, "KO8G_TEST_EXIT_DIALOG_UNVERIFIED")
@@ -370,6 +373,10 @@ def return_test_selection(sap):
     i = sap.check()
     if str(i.Program) == "SAPLOBJ1_PROCESSING_LOG":
         require("basic list" in str(sap.f("wnd[0]").Text).lower(),"KO8G_TEST_RESULT_UNVERIFIED")
+        if modal_error_count is not None:
+            clean, error = basic_list_flags(status_snapshot(sap,"wnd[0]"))
+            require(not (clean and error or clean and modal_error_count>0 or error and modal_error_count==0),
+                    "KO8G_TEST_RESULT_CONFLICT")
         back = sap.f("wnd[0]/tbar[0]/btn[3]")
         require(str(back.Tooltip).strip().lower().startswith("back"),"KO8G_TEST_RETURN_UNVERIFIED")
         back.Press()
@@ -389,10 +396,14 @@ def run_test_pass(sap, work, orders, scope, attempt):
     execute.Press()
     wait_ready(sap, "TEST_RESULT")
     target = {int(o) for o in orders}
+    modal_count = None
     if sap.s.Children.Count == 2:
+        # This specific SAP messages dialog has explicit error and termination
+        # counters. read_classic_messages reconciles all red rows to its counter.
+        # A verified zero/zero is a valid result, unlike an unknown or empty modal.
         errors = read_classic_messages(sap, work,f"ko8g-test-messages-{attempt}.private.json",target)
-        # Zero observed errors on a modal is not affirmative proof of a passed Test Run.
-        require(bool(errors), "KO8G_TEST_OUTCOME_UNVERIFIED")
+        modal_count = len(errors)
+        source = "MESSAGE_COUNTERS"
     else:
         i = sap.check()
         if str(i.Program) != "SAPLOBJ1_PROCESSING_LOG" or "basic list" not in sap.f("wnd[0]").Text.lower():
@@ -401,18 +412,29 @@ def run_test_pass(sap, work, orders, scope, attempt):
                 write_once(work/f"ko8g-test-status-{attempt}.private.json",
                            {"type":str(sb.MessageType),"id":str(sb.MessageId),
                             "number":str(sb.MessageNumber),"message":str(sb.Text)})
-            raise Hold("KO8G_TEST_OUTCOME_UNVERIFIED")
+            # A status bar alone (even success type) does not establish the
+            # outcome for an entire multi-order run. Keep the exact evidence.
+            raise Hold("KO8G_TEST_STATUSBAR_OR_SCREEN_UNRECOGNIZED")
         tree = status_snapshot(sap, "wnd[0]")
         write_once(work/f"ko8g-test-basic-{attempt}.private.json", tree)
-        result = classify_basic_list(tree)
-        if result == "TEST_PASSED":
+        clean, error = basic_list_flags(tree)
+        require(not (clean and error),"KO8G_TEST_RESULT_CONFLICT")
+        if clean:
             errors = []
+            source = "BASIC_LIST_NO_ERRORS"
         else:
-            require(result == "TEST_EXCEPTION" and try_open_basic_messages(sap,tree),
-                    "KO8G_TEST_OUTCOME_UNVERIFIED")
+            # The result page is independently identified; a wording change
+            # must not block a readable SAP message list. No generic popups
+            # or zero observed rows qualify without its explicit counters.
+            require(try_open_basic_messages(sap,tree),"KO8G_TEST_MESSAGE_LIST_UNAVAILABLE")
             errors = read_classic_messages(sap,work,f"ko8g-test-messages-{attempt}.private.json",target)
-            require(bool(errors),"KO8G_TEST_OUTCOME_UNVERIFIED")
-    return_test_selection(sap)
+            require(not error or bool(errors),"KO8G_TEST_RESULT_CONFLICT")
+            modal_count = len(errors)
+            source = "BASIC_LIST_MESSAGE_COUNTERS"
+    return_test_selection(sap,modal_error_count=modal_count)
+    write_once(work/f"ko8g-test-outcome-{attempt}.private.json",
+               {"source":source,"candidateCount":len(target),"errorMessages":len(errors),
+                "errorOrders":len({int(r["order"]) for r in errors})})
     return errors
 
 
