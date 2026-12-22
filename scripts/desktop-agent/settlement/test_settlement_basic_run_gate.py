@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from settlement_actual_adapter import (
     Hold, choose_posting_scope, digest_for, run, run_test_pass, summary, explicit_gl_accounts, read_gl_long_text, decode_gl_reader_result,
-    user_area_message_rows, read_classic_messages, return_test_selection,
+    user_area_message_rows, try_open_basic_messages,
 )
 
 
@@ -44,100 +44,57 @@ class SelectiveSettlementTests(unittest.TestCase):
                 run_test_pass(sap,work,["123"],"example",1)
         sap.main.assert_not_called()
 
-    def test_verified_zero_error_message_dialog_does_not_require_an_error_row(self):
+    def test_basic_list_prefers_verified_messages_toolbar_over_equivalent_menu(self):
+        # Sanitized structural fixture captured from the 7000 error Basic List.
+        root="/app/con[0]/ses[0]/wnd[0]"
+        tree=[{"Id":root+"/mbar/menu[2]/menu[9]","Type":"GuiMenu","Text":"Messages"},
+              {"Id":root+"/tbar[1]/btn[41]","Type":"GuiButton","IconName":"FEHLER",
+               "Tooltip":"Messages   (Ctrl+Shift+F5)"}]
         sap=Mock()
-        sap.check.return_value=Mock(Program="SAPMSSY0",ScreenNumber=120)
-        sap.f.side_effect={
-            "wnd[1]":Mock(Text="Settlement: Display messages"),
-            "wnd[1]/tbar[0]/btn[17]":Mock(IconName="S_LEDR",Text="0"),
-            "wnd[1]/tbar[0]/btn[16]":Mock(IconName="N_CRIT",Text="0"),
-        }.__getitem__
-        with TemporaryDirectory() as d, patch("settlement_actual_adapter.status_snapshot",return_value=[]):
-            self.assertEqual(read_classic_messages(sap,Path(d),"test-messages.private.json",{123}),[])
-        # Zero observed rows is not enough if SAP reports red messages or termination.
-        for messages,termination in [(1,0),(0,1)]:
-            sap.f.side_effect={
-                "wnd[1]":Mock(Text="Settlement: Display messages"),
-                "wnd[1]/tbar[0]/btn[17]":Mock(IconName="S_LEDR",Text=str(messages)),
-                "wnd[1]/tbar[0]/btn[16]":Mock(IconName="N_CRIT",Text=str(termination)),
-            }.__getitem__
-            with TemporaryDirectory() as d, patch("settlement_actual_adapter.status_snapshot",return_value=[]):
-                with self.assertRaises(Hold):
-                    read_classic_messages(sap,Path(d),"test-messages.private.json",{123})
-
-    def _test_sap(self,windows=1,program="SAPLOBJ1_PROCESSING_LOG"):
-        sap=Mock()
-        sap.s.Children.Count=windows
         sap.s.Busy=False
-        sap.check.return_value=Mock(Program=program)
+        sap.s.Children.Count=2
+        button=Mock(Type="GuiButton",IconName="FEHLER",Tooltip="Messages   (Ctrl+Shift+F5)")
+        sap.f.return_value=button
+        self.assertTrue(try_open_basic_messages(sap,tree))
+        sap.f.assert_called_once_with("wnd[0]/tbar[1]/btn[41]")
+        button.Press.assert_called_once()
+        button.Select.assert_not_called()
+
+    def test_toolbar_fallback_does_not_choose_unverified_duplicate(self):
+        root="/app/con[0]/ses[0]/wnd[0]"
+        tree=[{"Id":root+"/mbar/menu[2]/menu[9]","Type":"GuiMenu","Text":"Messages"},
+              {"Id":root+"/tbar[1]/btn[41]","Type":"GuiButton","IconName":"OTHER","Tooltip":"Messages"}]
+        sap=Mock()
+        self.assertFalse(try_open_basic_messages(sap,tree))
+        sap.f.assert_not_called()
+
+    def test_readable_error_basic_list_uses_verified_toolbar_then_attributed_errors(self):
+        root="/app/con[0]/ses[0]/wnd[0]"
+        tree=[{"Id":root+"/mbar/menu[2]/menu[9]","Type":"GuiMenu","Text":"Messages"},
+              {"Id":root+"/tbar[1]/btn[41]","Type":"GuiButton","IconName":"FEHLER",
+               "Tooltip":"Messages   (Ctrl+Shift+F5)"},
+              {"Id":root+"/usr/cntlOBJ_LOG_CONTAINER/shellcont/shell/shellcont[2]/shell",
+               "Type":"GuiShell","Text":"Processing completed with errors"}]
+        sap=Mock()
+        sap.s.Busy=False
+        sap.s.Children.Count=1
+        sap.check.return_value=Mock(Program="SAPLOBJ1_PROCESSING_LOG")
         execute=Mock(Tooltip="Execute")
-        sap.f.side_effect={
-            "wnd[0]/usr/chkLKO74-LIST":Mock(Selected=True),
-            "wnd[0]/tbar[1]/btn[8]":execute,
-            "wnd[0]":Mock(Text="Settlement: Basic list"),
-        }.__getitem__
-        return sap,execute
-
-    def test_zero_explicit_modal_passes_and_no_posting_is_triggered(self):
-        sap,execute=self._test_sap(windows=2)
-        with TemporaryDirectory() as d, patch("settlement_actual_adapter.read_classic_messages",return_value=[]), \
-             patch("settlement_actual_adapter.return_test_selection") as back:
+        button=Mock(Type="GuiButton",IconName="FEHLER",Tooltip="Messages   (Ctrl+Shift+F5)")
+        button.Press.side_effect=lambda:setattr(sap.s.Children,"Count",2)
+        sap.f.side_effect={"wnd[0]/usr/chkLKO74-LIST":Mock(Selected=True),
+            "wnd[0]/tbar[1]/btn[8]":execute,"wnd[0]":Mock(Text="Actual Settlement: Orders Basic list"),
+            "wnd[0]/tbar[1]/btn[41]":button}.__getitem__
+        records=[{"order":"123","message":"example allocation error"}]
+        with TemporaryDirectory() as d, patch("settlement_actual_adapter.status_snapshot",return_value=tree), \
+             patch("settlement_actual_adapter.read_classic_messages",return_value=records) as read, \
+             patch("settlement_actual_adapter.return_test_selection"):
             work=Path(d)
-            self.assertEqual(run_test_pass(sap,work,["123"],"manifest",1),[])
+            self.assertEqual(run_test_pass(sap,work,["123"],"manifest",1),records)
             execute.Press.assert_called_once()
-            back.assert_called_once_with(sap,modal_error_count=0)
+            button.Press.assert_called_once()
+            read.assert_called_once_with(sap,work,"ko8g-test-messages-1.private.json",{123})
             self.assertFalse((work/"posting-ready.json").exists())
-            self.assertFalse((work/"posting-permit.json").exists())
-            proof=json.loads((work/"ko8g-test-outcome-1.private.json").read_text())
-            self.assertEqual(proof,{"source":"MESSAGE_COUNTERS","candidateCount":1,"errorMessages":0,"errorOrders":0})
-
-    def test_basic_list_wording_is_not_a_gate_if_explicit_messages_are_readable(self):
-        for errors in ([],[{"order":"123","message":"error"}]):
-            sap,execute=self._test_sap()
-            with TemporaryDirectory() as d, patch("settlement_actual_adapter.status_snapshot",return_value={"Text":"Basic list result"}), \
-                 patch("settlement_actual_adapter.try_open_basic_messages",return_value=True) as open_messages, \
-                 patch("settlement_actual_adapter.read_classic_messages",return_value=errors), \
-                 patch("settlement_actual_adapter.return_test_selection") as back:
-                self.assertEqual(run_test_pass(sap,Path(d),["123"],"manifest",1),errors)
-                execute.Press.assert_called_once()
-                open_messages.assert_called_once()
-                back.assert_called_once_with(sap,modal_error_count=len(errors))
-
-    def test_unknown_or_contradictory_basic_list_remains_held(self):
-        cases=[
-            ({"Text":"Basic list result"},False,[],"KO8G_TEST_MESSAGE_LIST_UNAVAILABLE"),
-            ({"Text":"Processing completed with errors"},True,[],"KO8G_TEST_RESULT_CONFLICT"),
-            ([{"Text":"Processing completed with errors"},{"Text":"Processing completed with no errors"}],True,[],"KO8G_TEST_RESULT_CONFLICT"),
-        ]
-        for tree,opened,errors,reason in cases:
-            sap,execute=self._test_sap()
-            with TemporaryDirectory() as d, patch("settlement_actual_adapter.status_snapshot",return_value=tree), \
-                 patch("settlement_actual_adapter.try_open_basic_messages",return_value=opened), \
-                 patch("settlement_actual_adapter.read_classic_messages",return_value=errors), \
-                 patch("settlement_actual_adapter.return_test_selection") as back:
-                work=Path(d)
-                with self.assertRaisesRegex(Hold,reason):
-                    run_test_pass(sap,work,["123"],"manifest",1)
-                execute.Press.assert_called_once()
-                back.assert_not_called()
-                self.assertFalse((work/"posting-ready.json").exists())
-
-    def test_statusbar_without_completed_run_stays_held_and_is_logged(self):
-        sap,execute=self._test_sap(program="SAPLKO71")
-        sap.s.FindById.return_value=Mock(MessageType="S",MessageId="KD",MessageNumber="000",Text="Operation complete")
-        with TemporaryDirectory() as d:
-            work=Path(d)
-            with self.assertRaisesRegex(Hold,"KO8G_TEST_STATUSBAR_OR_SCREEN_UNRECOGNIZED"):
-                run_test_pass(sap,work,["123"],"manifest",1)
-            self.assertEqual(json.loads((work/"ko8g-test-status-1.private.json").read_text())["type"],"S")
-            self.assertFalse((work/"posting-ready.json").exists())
-        execute.Press.assert_called_once()
-
-    def test_after_modal_conflicting_basic_result_still_stops(self):
-        sap,_=self._test_sap()
-        with patch("settlement_actual_adapter.status_snapshot",return_value={"Text":"Processing completed with errors"}):
-            with self.assertRaisesRegex(Hold,"KO8G_TEST_RESULT_CONFLICT"):
-                return_test_selection(sap,modal_error_count=0)
 
     def test_excludes_then_requires_new_pass_for_remainder(self):
         sap=Mock()

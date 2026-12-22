@@ -140,7 +140,7 @@ def verify_saved(before, after, expected, company, *, allow_company_change=False
         raise Hold("PM_SI_OTHER_CRITERIA_CHANGED")
 
 
-def basic_list_flags(tree):
+def classify_basic_list(tree):
     # Read only explicit Basic List status labels. A generic window title is not success.
     messages = []
     def scan(node):
@@ -158,11 +158,6 @@ def basic_list_flags(tree):
     errors = any(
         ("processing completed with errors" in v or "completed with error" in v)
         and "no errors" not in v for v in messages)
-    return clean, errors
-
-
-def classify_basic_list(tree):
-    clean, errors = basic_list_flags(tree)
     return "TEST_PASSED" if clean and not errors else ("TEST_EXCEPTION" if errors and not clean else "TEST_UNVERIFIED")
 
 
