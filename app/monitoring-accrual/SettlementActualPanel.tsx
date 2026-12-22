@@ -34,7 +34,11 @@ export function SettlementHistoryNote({result,preparedOrderCount}:{result:Outcom
  const count=settlementSuccessCount(result,preparedOrderCount);
  if(result.orderSummary){
    const summary=result.orderSummary;
-   const errors=exceptionCount(summary);
+   const followUp=result.status==='ACTUAL_EXCEPTION'
+     ? readSettlementFollowUp(result.followUpTest,summary.candidateCount,summary.successfulCount) : null;
+   const errors=typeof followUp?.approvedSuccessCount==='number'
+     ? new Set([...summary.skippedTestOrders,...summary.failedPostingOrders,...followUp.testSummary.skippedTestOrders]).size
+     : exceptionCount(summary);
    const errorsLabel=errors===0&&result.status==='ACTUAL_EXCEPTION'?'eror belum teridentifikasi':`${errors} eror`;
    return <span>{`${summary.candidateCount} order • ${count===null?'jumlah berhasil belum terbaca':`${count} berhasil`} • ${errorsLabel}`}</span>;
  }
@@ -76,10 +80,10 @@ export function SettlementOrderDetails({summary,testRunLabel='Test Run'}:{summar
 
 type SettlementFollowUp={
   observedAt:string;latestKoc4ObservedAt:string;notInLatestKoc4Count:number;
-  testSummary:SettlementOrderSummary;sapMessages:string[];
+  testSummary:SettlementOrderSummary;sapMessages:string[];approvedSuccessCount:number|null;
 };
 
-export function readSettlementFollowUp(value:unknown, originalCandidates:number):SettlementFollowUp|null{
+export function readSettlementFollowUp(value:unknown, originalCandidates:number, originalSuccessCount:number|null=null):SettlementFollowUp|null{
   const asRecord=(v:unknown)=>v!==null&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:null;
   const annotated=asRecord(value);
   const boundedCount=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=originalCandidates;
@@ -88,6 +92,12 @@ export function readSettlementFollowUp(value:unknown, originalCandidates:number)
      annotated.originalPostingSuccessVerified!==false||!boundedCount(annotated.candidateCount)||
      !boundedCount(annotated.notInLatestKoc4Count)||!date(annotated.observedAt)||!date(annotated.latestKoc4ObservedAt)||
      !Array.isArray(annotated.errors)||annotated.errors.length<1||annotated.errors.length>Math.min(annotated.candidateCount,500))return null;
+  const hasBasis=annotated.successBasis!==undefined||annotated.userApprovedSuccessCount!==undefined;
+  const approved=hasBasis&&annotated.successBasis==='USER_APPROVED_KOC4_RECONCILIATION'&&
+    boundedCount(annotated.userApprovedSuccessCount)&&annotated.userApprovedSuccessCount===originalSuccessCount&&
+    annotated.userApprovedSuccessCount===annotated.notInLatestKoc4Count&&
+    annotated.userApprovedSuccessCount+annotated.candidateCount===originalCandidates;
+  if((hasBasis&&!approved)||(originalSuccessCount!==null&&!approved))return null;
   const orders=new Set<string>();
   const sapMessages=new Set<string>();
   const errorAccounts:NonNullable<SettlementOrderSummary['errorAccounts']>=[];
@@ -117,6 +127,7 @@ export function readSettlementFollowUp(value:unknown, originalCandidates:number)
   return {
     observedAt:annotated.observedAt,latestKoc4ObservedAt:annotated.latestKoc4ObservedAt,
     notInLatestKoc4Count:annotated.notInLatestKoc4Count,sapMessages:[...sapMessages],
+    approvedSuccessCount:approved?originalSuccessCount:null,
     testSummary:{candidateCount:annotated.candidateCount,successfulCount:null,skippedTestOrders:[...orders],
       failedPostingOrders:[],unresolvedCount:null,errorAccounts},
   };
@@ -125,7 +136,8 @@ export function readSettlementFollowUp(value:unknown, originalCandidates:number)
 export function SettlementFollowUpDetails({followUp}:{followUp:SettlementFollowUp}){
   return <section aria-label="Test Run lanjutan" className="space-y-2">
     <h5 className="font-semibold">Test Run lanjutan</h5>
-    <p className="text-sm">Jumlah berhasil pada posting asli belum terverifikasi. Hasil ini bukan eror posting asli.</p>
+    <p className="text-sm">{followUp.approvedSuccessCount===null?'Jumlah berhasil pada posting asli belum terverifikasi.':
+      `${followUp.approvedSuccessCount} berhasil berdasarkan rekonsiliasi KOC4 (bukan bukti dokumen posting).`} Hasil Test Run lanjutan bukan eror posting asli.</p>
     <p className="text-sm">{followUp.notInLatestKoc4Count} order tidak lagi muncul di KOC4 terbaru ({when(followUp.latestKoc4ObservedAt)}); ini bukan jumlah berhasil posting.</p>
     <p className="text-sm">{followUp.testSummary.candidateCount} order diuji setelah posting asli ({when(followUp.observedAt)}).</p>
     {followUp.sapMessages.length>0&&<p className="text-sm">Pesan SAP: {followUp.sapMessages.join('; ')}</p>}
@@ -349,8 +361,8 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
         <tbody className="divide-y divide-slate-100">
           {pageJobs.map(j=>{
             const device=data.devices.find(candidate=>candidate.id===j.deviceId);
-            const followUp=j.result?.status==='ACTUAL_EXCEPTION'&&j.result.orderSummary?.successfulCount===null
-              ? readSettlementFollowUp(j.result.followUpTest,j.result.orderSummary.candidateCount) : null;
+            const followUp=j.result?.status==='ACTUAL_EXCEPTION'&&j.result.orderSummary
+              ? readSettlementFollowUp(j.result.followUpTest,j.result.orderSummary.candidateCount,j.result.orderSummary.successfulCount) : null;
             return <tr key={j.id}>
             <td className="whitespace-nowrap px-3 py-2 font-medium">{String(j.period).padStart(2,'0')}/{j.year}</td>
             <td className="px-3 py-2">{j.company}</td>
@@ -374,7 +386,9 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
             <td className="px-3 py-2">{j.source==='SCHEDULE'?'Jadwal':j.source==='MANUAL'?'Manual':'–'}</td>
             <td className="px-3 py-2">{when(j.createdAt)}</td>
             <td className="break-words px-3 py-2">
-              {followUp ? <span>{followUp.notInLatestKoc4Count} order tidak lagi muncul di KOC4 terbaru, bukan jumlah berhasil posting.</span> :
+              {followUp ? <span>{followUp.approvedSuccessCount===null
+                 ? `${followUp.notInLatestKoc4Count} order tidak lagi muncul di KOC4 terbaru, bukan jumlah berhasil posting.`
+                 : `${followUp.approvedSuccessCount} berhasil berdasarkan rekonsiliasi KOC4 (bukan bukti dokumen posting).`}</span> :
                  j.result?.orderSummary ? <SettlementSelectiveNote result={j.result}/> :
                  j.result ? (outcomeInStatus(j.result)?'–':<SettlementHistoryNote result={j.result}/>) :
                 j.status==='QUEUED'?'Menunggu Desktop Agent':j.status==='RUNNING'?'Menyiapkan order SAP':j.status==='POSTING'?'Menunggu hasil SAP':j.status==='UNVERIFIED'?'Cek log SAP sebelum melanjutkan':'–'}
