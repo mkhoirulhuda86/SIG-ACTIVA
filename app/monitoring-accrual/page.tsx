@@ -7,6 +7,7 @@ import { useSearchParams } from 'next/navigation';
 import { parseReviewScope, accrualReviewKey, accrualNeedsReview } from '@/lib/ui/dashboard-monitoring-review';
 import SettlementPreview from './SettlementPreview';
 import { groupedRealisasiRows, realisasiLineText, realisasiPostingDate, isHandak, isHandakGL, HANDAK_GL_ACCOUNTS, HANDAK_GL_TEXT, handakDetailError, handakAccrualDetails, accrualJournalCostCenter, realisasiJournalCostCenter } from '@/lib/accrual-journal-text';
+import { accrualJournalDetails, costCenterAllocationLabel, MAX_COST_CENTERS, parseAllocationDraft, percentageBasisPoints, type CostCenterAllocation, type CostCenterAllocationDraft } from '@/lib/accrual-cost-center-allocation';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Search, Download, Plus, MoreVertical, X, Edit2, Trash2, Upload, ChevronDown, ChevronRight, TrendingDown, Activity, DollarSign, AlertTriangle } from 'lucide-react';
@@ -81,6 +82,7 @@ interface Accrual {
   totalAmount: number;
   saldoAwal?: number | null;
   costCenter?: string;
+  costCenterAllocations?: CostCenterAllocation[];
   startDate: string;
   jumlahPeriode: number;
   pembagianType: string;
@@ -100,6 +102,7 @@ interface AccrualFormData {
   totalAmount: string;
   saldoAwal: string;
   costCenter: string;
+  costCenterAllocations: CostCenterAllocationDraft[];
   startDate: string;
   jumlahPeriode: string;
   pembagianType: string;
@@ -308,11 +311,21 @@ function MonitoringView() {
     totalAmount: '',
     saldoAwal: '',
     costCenter: '',
+    costCenterAllocations: [],
     startDate: '',
     jumlahPeriode: '12',
     pembagianType: 'otomatis',
     periodeAmounts: [],
   });
+  const [allocationAttempted, setAllocationAttempted] = useState(false);
+  const allocationTotal = formData.costCenterAllocations.reduce((sum, row) => sum + (percentageBasisPoints(row.percentage) ?? 0), 0);
+  let allocationError = '';
+  if (allocationAttempted) {
+    try { parseAllocationDraft(formData.costCenterAllocations); } catch (error) {
+      allocationError = error instanceof Error ? error.message : 'Periksa pembagian Cost Center.';
+    }
+  }
+  useEffect(() => { if (!showModal) setAllocationAttempted(false); }, [showModal]);
   const [submitting, setSubmitting] = useState(false);
   const [deletingSelected, setDeletingSelected] = useState(false);
   const [showRealisasiModal, setShowRealisasiModal] = useState(false);
@@ -780,7 +793,7 @@ function MonitoringView() {
         case 'Header Text': return item.headerText;
         case 'Klasifikasi': return item.klasifikasi;
         case 'Amount': return numberSearch(Math.abs(item.totalAmount));
-        case 'Cost Center': return item.costCenter;
+        case 'Cost Center': return item.costCenterAllocations?.length ? item.costCenterAllocations.map(row => row.costCenter) : item.costCenter;
         case 'Start Date': return [formatDate(item.startDate), item.startDate];
         case 'Periode': return [item.jumlahPeriode, `${item.jumlahPeriode} bln`];
         case 'Saldo Awal': return numberSearch(totals.saldoAwal);
@@ -1269,7 +1282,7 @@ function MonitoringView() {
               // Kumpulkan rincian dari periode aktif saja
               const allRincian = isHandak(item)
                 ? handakAccrualDetails(item, activePeriode?.costcenters || [], effectiveAmount)
-                : activePeriode?.costcenters || [];
+                : accrualJournalDetails(item, activePeriode?.costcenters || [], effectiveAmount);
               
               if (isHandak(item) && allRincian.length === 0) return;
               if (allRincian.length > 0) {
@@ -1366,7 +1379,7 @@ function MonitoringView() {
               // Kumpulkan rincian dari periode aktif saja
               const allRincian = isHandak(item)
                 ? handakAccrualDetails(item, activePeriodeTxt?.costcenters || [], effectiveAmountTxt)
-                : activePeriodeTxt?.costcenters || [];
+                : accrualJournalDetails(item, activePeriodeTxt?.costcenters || [], effectiveAmountTxt);
               
               if (isHandak(item) && allRincian.length === 0) return;
               if (allRincian.length > 0) {
@@ -1655,7 +1668,7 @@ function MonitoringView() {
     const rows: string[][] = [];
     const rawRincian = periode.costcenters || [];
     if (!checkHandakDetails(item, rawRincian, periode.amountAccrual)) return;
-    const rincian = isHandak(item) ? handakAccrualDetails(item, rawRincian, periode.amountAccrual) : rawRincian;
+    const rincian = isHandak(item) ? handakAccrualDetails(item, rawRincian, periode.amountAccrual) : accrualJournalDetails(item, rawRincian, periode.amountAccrual);
     if (isHandak(item) && rincian.length === 0) { toast.info('Tidak ada accrual HANDAK yang bisa dijurnal pada periode ini.'); return; }
     
     if (rincian.length > 0) {
@@ -1834,7 +1847,7 @@ function MonitoringView() {
       
       const rawRincian = periode.costcenters || [];
       if (!checkHandakDetails(item, rawRincian, periode.amountAccrual)) return;
-      const rincian = isHandak(item) ? handakAccrualDetails(item, rawRincian, periode.amountAccrual) : rawRincian;
+      const rincian = isHandak(item) ? handakAccrualDetails(item, rawRincian, periode.amountAccrual) : accrualJournalDetails(item, rawRincian, periode.amountAccrual);
       if (isHandak(item) && rincian.length === 0) { toast.info('Tidak ada accrual HANDAK yang bisa dijurnal pada periode ini.'); return; }
       if (rincian.length > 0) {
         // Punya rincian: 1 baris KREDIT (kdAkr, sum negatif) + N baris DEBIT per rincian
@@ -2183,10 +2196,8 @@ function MonitoringView() {
     const rows: string[][] = [];
     
     // Calculate total accrual for this specific item
-    const totalAccrual = item.periodes?.reduce((sum, p) => {
-      if (item.pembagianType === 'manual') {
-        return sum + p.amountAccrual;
-      }
+    const eligiblePeriods = (item.periodes || []).filter(p => {
+      if (item.pembagianType === 'manual') return true;
       
       // Untuk otomatis, cek tanggal periode saja
       // Parse bulan periode (format: "Jan 2026")
@@ -2206,11 +2217,9 @@ function MonitoringView() {
       // Akui accrual jika sudah jatuh tempo ATAU jika sudah ada realisasi
       const totalRealisasi = p.totalRealisasi ?? 0;
       const hasRealisasi = totalRealisasi > 0;
-      if (todayDate >= periodeDateOnly || hasRealisasi) {
-        return sum + Math.abs(p.amountAccrual);
-      }
-      return sum;
-    }, 0) || 0;
+      return todayDate >= periodeDateOnly || hasRealisasi;
+    });
+    const totalAccrual = eligiblePeriods.reduce((sum,p) => sum + (item.pembagianType === 'manual' ? p.amountAccrual : Math.abs(p.amountAccrual)), 0);
     
     const absTotalAccrual = totalAccrual;
     if (absTotalAccrual > 0) {
@@ -2219,7 +2228,15 @@ function MonitoringView() {
       const year = todayDoc.getFullYear();
       
       // Entry 1: DEBIT - Kode Akun Biaya (positive amount)
-      rows.push([
+      const masterRows = item.costCenterAllocations?.length
+        ? eligiblePeriods.flatMap(p => accrualJournalDetails(item, p.costcenters || [], p.amountAccrual))
+        : [];
+      const creditAmount = masterRows.length
+        ? masterRows.reduce((sum, detail) => sum + Math.round(Math.abs(detail.amount)), 0)
+        : Math.round(absTotalAccrual);
+      if (masterRows.length) {
+        for (const detail of masterRows) rows.push(['', companyCode, 'SA', docDate, docDate, 'IDR', '', headerText, '', detail.kdAkunBiaya || item.kdAkunBiaya, Math.round(Math.abs(detail.amount)).toString(), lineText, '', accrualJournalCostCenter(item, detail), '', '', '', '', 'G']);
+      } else rows.push([
         '',
         companyCode,
         'SA',
@@ -2253,7 +2270,7 @@ function MonitoringView() {
         headerText,
         '',
         item.kdAkr,
-        (-Math.round(absTotalAccrual)).toString(),
+        (-creditAmount).toString(),
         lineText,
         '',
         '', // Cost center kosong untuk akun accrual
@@ -2469,6 +2486,7 @@ function MonitoringView() {
       totalAmount: Math.abs(item.totalAmount).toString(),
       saldoAwal: item.saldoAwal != null ? String(item.saldoAwal) : '',
       costCenter: item.costCenter || '',
+      costCenterAllocations: (item.costCenterAllocations || []).map(row => ({costCenter: row.costCenter, percentage: String(row.basisPoints / 100)})),
       startDate: item.startDate.split('T')[0],
       jumlahPeriode: item.jumlahPeriode.toString(),
       pembagianType: item.pembagianType,
@@ -2530,6 +2548,14 @@ function MonitoringView() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    let costCenterAllocations: CostCenterAllocation[];
+    try {
+      costCenterAllocations = isHandak(formData) ? [] : parseAllocationDraft(formData.costCenterAllocations);
+    } catch {
+      setAllocationAttempted(true);
+      requestAnimationFrame(() => document.getElementById('master-cc-error')?.focus());
+      return;
+    }
     setSubmitting(true);
 
     try {
@@ -2562,7 +2588,8 @@ function MonitoringView() {
           klasifikasi: formData.klasifikasi || null,
           totalAmount: totalAmountToSend,
           saldoAwal: saldoAwalToSend,
-          costCenter: formData.costCenter || null,
+          costCenter: costCenterAllocations.length ? costCenterAllocations[0].costCenter : formData.costCenter || null,
+          costCenterAllocations,
           startDate: startDateToSend,
           jumlahPeriode: periodeCount,
           pembagianType: formData.pembagianType,
@@ -2589,6 +2616,7 @@ function MonitoringView() {
         totalAmount: '',
         saldoAwal: '',
         costCenter: '',
+        costCenterAllocations: [],
         startDate: '',
         jumlahPeriode: '12',
         pembagianType: 'otomatis',
@@ -3899,7 +3927,7 @@ function MonitoringView() {
                           <td className="px-4 py-3.5 text-right font-semibold text-slate-700 text-xs whitespace-nowrap">
                             {formatCurrency(Math.abs(item.totalAmount))}
                           </td>
-                          <td className="px-4 py-3.5 text-slate-700 text-xs whitespace-nowrap">{item.costCenter || '-'}</td>
+                          <td className="px-4 py-3.5 text-slate-700 text-xs min-w-[130px] max-w-[240px] break-words">{costCenterAllocationLabel(item)}</td>
                           <td className="px-4 py-3.5 text-center text-slate-500 text-xs whitespace-nowrap">
                             {formatDate(item.startDate)}
                           </td>
@@ -4103,6 +4131,7 @@ function MonitoringView() {
                     totalAmount: '',
                     saldoAwal: '',
                     costCenter: '',
+                    costCenterAllocations: [],
                     startDate: '',
                     jumlahPeriode: '12',
                     pembagianType: 'otomatis',
@@ -4276,18 +4305,48 @@ function MonitoringView() {
                   />
                 </div>
 
-                {/* Cost Center */}
-                <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">Cost Center</label>
-                  <input
-                    type="text"
-                    name="costCenter"
-                    value={formData.costCenter}
-                    onChange={handleInputChange}
-                    className="w-full px-4 py-2.5 bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-transparent text-sm transition-all"
-                    placeholder="Masukkan cost center"
-                  />
-                </div>
+                {/* Master Cost Center */}
+                <fieldset className={formData.costCenterAllocations.length && !isHandak(formData) ? 'md:col-span-2 rounded-lg border border-gray-200 bg-white p-3 sm:p-4' : ''}>
+                  <legend className="text-sm font-semibold text-gray-700 mb-2">Cost Center</legend>
+                  {formData.costCenterAllocations.length && !isHandak(formData) ? (
+                    <div className="space-y-3">
+                      <p className="text-xs text-gray-600">Persentase master digunakan pada jurnal accrual jika rincian periode belum diisi. Total wajib 100%.</p>
+                      {formData.costCenterAllocations.map((row, index) => (
+                        <div key={index} className="grid grid-cols-[minmax(0,1fr)_minmax(0,100px)_44px] gap-2 items-end">
+                          <div>
+                            <label htmlFor={`master-cc-${index}`} className="block text-xs font-semibold text-gray-700 mb-1">Cost Center {index + 1} *</label>
+                            <input id={`master-cc-${index}`} value={row.costCenter} maxLength={10} onChange={e => setFormData(prev => ({...prev, costCenterAllocations: prev.costCenterAllocations.map((entry,i) => i === index ? {...entry, costCenter:e.target.value} : entry)}))}
+                              className="w-full min-h-11 px-3 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500" autoComplete="off" />
+                          </div>
+                          <div>
+                            <label htmlFor={`master-percent-${index}`} className="block text-xs font-semibold text-gray-700 mb-1">Alokasi (%) *</label>
+                            <input id={`master-percent-${index}`} inputMode="decimal" value={row.percentage} onChange={e => setFormData(prev => ({...prev, costCenterAllocations: prev.costCenterAllocations.map((entry,i) => i === index ? {...entry, percentage:e.target.value} : entry)}))}
+                              className="w-full min-h-11 px-3 text-sm tabular-nums border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500" placeholder="0" />
+                          </div>
+                          <button type="button" aria-label={`Hapus Cost Center ${index + 1}`} onClick={() => setFormData(prev => {
+                            const remaining = prev.costCenterAllocations.filter((_,i) => i !== index);
+                            return remaining.length === 1 ? {...prev, costCenter: remaining[0].costCenter, costCenterAllocations: []} : {...prev, costCenterAllocations: remaining};
+                          })} className="min-h-11 flex items-center justify-center rounded-lg text-red-700 hover:bg-red-50 focus-visible:ring-2 focus-visible:ring-red-500"><Trash2 size={17} /></button>
+                        </div>
+                      ))}
+                      <div className="flex flex-wrap gap-2 items-center justify-between">
+                        <button type="button" disabled={formData.costCenterAllocations.length >= MAX_COST_CENTERS} onClick={() => setFormData(prev => ({...prev, costCenterAllocations: [...prev.costCenterAllocations,{costCenter:'',percentage:''}]}))}
+                          className="min-h-11 inline-flex items-center gap-1.5 text-sm font-semibold text-red-700 px-2 rounded-lg hover:bg-red-50 focus-visible:ring-2 focus-visible:ring-red-500 disabled:opacity-50"><Plus size={16}/> Tambah Cost Center</button>
+                        <span aria-live="polite" className={`text-sm font-semibold tabular-nums ${allocationTotal === 10000 ? 'text-emerald-700' : 'text-gray-700'}`}>Total: {(allocationTotal / 100).toLocaleString('id-ID')}% / 100%</span>
+                      </div>
+                      {allocationError && <p id="master-cc-error" tabIndex={-1} role="alert" className="text-sm font-medium text-red-700">{allocationError}</p>}
+                    </div>
+                  ) : (
+                    <>
+                      <label htmlFor="master-single-cc" className="sr-only">Cost Center</label>
+                      <input id="master-single-cc" type="text" name="costCenter" value={formData.costCenter} onChange={handleInputChange}
+                        className="w-full min-h-11 px-4 py-2.5 bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500 text-sm" placeholder="Masukkan cost center" />
+                      {!isHandak(formData) && <button type="button" onClick={() => setFormData(prev => ({...prev, costCenterAllocations: [{costCenter:prev.costCenter,percentage:'100'},{costCenter:'',percentage:''}]}))}
+                        className="mt-1 min-h-11 inline-flex items-center gap-1.5 text-sm font-semibold text-red-700 hover:bg-red-50 rounded-lg px-2 focus-visible:ring-2 focus-visible:ring-red-500"><Plus size={16}/> Tambah Cost Center</button>}
+                      {isHandak(formData) && <p className="mt-1 text-xs text-gray-600">HANDAK: pembagian GL dan Cost Center diisi melalui rincian periode.</p>}
+                    </>
+                  )}
+                </fieldset>
 
                 {/* Start Date */}
                 <div>
@@ -4383,6 +4442,7 @@ function MonitoringView() {
                       totalAmount: '',
                       saldoAwal: '',
                       costCenter: '',
+                      costCenterAllocations: [],
                       startDate: '',
                       jumlahPeriode: '12',
                       pembagianType: 'otomatis',
@@ -4951,7 +5011,7 @@ function MonitoringView() {
                     </div>
                     <div>
                       <span className="text-gray-500">Cost Center</span>
-                      <p className="font-semibold text-gray-800">{costCenterModalAccrual.costCenter || '-'}</p>
+                      <p className="font-semibold text-gray-800">{costCenterAllocationLabel(costCenterModalAccrual)}</p>
                     </div>
                     <div>
                       <span className="text-gray-500">Amount Periode Ini</span>
