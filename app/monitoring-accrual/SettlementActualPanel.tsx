@@ -126,9 +126,9 @@ export function readSettlementFollowUp(value:unknown, originalCandidates:number,
   }
   return {
     observedAt:annotated.observedAt,latestKoc4ObservedAt:annotated.latestKoc4ObservedAt,
-    notInLatestKoc4Count:annotated.notInLatestKoc4Count,sapMessages:[...sapMessages],
+    notInLatestKoc4Count:annotated.notInLatestKoc4Count,sapMessages:Array.from(sapMessages),
     approvedSuccessCount:approved?originalSuccessCount:null,
-    testSummary:{candidateCount:annotated.candidateCount,successfulCount:null,skippedTestOrders:[...orders],
+    testSummary:{candidateCount:annotated.candidateCount,successfulCount:null,skippedTestOrders:Array.from(orders),
       failedPostingOrders:[],unresolvedCount:null,errorAccounts},
   };
 }
