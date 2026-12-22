@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { parseReviewScope, accrualReviewKey, accrualNeedsReview } from '@/lib/ui/dashboard-monitoring-review';
 import SettlementPreview from './SettlementPreview';
-import { groupedRealisasiRows, realisasiLineText, realisasiPostingDate, isHandak, isHandakGL, HANDAK_GL_ACCOUNTS, HANDAK_GL_TEXT, handakDetailError, handakAccrualDetails } from '@/lib/accrual-journal-text';
+import { groupedRealisasiRows, realisasiLineText, realisasiPostingDate, isHandak, isHandakGL, HANDAK_GL_ACCOUNTS, HANDAK_GL_TEXT, handakDetailError, handakAccrualDetails, accrualJournalCostCenter, realisasiJournalCostCenter } from '@/lib/accrual-journal-text';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Search, Download, Plus, MoreVertical, X, Edit2, Trash2, Upload, ChevronDown, ChevronRight, TrendingDown, Activity, DollarSign, AlertTriangle } from 'lucide-react';
@@ -1276,9 +1276,9 @@ function MonitoringView() {
                 // Group by kdAkunBiaya+costCenter
                 const grp = new Map<string, { kdAkunBiaya: string; costCenter: string; amount: number; headerText: string; lineText: string }>();
                 for (const r of allRincian) {
-                  const k = `${r.kdAkunBiaya || item.kdAkunBiaya}||${r.costCenter || item.costCenter || ''}`;
+                  const k = `${r.kdAkunBiaya || item.kdAkunBiaya}||${accrualJournalCostCenter(item, r)}`;
                   const e = grp.get(k);
-                  if (e) e.amount += Math.abs(r.amount); else grp.set(k, { kdAkunBiaya: r.kdAkunBiaya || item.kdAkunBiaya, costCenter: r.costCenter || item.costCenter || '', amount: Math.abs(r.amount), headerText: r.headerText || ht, lineText: r.lineText || ht });
+                  if (e) e.amount += Math.abs(r.amount); else grp.set(k, { kdAkunBiaya: r.kdAkunBiaya || item.kdAkunBiaya, costCenter: accrualJournalCostCenter(item, r), amount: Math.abs(r.amount), headerText: r.headerText || ht, lineText: r.lineText || ht });
                 }
                 const total = Array.from(grp.values()).reduce((s, g) => s + g.amount, 0);
                 // KREDIT - Kode Akun Accrual (sum)
@@ -1308,7 +1308,7 @@ function MonitoringView() {
                 row1.getCell(4).value = docDate; row1.getCell(5).value = docDate; row1.getCell(6).value = 'IDR';
                 row1.getCell(7).value = ''; row1.getCell(8).value = ht; row1.getCell(9).value = '';
                 row1.getCell(10).value = item.kdAkunBiaya; row1.getCell(11).value = Math.round(effectiveAmount); row1.getCell(11).numFmt = '0';
-                row1.getCell(12).value = lt; row1.getCell(13).value = ''; row1.getCell(14).value = item.costCenter || '';
+                row1.getCell(12).value = lt; row1.getCell(13).value = ''; row1.getCell(14).value = accrualJournalCostCenter(item);
                 row1.getCell(15).value = ''; row1.getCell(16).value = ''; row1.getCell(17).value = '';
                 row1.getCell(18).value = ''; row1.getCell(19).value = 'G';
                 const row2 = worksheet.getRow(currentRow++);
@@ -1373,9 +1373,9 @@ function MonitoringView() {
                 // Group by kdAkunBiaya+costCenter
                 const grp = new Map<string, { kdAkunBiaya: string; costCenter: string; amount: number; headerText: string; lineText: string }>();
                 for (const r of allRincian) {
-                  const k = `${r.kdAkunBiaya || item.kdAkunBiaya}||${r.costCenter || item.costCenter || ''}`;
+                  const k = `${r.kdAkunBiaya || item.kdAkunBiaya}||${accrualJournalCostCenter(item, r)}`;
                   const e = grp.get(k);
-                  if (e) e.amount += Math.abs(r.amount); else grp.set(k, { kdAkunBiaya: r.kdAkunBiaya || item.kdAkunBiaya, costCenter: r.costCenter || item.costCenter || '', amount: Math.abs(r.amount), headerText: r.headerText || ht, lineText: r.lineText || ht });
+                  if (e) e.amount += Math.abs(r.amount); else grp.set(k, { kdAkunBiaya: r.kdAkunBiaya || item.kdAkunBiaya, costCenter: accrualJournalCostCenter(item, r), amount: Math.abs(r.amount), headerText: r.headerText || ht, lineText: r.lineText || ht });
                 }
                 const total = Array.from(grp.values()).reduce((s, g) => s + g.amount, 0);
                 // KREDIT - Kode Akun Accrual (sum)
@@ -1390,7 +1390,7 @@ function MonitoringView() {
                 // Fallback: 1 DEBIT + 1 KREDIT
                 rows.push(['', companyCode, 'SA', docDate, docDate, 'IDR', '',
                   ht, '', item.kdAkunBiaya, Math.round(effectiveAmountTxt).toString(),
-                  lt, '', item.costCenter || '', '', '', '', '', 'G']);
+                  lt, '', accrualJournalCostCenter(item), '', '', '', '', 'G']);
                 rows.push(['', companyCode, 'SA', docDate, docDate, 'IDR', '',
                   ht, '', item.kdAkr, (-Math.round(effectiveAmountTxt)).toString(),
                   lt, '', '', '', '', '', '', 'G']);
@@ -1580,7 +1580,7 @@ function MonitoringView() {
         rD.getCell(10).value=r.kdAkunBiaya||item.kdAkunBiaya;
         rD.getCell(11).value=-Math.round(Math.abs(r.amount)); rD.getCell(11).numFmt='0';
         rD.getCell(12).value=sgtxt; rD.getCell(13).value='';
-        rD.getCell(14).value=r.costCenter||item.costCenter||'';
+        rD.getCell(14).value=realisasiJournalCostCenter(r);
         rD.getCell(15).value=''; rD.getCell(16).value=''; rD.getCell(17).value=''; rD.getCell(18).value=''; rD.getCell(19).value='G';
         // CREDIT: kdAkr, positive
         const rC = worksheet.getRow(currentRow++); rC.height = 15;
@@ -1623,7 +1623,7 @@ function MonitoringView() {
       const bktxt = ht || r.keterangan || `Realisasi ${r.tanggalRealisasi}`;
       const sgtxt = realisasiLineText(item, r, docDate);
       // DEBIT: kdAkunBiaya, negative
-      rows.push(['',companyCode,'SA',docDate,docDate,'IDR','',bktxt,'',r.kdAkunBiaya||item.kdAkunBiaya,(-Math.round(Math.abs(r.amount))).toString(),sgtxt,'',r.costCenter||item.costCenter||'','','','','','G']);
+      rows.push(['',companyCode,'SA',docDate,docDate,'IDR','',bktxt,'',r.kdAkunBiaya||item.kdAkunBiaya,(-Math.round(Math.abs(r.amount))).toString(),sgtxt,'',realisasiJournalCostCenter(r),'','','','','G']);
       // CREDIT: kdAkr, positive
       rows.push(['',companyCode,'SA',docDate,docDate,'IDR','',bktxt,'',item.kdAkr,Math.round(Math.abs(r.amount)).toString(),sgtxt,'','','','','','','G']);
     }
@@ -1668,13 +1668,13 @@ function MonitoringView() {
       for (const r of rincian) {
         rows.push(['', companyCode, 'SA', docDate, docDate, 'IDR', '',
           r.headerText || ht, '', r.kdAkunBiaya || item.kdAkunBiaya, Math.round(Math.abs(r.amount)).toString(),
-          lt, '', r.costCenter || item.costCenter || '', '', '', '', '', 'G']);
+          lt, '', accrualJournalCostCenter(item, r), '', '', '', '', 'G']);
       }
     } else {
       // Fallback: 1 baris DEBIT + 1 baris KREDIT
       rows.push(['', companyCode, 'SA', docDate, docDate, 'IDR', '',
         ht, '', item.kdAkunBiaya, Math.round(Math.abs(periode.amountAccrual)).toString(),
-        lt, '', item.costCenter || '', '', '', '', '', 'G']);
+        lt, '', accrualJournalCostCenter(item), '', '', '', '', 'G']);
       rows.push(['', companyCode, 'SA', docDate, docDate, 'IDR', '',
         ht, '', item.kdAkr, (-Math.round(Math.abs(periode.amountAccrual))).toString(),
         lt, '', '', '', '', '', '', 'G']);
@@ -1719,7 +1719,7 @@ function MonitoringView() {
       (-Math.round(Math.abs(realisasi.amount))).toString(),
       sgtxt,
       '',
-      realisasi.costCenter || item.costCenter || '',
+      realisasiJournalCostCenter(realisasi),
       '',
       '',
       '',
@@ -1841,11 +1841,11 @@ function MonitoringView() {
         const total = rincian.reduce((s, r) => s + Math.abs(r.amount), 0);
         writeRow(item.kdAkr, -Math.round(total), '');
         for (const r of rincian) {
-          writeRow(r.kdAkunBiaya || item.kdAkunBiaya, Math.round(Math.abs(r.amount)), r.costCenter || item.costCenter || '', r.headerText || ht, lt);
+          writeRow(r.kdAkunBiaya || item.kdAkunBiaya, Math.round(Math.abs(r.amount)), accrualJournalCostCenter(item, r), r.headerText || ht, lt);
         }
       } else {
         // Fallback: 1 baris DEBIT + 1 baris KREDIT
-        writeRow(item.kdAkunBiaya, Math.round(Math.abs(periode.amountAccrual)), item.costCenter || '');
+        writeRow(item.kdAkunBiaya, Math.round(Math.abs(periode.amountAccrual)), accrualJournalCostCenter(item));
         writeRow(item.kdAkr, -Math.round(Math.abs(periode.amountAccrual)), '');
       }
       
@@ -1936,7 +1936,7 @@ function MonitoringView() {
       row1.getCell(11).numFmt = '0';
       row1.getCell(12).value = sgtxt; // sgtxt
       row1.getCell(13).value = ''; // prctr
-      row1.getCell(14).value = realisasi.costCenter || item.costCenter || ''; // kostl
+      row1.getCell(14).value = realisasiJournalCostCenter(realisasi); // kostl
       row1.getCell(15).value = ''; // empty
       row1.getCell(16).value = ''; // nplnr
       row1.getCell(17).value = ''; // aufnr
@@ -2130,7 +2130,7 @@ function MonitoringView() {
       writeRow(item.kdAkr, -Math.round(total), '', headerText, lineText);
       // N baris DEBIT: per entry
       for (const e of entries) {
-        writeRow(e.kdAkunBiaya || item.kdAkunBiaya, Math.round(Math.abs(e.amount)), e.costCenter || item.costCenter || '', e.headerText || headerText, e.lineText || lineText);
+        writeRow(e.kdAkunBiaya || item.kdAkunBiaya, Math.round(Math.abs(e.amount)), accrualJournalCostCenter(item, e), e.headerText || headerText, e.lineText || lineText);
       }
       const buffer = await workbook.xlsx.writeBuffer();
       const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
@@ -2157,7 +2157,7 @@ function MonitoringView() {
     rows.push(['', companyCode, 'SA', docDate, docDate, 'IDR', '', headerText, '', item.kdAkr, (-Math.round(total)).toString(), lineText, '', '', '', '', '', '', 'G']);
     // N baris DEBIT: per entry
     for (const e of entries) {
-      rows.push(['', companyCode, 'SA', docDate, docDate, 'IDR', '', e.headerText || headerText, '', e.kdAkunBiaya || item.kdAkunBiaya, Math.round(Math.abs(e.amount)).toString(), e.lineText || lineText, '', e.costCenter || item.costCenter || '', '', '', '', '', 'G']);
+      rows.push(['', companyCode, 'SA', docDate, docDate, 'IDR', '', e.headerText || headerText, '', e.kdAkunBiaya || item.kdAkunBiaya, Math.round(Math.abs(e.amount)).toString(), e.lineText || lineText, '', accrualJournalCostCenter(item, e), '', '', '', '', 'G']);
     }
     const txtContent = rows.map(row => row.join('\t')).join('\n');
     const blob = new Blob([txtContent], { type: 'text/plain;charset=utf-8' });
@@ -2233,7 +2233,7 @@ function MonitoringView() {
         Math.round(absTotalAccrual).toString(),
         lineText,
         '',
-        item.costCenter || '',
+        accrualJournalCostCenter(item),
         '',
         '',
         '',
