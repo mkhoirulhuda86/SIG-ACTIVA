@@ -6,7 +6,7 @@ $pinChannel='__SIG_INSTALL_CHANNEL__'
 $pinModulus='__SIG_INSTALL_RSA_MODULUS_B64__'
 $pinExponent='__SIG_INSTALL_RSA_EXPONENT_B64__'
 $server='__SIG_INSTALL_ORIGIN__'
-$MaxZip=192MB;$MaxData=384MB
+$MaxZip=192MB;$MaxData=512MB
 $base=if($VerifyOnly){Join-Path ([IO.Path]::GetTempPath()) ('SIGActiva-Installer-Verify-'+[guid]::NewGuid().ToString('N'))}else{Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SIGActiva'}
 $live=Join-Path $base 'DesktopAgentProduction'
 if($pinChannel -ceq 'staging'){$live=Join-Path $base 'DesktopAgentStaging'}
@@ -65,7 +65,7 @@ try{
  $total=0L
  foreach($f in $j.files){
   $name=$f.path
-  if($name -cnotmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$' -or $name.Length -gt 200 -or
+  if(($name -cnotmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$' -and $name -cnotmatch '^prerequisites/pwsh/Modules/[A-Za-z0-9_.-]+/\.signature\.p7s$') -or $name.Length -gt 200 -or
    $name -match '(^|/)(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(\.|/|$)' -or $name -match '\.(/|$)' -or
    $name -match '(^|/)(device-token\.dpapi|sap-profile\.production\.json|pause-agent\.flag|show-panel\.signal|stay-online\.flag|installed-release\.json)$' -or
    $f.bytes -lt 0 -or $f.sha256 -cnotmatch '^[a-f0-9]{64}$' -or $allowed.ContainsKey($name)){throw 'Nama atau isi file paket dilarang.'}

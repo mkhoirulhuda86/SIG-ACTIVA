@@ -33,7 +33,7 @@ def main():
     "engines/tb/compact/build-cost-structure-executable.cjs","engines/tb/live/Tb2000-AdibFinal.ps1",
     "engines/tb/live/Tb7000-AdibFinal.ps1","engines/tb/live/live-manifest.json","engines/tb/live/adib/runtime/sap_pull_runtime.vbs",
     "engines/tb/live/adib/tb_processor.ps1","engines/tb/live/adib/TB_TEMPLATE_2000.xlsx",
-    "engines/tb/live/adib/tb2000-input-hashes.json","runtime/python/python.exe","runtime/node/node.exe"]:
+    "engines/tb/live/adib/tb2000-input-hashes.json","runtime/python/python.exe","runtime/node/node.exe","prerequisites/pwsh/pwsh.exe","engines/tb/templates/template.xlsx","engines/tb/collector/collector.json","engines/tb/collector/modules.json"]:
     fixture(n)
    run(PS,"-NoProfile","-File",BASE/"ota"/"Build-MainOtaCandidate.ps1","-SourceCommit",COMMIT,"-OutputParent",tmp)
    source=tmp/"desktop-agent-candidate"/"package.zip"
@@ -56,6 +56,9 @@ def main():
     SIG_ACTIVA_TB2000_ADIB_ROOT=path("engines/tb/live/adib"),SIG_ACTIVA_TB2000_PYTHON=path("runtime/python/python.exe"),
     SIG_ACTIVA_TB2000_PYTHON_SHA256=sha((inputs/"runtime/python/python.exe").read_bytes()),
     SIG_ACTIVA_TB7000_DMO_APPROVAL=path("approved-data/dmo.json"),SIG_ACTIVA_TB7000_DMO_APPROVAL_SHA256="1"*64)
+   env["SIG_ACTIVA_TB7000_PYTHON"]=env["SIG_ACTIVA_TB2000_PYTHON"]
+   for key,rel in (("SIG_ACTIVA_TB7000_R1_TEMPLATE","engines/tb/templates/template.xlsx"),("SIG_ACTIVA_TB7000_COLLECTOR_MANIFEST","engines/tb/collector/collector.json"),("SIG_ACTIVA_TB7000_MODULE_MANIFEST","engines/tb/collector/modules.json")):
+    env[key]=path(rel);env[key+"_SHA256"]=sha((inputs/rel).read_bytes())
    vars={k:v for k,v in env.items() if k!="NodeExe"};vars["SIG_ACTIVA_TB7000_NODE"]=env["NodeExe"]
    # Match the git blob bytes, as the packager does, not checkout-specific line endings.
    adapter=subprocess.check_output(["git","-C",str(ROOT),"show",COMMIT+":scripts/desktop-agent/Run-TbSapLiveAdapter.ps1"])
