@@ -7,7 +7,12 @@ HELPERS=BASE/"installer"
 COMMIT=subprocess.check_output(["git","-C",str(ROOT),"rev-parse","HEAD"],text=True).strip()
 PS="pwsh"
 def run(*args, **kw):
- return subprocess.run([str(a) for a in args],check=True,capture_output=True,text=True,**kw).stdout
+ result=subprocess.run([str(a) for a in args],capture_output=True,text=True,**kw)
+ if result.returncode:
+  print(result.stdout,file=sys.stderr)
+  print(result.stderr,file=sys.stderr)
+  result.check_returncode()
+ return result.stdout
 def sha(data): return hashlib.sha256(data).hexdigest()
 def dump(path,obj): path.write_text(json.dumps(obj,separators=(",",":")),encoding="utf-8")
 def path(marker):
