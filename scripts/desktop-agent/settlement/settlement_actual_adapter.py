@@ -56,6 +56,8 @@ def nonerror_count(outcome, eligible_orders, failed, *, errors_complete):
 MAX_TEST_ROUNDS = 3
 MAX_REPORTED_ERRORS = 500
 MESSAGE_WINDOW = "Settlement: Display messages"
+ALV_MESSAGE_WINDOW = "Messages: Display messages"
+ALV_MESSAGE_GRID = "wnd[1]/usr/subSUBSCREEN:SAPLSBAL_DISPLAY:0101/cntlSAPLSBAL_DISPLAY_CONTAINER/shellcont/shell"
 SENDER_LABEL = re.compile(r"Sender:\s*ORD\s+([0-9]{1,12})(?:\s.*)?", re.I)
 
 
@@ -336,6 +338,153 @@ def read_classic_messages(sap, work, evidence_name, scope):
     return records
 
 
+def message_dialog_kind(sap):
+    i=sap.check(2)
+    program,screen=str(i.Program),int(i.ScreenNumber)
+    title=str(sap.f("wnd[1]").Text)
+    if (program,screen,title)==("SAPMSSY0",120,MESSAGE_WINDOW):
+        return "CLASSIC"
+    if (program,screen,title)==("SAPLSBAL_DISPLAY",200,ALV_MESSAGE_WINDOW):
+        return "ALV"
+    raise Hold("KO8G_MESSAGE_DIALOG_UNVERIFIED")
+
+
+def alv_grid(sap):
+    require(message_dialog_kind(sap)=="ALV","KO8G_ALV_MESSAGE_DIALOG_CHANGED")
+    grid=sap.f(ALV_MESSAGE_GRID)
+    require(str(grid.Type) in ("GuiShell","GuiGridView") and str(grid.SubType)=="GridView",
+            "KO8G_ALV_MESSAGE_GRID_CHANGED")
+    columns=list(grid.ColumnOrder)
+    expected={"%_ICON":{"message type","type"},"T_MSG":{"message text","message"},"%_ICON_LNG":{"long text","ltxt"}}
+    require(all(columns.count(c)==1 and expected[c]&{" ".join(str(t).lower().split()) for t in grid.GetColumnTitles(c)}
+                for c in expected),"KO8G_ALV_MESSAGE_COLUMNS_UNVERIFIED")
+    return grid
+
+
+def expose_alv_row(grid,row,total):
+    visible=int(grid.VisibleRowCount)
+    require(visible>0 and 0<=row<total,"KO8G_ALV_MESSAGE_ROW_UNVERIFIED")
+    if not int(grid.FirstVisibleRow)<=row<int(grid.FirstVisibleRow)+visible:
+        grid.FirstVisibleRow=row
+    require(int(grid.RowCount)==total and int(grid.FirstVisibleRow)<=row<int(grid.FirstVisibleRow)+int(grid.VisibleRowCount),
+            "KO8G_ALV_MESSAGE_PAGING_UNVERIFIED")
+
+
+def alv_message_rows(grid):
+    total=int(grid.RowCount)
+    require(0<total<=20000,"KO8G_ALV_MESSAGE_ROW_COUNT_UNVERIFIED")
+    result=[]
+    for row in range(total):
+        expose_alv_row(grid,row,total)
+        item={k:str(grid.GetCellValue(row,col) or "").strip() for k,col in
+              (("type","%_ICON"),("message","T_MSG"),("longText","%_ICON_LNG"))}
+        require(bool(item["message"]) and bool(item["type"]),"KO8G_ALV_MESSAGE_ROW_INCOMPLETE")
+        result.append(item)
+    require(int(grid.RowCount)==total and len(result)==total,"KO8G_ALV_MESSAGE_GRID_CHANGED")
+    return result
+
+
+def alv_error_records(rows,scope):
+    """Complete application-log ALV, verified row count; associate red messages with sender headers."""
+    records=[]
+    sender=None
+    sender_row=None
+    for row,item in enumerate(rows):
+        match=re.fullmatch(r"@[^@\\]+\\Q([^@]+)@",item["type"])
+        require(match is not None and match[1] in {"Information","Success","Warning","Error"},
+                "KO8G_ALV_MESSAGE_SEVERITY_UNVERIFIED")
+        severity=match[1]
+        text=item["message"]
+        if text.lower().startswith("sender:"):
+            number=SENDER_LABEL.fullmatch(text)
+            sender=int(number[1]) if number else None
+            sender_row=row
+        if severity=="Error":
+            require(item["type"]==r"@5C\QError@" and not text.lower().startswith("sender:") and sender in scope,
+                    "KO8G_MESSAGE_HAS_NO_VERIFIED_ORDER")
+            detail={"order":str(sender).zfill(12),"message":text[:1000],"_alvRow":row,"_senderRow":sender_row}
+            codes=explicit_gl_accounts(text)
+            if codes:
+                detail["glAccounts"]=codes
+            records.append(detail)
+    require(len(records)<=MAX_REPORTED_ERRORS,"KO8G_MESSAGE_COUNT_INCOMPLETE")
+    return records
+
+
+def read_alv_long_text(sap,rows,records):
+    # Only the linked ALV Long text CELL opens the Performance Assistant in
+    # this verified SAPLSBAL_DISPLAY dialog. Toolbar F5 did not open it in UAT.
+    pending=[r for r in records if not r.get("glAccounts") and
+             rows[r["_alvRow"]]["longText"]==r"@35\QLong text exists@"][:12]
+    if not pending:
+        return
+    try:
+        pid=sap_gui_pid(sap)
+        require(assistant_read("PROBE",pid).get("windows")==0,"KO8G_LONG_TEXT_WINDOW_ALREADY_PRESENT")
+    except Exception:
+        return
+    for r in pending:
+        opened=False
+        try:
+            grid=alv_grid(sap)
+            total=len(rows)
+            sender=r["_senderRow"]
+            expose_alv_row(grid,sender,total)
+            require(str(grid.GetCellValue(sender,"T_MSG") or "").strip()==rows[sender]["message"],
+                    "KO8G_ALV_MESSAGE_SENDER_CHANGED")
+            row=r["_alvRow"]
+            expose_alv_row(grid,row,total)
+            require(str(grid.GetCellValue(row,"T_MSG") or "").strip()==rows[row]["message"] and
+                    str(grid.GetCellValue(row,"%_ICON") or "").strip()==r"@5C\QError@" and
+                    str(grid.GetCellValue(row,"%_ICON_LNG") or "").strip()==r"@35\QLong text exists@",
+                    "KO8G_LONG_TEXT_ROW_CHANGED")
+            grid.SetCurrentCell(row,"%_ICON_LNG")
+            require(int(grid.CurrentCellRow)==row and str(grid.CurrentCellColumn)=="%_ICON_LNG",
+                    "KO8G_LONG_TEXT_CELL_UNVERIFIED")
+            opened=True
+            grid.DoubleClickCurrentCell()
+            time.sleep(1.5)
+            result=assistant_read("READ_CLOSE",pid)
+            require(result.get("closed") is True,"KO8G_LONG_TEXT_WINDOW_NOT_CLOSED")
+            opened=False
+            lines=result.get("text")
+            if not result.get("found") or not isinstance(lines,list) or not all(isinstance(x,str) for x in lines):
+                continue
+            heading=" ".join(r["message"].casefold().split())
+            document=" ".join(" ".join(lines).casefold().split())
+            require(heading in document,"KO8G_LONG_TEXT_HEADING_MISMATCH")
+            codes=explicit_gl_accounts("\n".join(lines))
+            if codes:
+                r["glAccounts"]=codes
+        except Exception:
+            if opened:
+                raise Hold("KO8G_LONG_TEXT_OUTCOME_UNVERIFIED")
+            break
+
+
+def read_settlement_messages(sap,work,evidence_name,scope):
+    if message_dialog_kind(sap)=="CLASSIC":
+        return read_classic_messages(sap,work,evidence_name,scope)
+    grid=alv_grid(sap)
+    rows=alv_message_rows(grid)
+    write_once(work/evidence_name,{"layout":"SAPLSBAL_DISPLAY_ALV","rowCount":len(rows),"rows":rows})
+    records=alv_error_records(rows,scope)
+    read_alv_long_text(sap,rows,records)
+    for r in records:
+        r.pop("_alvRow",None)
+        r.pop("_senderRow",None)
+    return records
+
+
+def close_settlement_messages(sap):
+    kind=message_dialog_kind(sap)
+    close=sap.f("wnd[1]/tbar[0]/btn[12]")
+    require(str(close.Tooltip).strip().lower().startswith("cancel") and
+            (kind!="ALV" or str(close.IconName)=="B_CANC"),"KO8G_TEST_DIALOG_CLOSE_UNVERIFIED")
+    close.Press()
+    wait_ready(sap,"CLOSE_MESSAGES")
+
+
 def try_open_basic_messages(sap, tree):
     # In the verified ECC Basic List, both Menu > Messages and the toolbar
     # Messages button exist. They are not competing result scopes. Prefer the
@@ -376,12 +525,7 @@ def try_open_basic_messages(sap, tree):
 
 def return_test_selection(sap):
     if sap.s.Children.Count == 2:
-        require(str(sap.check(2).Program) == "SAPMSSY0"
-                and sap.f("wnd[1]").Text == MESSAGE_WINDOW, "KO8G_TEST_EXIT_DIALOG_UNVERIFIED")
-        close = sap.f("wnd[1]/tbar[0]/btn[12]")
-        require(str(close.Tooltip).strip().lower().startswith("cancel"), "KO8G_TEST_DIALOG_CLOSE_UNVERIFIED")
-        close.Press()
-        wait_ready(sap, "CLOSE_MESSAGES")
+        close_settlement_messages(sap)
     i = sap.check()
     if str(i.Program) == "SAPLOBJ1_PROCESSING_LOG":
         require("basic list" in str(sap.f("wnd[0]").Text).lower(),"KO8G_TEST_RESULT_UNVERIFIED")
@@ -405,7 +549,7 @@ def run_test_pass(sap, work, orders, scope, attempt):
     wait_ready(sap, "TEST_RESULT")
     target = {int(o) for o in orders}
     if sap.s.Children.Count == 2:
-        errors = read_classic_messages(sap, work,f"ko8g-test-messages-{attempt}.private.json",target)
+        errors = read_settlement_messages(sap, work,f"ko8g-test-messages-{attempt}.private.json",target)
         # Zero observed errors on a modal is not affirmative proof of a passed Test Run.
         require(bool(errors), "KO8G_TEST_OUTCOME_UNVERIFIED")
     else:
@@ -425,7 +569,7 @@ def run_test_pass(sap, work, orders, scope, attempt):
         else:
             require(result == "TEST_EXCEPTION","KO8G_TEST_OUTCOME_UNVERIFIED")
             require(try_open_basic_messages(sap,tree),"KO8G_TEST_MESSAGE_LIST_UNAVAILABLE")
-            errors = read_classic_messages(sap,work,f"ko8g-test-messages-{attempt}.private.json",target)
+            errors = read_settlement_messages(sap,work,f"ko8g-test-messages-{attempt}.private.json",target)
             require(bool(errors),"KO8G_TEST_OUTCOME_UNVERIFIED")
     return_test_selection(sap)
     return errors
@@ -486,12 +630,8 @@ def choose_posting_scope(sap, work, request, initial, trace, excluded, test_gl):
 
 def close_posting_message_view(sap):
     try:
-        if sap.s.Children.Count==2 and str(sap.check(2).Program)=="SAPMSSY0" \
-                and sap.f("wnd[1]").Text==MESSAGE_WINDOW:
-            close=sap.f("wnd[1]/tbar[0]/btn[12]")
-            if str(close.Tooltip).strip().lower().startswith("cancel"):
-                close.Press()
-                wait_ready(sap, "CLOSE_ACTUAL_MESSAGES")
+        if sap.s.Children.Count==2:
+            close_settlement_messages(sap)
     except Exception:
         # An unexpected window must not lead to another Execute.
         pass
@@ -515,18 +655,18 @@ def execute_once(sap, work, job_id, digest, count, result_out=None, eligible_ord
     errors_complete=False
     tree=None
     if getattr(sap.s, "Children", None) is not None and sap.s.Children.Count == 2:
-        i=sap.check(2)
-        require(str(i.Program)=="SAPMSSY0" and int(i.ScreenNumber)==120
-                and sap.f("wnd[1]").Text==MESSAGE_WINDOW,"KO8G_ACTUAL_OUTCOME_UNVERIFIED")
+        kind=message_dialog_kind(sap)
         try:
-            failed=read_classic_messages(sap,work,"ko8g-actual-messages.private.json",
-                                        {int(x) for x in (eligible_orders or [])})
+            failed=read_settlement_messages(sap,work,"ko8g-actual-messages.private.json",
+                                             {int(x) for x in (eligible_orders or [])})
             errors_complete=bool(failed)
         except Exception:
-            # Preserve SAP's explicit error counter, without inventing order IDs.
+            # Do not infer complete attribution from an unreadable list.
             failed=[]
-        bar=sap.f("wnd[1]/tbar[0]/btn[17]")
-        explicit = str(bar.IconName)=="S_LEDR" and re.fullmatch(r"[0-9]+",str(bar.Text).strip()) and int(bar.Text)>0
+        explicit=bool(failed)
+        if kind=="CLASSIC":
+            bar=sap.f("wnd[1]/tbar[0]/btn[17]")
+            explicit = str(bar.IconName)=="S_LEDR" and re.fullmatch(r"[0-9]+",str(bar.Text).strip()) and int(bar.Text)>0
         outcome="ACTUAL_EXCEPTION" if explicit else "ACTUAL_UNVERIFIED"
         close_posting_message_view(sap)
         try:
@@ -534,6 +674,8 @@ def execute_once(sap, work, job_id, digest, count, result_out=None, eligible_ord
             if str(i.Program)=="SAPLOBJ1_PROCESSING_LOG" and "basic list" in sap.f("wnd[0]").Text.lower():
                 tree=status_snapshot(sap,"wnd[0]")
                 write_once(work/"ko8g-actual-evidence.private.json",tree)
+                if classify_basic_list(tree)=="TEST_EXCEPTION":
+                    outcome="ACTUAL_EXCEPTION"
         except Exception:
             tree=None
     else:
@@ -547,7 +689,7 @@ def execute_once(sap, work, job_id, digest, count, result_out=None, eligible_ord
         if outcome=="ACTUAL_EXCEPTION" and eligible_orders is not None:
             try:
                 if try_open_basic_messages(sap,tree):
-                    failed=read_classic_messages(sap,work,"ko8g-actual-messages.private.json",
+                    failed=read_settlement_messages(sap,work,"ko8g-actual-messages.private.json",
                                                  {int(v) for v in eligible_orders})
                     errors_complete=bool(failed)
             except Exception:
