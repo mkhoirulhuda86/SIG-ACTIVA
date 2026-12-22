@@ -70,3 +70,14 @@ export function accrualJournalDetails(item: Master, existing: JournalDetail[], a
     amount: part.amount,
   }));
 }
+
+// Monthly accrual is a movement, not an opening balance or a cumulative total.
+// Missing/zero periods produce no routine journal, even if other months or saldoAwal are positive.
+const JOURNAL_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+export function selectAccrualJournalPeriod<T extends { bulan: string; tahun: number; amountAccrual: number }>(periods: readonly T[] | undefined, postingDate: Date): T | undefined {
+  const expectedMonth = JOURNAL_MONTHS[postingDate.getMonth()];
+  const expectedYear = postingDate.getFullYear();
+  if (!expectedMonth || !Number.isFinite(expectedYear)) return undefined;
+  const active = periods?.find(p => p.bulan.trim() === `${expectedMonth} ${expectedYear}` && p.tahun === expectedYear);
+  return active && Number.isFinite(active.amountAccrual) && active.amountAccrual !== 0 ? active : undefined;
+}
