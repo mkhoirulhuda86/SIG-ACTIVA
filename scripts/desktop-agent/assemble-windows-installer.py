@@ -107,7 +107,7 @@ def config(raw,artifacts):
  if ref(c["environment"]["SIG_ACTIVA_TB7000_DMO_APPROVAL"]) in artifacts: raise ValueError("DMO business input must not be bundled")
  if sha(artifacts[ref(c["environment"]["SIG_ACTIVA_TB2000_PYTHON"])])!=c["environment"]["SIG_ACTIVA_TB2000_PYTHON_SHA256"]: raise ValueError("unverified Python runtime")
  return jsonbytes(c)
-def verify_seed_source(seed,artifacts,channel,version,sequence):
+def verify_seed_source(seed,artifacts,channel,version,sequence,permanent=False):
  """A fresh install starts the same signed five-file worker as the OTA release."""
  import io
  now=dt.datetime.now(dt.timezone.utc)
@@ -118,7 +118,7 @@ def verify_seed_source(seed,artifacts,channel,version,sequence):
   raise ValueError("seed channel/version/digest differs from installer")
  start=dt.datetime.fromisoformat(seed["notBefore"].replace("Z","+00:00"))
  end=dt.datetime.fromisoformat(seed["expiresAt"].replace("Z","+00:00"))
- if not start<=now<end-dt.timedelta(minutes=15) or end-start>dt.timedelta(days=30):
+ if not start<=now or end<=start or (not permanent and now>=end-dt.timedelta(minutes=15)) or end-start>dt.timedelta(days=30):
   raise ValueError("seed not valid for a fresh installation")
  entries=seed.get("files",[])
  if len(entries)!=len(SEED_FILES) or {x["path"] for x in entries}!=SEED_FILES:
@@ -164,10 +164,14 @@ def main():
  keys.add_argument("--key",type=pathlib.Path);keys.add_argument("--cng-key-name")
  a.add_argument("--archive",type=pathlib.Path,help="New outer ZIP containing the signed installer directory")
  a.add_argument("--bootstrap-pwsh-zip",type=pathlib.Path,help="Exact official PowerShell archive for the production one-click entry point")
+ a.add_argument("--permanent",action="store_true",help="Explicitly sign a permanent installer and exact initial seed authorization")
+ a.add_argument("--bootstrap-registration",type=pathlib.Path,help="New local server configuration file containing only the signed seed authorization and public manifest")
  a.add_argument("--commit",required=True);a.add_argument("--channel",required=True,choices=("staging","production"))
  a.add_argument("--origin",required=True)
  a.add_argument("--version",required=True);a.add_argument("--sequence",type=int,required=True)
  x=a.parse_args()
+ if x.permanent != (x.bootstrap_registration is not None): raise ValueError("permanent installer requires separate bootstrap registration output")
+ if x.bootstrap_registration and x.bootstrap_registration.exists(): raise ValueError("registration output already exists")
  if not re.fullmatch(r"[a-f0-9]{40}",x.commit) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",x.version) or not 1<=x.sequence<=2147483647: raise ValueError("invalid release metadata")
  if (x.channel=="production" and x.origin!="https://sigactiva.vercel.app") or (x.channel=="staging" and not re.fullmatch(r"https://sig-activa-[a-z0-9]{9}-hudas-projects-b6a5213c\.vercel\.app",x.origin)):
   raise ValueError("exact environment origin required")
@@ -191,7 +195,7 @@ def main():
   expected=shell(["git","show",x.commit+":"+BASE+"installer/"+name],x.repo)
   if b.replace(b"\r\n",b"\n")!=expected.replace(b"\r\n",b"\n"): raise ValueError("installer source differs from pinned commit: "+name)
   return b
- for helper in ("Start-AtLogon.vbs","Start-AtLogon.ps1","Open-SIG-Activa.vbs","Use-SignedRuntimeEnvironment.ps1","Complete-DesktopAgentSapProfile.ps1","Complete-DesktopAgentPairing.ps1","Enable-DesktopAgentOtaAfterPairing.ps1"):
+ for helper in ("Start-AtLogon.vbs","Start-AtLogon.ps1","Open-SIG-Activa.vbs","Use-SignedRuntimeEnvironment.ps1","Complete-DesktopAgentSapProfile.ps1","Complete-DesktopAgentPairing.ps1","Enable-DesktopAgentOtaAfterPairing.ps1","Get-InstallerBootstrapSeed.ps1"):
   artifacts[helper]=installer_file(helper)
  required_seed={"ota-bootstrap/manifest.json","ota-bootstrap/manifest.sig","ota-bootstrap/package.zip","ota-bootstrap/publisher.pub"}
  if not required_seed.issubset(artifacts): raise ValueError("approved signed OTA seed missing; do not distribute a reduced-feature installer")
@@ -204,7 +208,7 @@ def main():
    actual={n[len("prerequisites/pwsh/"):] for n in artifacts if n.startswith("prerequisites/pwsh/")}
    if expected!=actual or any(ps.read(n)!=artifacts["prerequisites/pwsh/"+n] for n in expected): raise ValueError("bootstrap differs from signed PowerShell runtime")
  seed=json.loads(artifacts["ota-bootstrap/manifest.json"])
- verify_seed_source(seed,artifacts,x.channel,x.version,x.sequence)
+ verify_seed_source(seed,artifacts,x.channel,x.version,x.sequence,x.permanent)
  artifacts["deployment-defaults.json"]=config(x.defaults.read_bytes(),artifacts)
  seen=set(); entries=[];total=0
  if x.cng_key_name:
@@ -236,6 +240,19 @@ def main():
   mf.write_bytes(artifacts["ota-bootstrap/manifest.json"]);sf.write_bytes(artifacts["ota-bootstrap/manifest.sig"]);pk.write_bytes(pub)
   if x.cng_key_name: shell(cng+["Verify","-Manifest",str(mf),"-Signature",str(sf)])
   else: shell(["openssl","dgst","-sha256","-verify",str(pk),"-signature",str(sf),str(mf)])
+  if x.permanent:
+   authorization=jsonbytes(dict(schemaVersion=1,purpose="desktop-agent-permanent-seed",channel=x.channel,origin=x.origin,releaseId=seed["releaseId"],sequence=seed["sequence"],version=seed["version"],manifestSha256=sha(artifacts["ota-bootstrap/manifest.json"]),packageSha256=seed["packageSha256"]))
+   af=p/"permanent-authorization.json";asg=p/"permanent-authorization.sig";af.write_bytes(authorization)
+   if x.cng_key_name:
+    shell(cng+["Sign","-Manifest",str(af),"-Signature",str(asg)])
+    shell(cng+["Verify","-Manifest",str(af),"-Signature",str(asg)])
+    signature=asg.read_bytes()
+   else:
+    signature=shell(["openssl","dgst","-sha256","-sign",str(key)],data=authorization)
+    asg.write_bytes(signature);shell(["openssl","dgst","-sha256","-verify",str(pk),"-signature",str(asg)],data=authorization)
+   artifacts["ota-bootstrap/permanent-authorization.json"]=authorization
+   artifacts["ota-bootstrap/permanent-authorization.sig"]=signature
+   registration={k:base64.b64encode(v).decode("ascii") for k,v in {"authorizationBase64":authorization,"authorizationSignatureBase64":signature,"manifestBase64":artifacts["ota-bootstrap/manifest.json"],"signatureBase64":artifacts["ota-bootstrap/manifest.sig"]}.items()}
  x.out=x.out.absolute()
  if x.out.exists() or x.out.is_relative_to(root): raise ValueError("use a fresh independent output path")
  with tempfile.TemporaryDirectory(dir=x.out.parent) as td:
@@ -251,7 +268,8 @@ def main():
   if package.stat().st_size>CAP: raise ValueError("install ZIP size limit exceeded")
   now=dt.datetime.now(dt.timezone.utc);iso=lambda t:t.replace(microsecond=0).isoformat().replace("+00:00","Z")
   seed_expiry=dt.datetime.fromisoformat(seed["expiresAt"].replace("Z","+00:00"))
-  doc=dict(schemaVersion=1,platform="windows",architecture="x64",channel=x.channel,origin=x.origin,purpose="desktop-agent-install",releaseId=str(uuid.uuid4()),sourceCommit=x.commit,version=x.version,sequence=x.sequence,notBefore=iso(now-dt.timedelta(minutes=2)),expiresAt=iso(min(now+dt.timedelta(hours=48),seed_expiry)),packageSha256=sha(package.read_bytes()),packageBytes=package.stat().st_size,files=entries)
+  doc=dict(schemaVersion=2 if x.permanent else 1,platform="windows",architecture="x64",channel=x.channel,origin=x.origin,purpose="desktop-agent-install",releaseId=str(uuid.uuid4()),sourceCommit=x.commit,version=x.version,sequence=x.sequence,notBefore=iso(now-dt.timedelta(minutes=2)),packageSha256=sha(package.read_bytes()),packageBytes=package.stat().st_size,files=entries)
+  if not x.permanent: doc["expiresAt"]=iso(min(now+dt.timedelta(hours=48),seed_expiry))
   raw=jsonbytes(doc)
   (bundle/"manifest.json").write_bytes(raw)
   if x.cng_key_name:
@@ -282,5 +300,7 @@ def main():
     for name in ("Install-SIG-Activa.bat","Install-SIG-Activa.ps1","package.zip","manifest.json","manifest.sig"):
      outer.write(x.out/name,arcname=name)
     if x.bootstrap_pwsh_zip is not None: outer.write(x.out/BOOTSTRAP_NAME,arcname=BOOTSTRAP_NAME)
-  print(json.dumps({"commit":x.commit,"releaseId":doc["releaseId"],"packageSha256":doc["packageSha256"]}))
+  if x.permanent:
+   with x.bootstrap_registration.open("xb") as reg: reg.write(jsonbytes(registration))
+  print(json.dumps({"commit":x.commit,"releaseId":doc["releaseId"],"packageSha256":doc["packageSha256"],"permanent":x.permanent}))
 if __name__=="__main__":main()

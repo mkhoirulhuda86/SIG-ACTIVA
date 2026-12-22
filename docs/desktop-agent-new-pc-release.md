@@ -38,9 +38,10 @@
 - Seed OTA harus sama versi/sequence dan sama source managed-file dengan ZIP
   OTA yang disetujui. Installer memverifikasi tanda tangan seed, digest dan
   lima file runner terhadap commit; arsip luar tidak berisi private key.
-  Seed harus masih berlaku dan terdaftar sebagai bootstrap resmi SIG Activa,
-  dan enrollment server harus siap. Jangan melonggarkan expiry atau menurunkan
-  versi. Buat paket baru ketika release grant/seed kedaluwarsa.
+  Installer permanen mempunyai otorisasi seed awal terpisah, ditandatangani
+  dan hanya berlaku untuk tuple baseline yang tepat. Pairing memilih seed lengkap
+  terbaru yang valid jika tersedia; bila tidak ada, gunakan baseline permanen.
+  Update normal tetap menolak paket kedaluwarsa.
 - `deployment-defaults.json` memiliki hanya data konfigurasi umum yang ditinjau.
   Path portable memakai marker `${AGENT_ROOT}\`. Config TB lokal harus
   sesuai environment yang ditandatangani; digest config dibentuk setelah path
@@ -50,7 +51,7 @@
   baru (tanpa overwrite). Contoh:
 
 ```powershell
-python scripts/desktop-agent/assemble-windows-installer.py --repo <checkout> --commit <exact-main-sha> --approved-root <assets> --lock <lock.json> --defaults <defaults.json> --installer-source <checkout>/scripts/desktop-agent/installer --cng-key-name <publisher-key> --channel production --origin https://sigactiva.vercel.app --version <version> --sequence <sequence> --out <build-directory> --archive <Downloads>/SIG-Activa-Desktop-Agent-Windows.zip
+python scripts/desktop-agent/assemble-windows-installer.py --repo <checkout> --commit <exact-main-sha> --approved-root <assets> --lock <lock.json> --defaults <defaults.json> --installer-source <checkout>/scripts/desktop-agent/installer --cng-key-name <publisher-key> --channel production --origin https://sigactiva.vercel.app --version <version> --sequence <sequence> --bootstrap-pwsh-zip <official-PowerShell-7.7.1-win-x64.zip> --permanent --bootstrap-registration <new-registration.json> --out <build-directory> --archive <Downloads>/SIG-Activa-Desktop-Agent-Windows.zip
 ```
 
 ## Acceptance wajib sebelum release

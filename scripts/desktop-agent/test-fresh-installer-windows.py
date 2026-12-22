@@ -89,6 +89,28 @@ def main():
    with (distribution/"package.zip").open("ab") as f: f.write(b"tamper")
    refused=subprocess.run(command,capture_output=True,text=True)
    assert refused.returncode!=0 and "INSTALLER_PACKAGE_VERIFIED_ONLY" not in refused.stdout
+   # Permanent installer may deliberately carry an expired baseline: approval is a different signed object.
+   # Normal OTA activation must still reject this exact expired package.
+   manifest["notBefore"]=iso(now-dt.timedelta(days=2));manifest["expiresAt"]=iso(now-dt.timedelta(days=1))
+   dump(mf,manifest);sf.unlink()
+   run(PS,"-NoProfile","-File",sign,"-KeyName",name,"-Operation","Sign","-Manifest",mf,"-Signature",sf)
+   dump(lock,[dict(path=p.relative_to(inputs).as_posix(),sha256=sha(p.read_bytes())) for p in sorted(inputs.rglob("*")) if p.is_file()])
+   perm=tmp/"permanent";registration=tmp/"registration.json"
+   nextargs=[str(x) for x in args];nextargs[nextargs.index("--out")+1]=str(perm);nextargs[nextargs.index("--archive")+1]=str(tmp/"PERMANENT-FIXTURE.zip")
+   run(*nextargs,"--permanent","--bootstrap-registration",registration)
+   doc=json.loads((perm/"manifest.json").read_text());assert doc["schemaVersion"]==2 and "expiresAt" not in doc
+   assert "INSTALLER_PACKAGE_VERIFIED_ONLY" in run(str(winps),"-NoLogo","-NoProfile","-NonInteractive","-File",perm/"Install-SIG-Activa.ps1","-VerifyOnly")
+   with zipfile.ZipFile(perm/"package.zip") as z:
+    auth=tmp/"authorization.json";authsig=tmp/"authorization.sig"
+    auth.write_bytes(z.read("ota-bootstrap/permanent-authorization.json"));authsig.write_bytes(z.read("ota-bootstrap/permanent-authorization.sig"))
+   stage=tmp/"verified-seed";stage.mkdir()
+   script=tmp/"verify-permanent.ps1"
+   script.write_text(". '"+str(BASE/"ota"/"Verify-DesktopAgentPackage.ps1")+"'\n"+
+     "$p=@{ManifestBytes=[IO.File]::ReadAllBytes('"+str(mf)+"');SignatureBytes=[IO.File]::ReadAllBytes('"+str(sf)+"');LocalTrustedKeyModulusBase64='"+public["modulus"]+"';LocalTrustedKeyExponentBase64='"+public["exponent"]+"';ExpectedReleaseId=[guid]'"+manifest["releaseId"]+"';ExpectedSequence=13;LastInstalledSequence=0;ExpectedVersion='1.0.12';ExpectedManifestSha256='"+sha(mf.read_bytes())+"';LocalPackagePath='"+str(seed)+"';LocalStagingRoot='"+str(stage)+"';ExpectedChannel='staging'}\n"+
+     "$rejected=$false;try{$null=Test-DesktopAgentOtaPackage @p}catch{$rejected=$_.Exception.Message -match 'PACKAGE_EXPIRED'};if(-not $rejected){throw 'Expired update was accepted'}\n"+
+     "$p.PermanentSeedAuthorizationBytes=[IO.File]::ReadAllBytes('"+str(auth)+"');$p.PermanentSeedAuthorizationSignature=[IO.File]::ReadAllBytes('"+str(authsig)+"');$r=Test-DesktopAgentOtaPackage @p;if($r.version -cne '1.0.12'){throw 'Permanent seed not accepted'};Write-Output 'PERMANENT_SEED_OK'\n"+
+     "$p.LastInstalledSequence=1;try{$null=Test-DesktopAgentOtaPackage @p;throw 'unexpected success'}catch{if($_.Exception.Message -notmatch 'PERMANENT_SEED_AUTHORIZATION_INVALID'){throw}}\n",encoding="utf8")
+   assert "PERMANENT_SEED_OK" in run(PS,"-NoProfile","-NonInteractive","-File",script)
    # Missing asset fails before publishing an installer.
    missing=inputs/"runtime/python/python.exe";missing.unlink()
    rejected=subprocess.run([str(x) for x in args],capture_output=True,text=True)
