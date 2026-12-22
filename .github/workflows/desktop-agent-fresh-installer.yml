@@ -1,0 +1,32 @@
+name: Windows first-install validation
+on:
+  pull_request:
+    paths:
+      - 'scripts/desktop-agent/**'
+      - '.github/workflows/desktop-agent-fresh-installer.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/desktop-agent/**'
+      - '.github/workflows/desktop-agent-fresh-installer.yml'
+permissions:
+  contents: read
+jobs:
+  verify-fixture:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Parse installer PowerShell scripts
+        shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem -LiteralPath scripts/desktop-agent/installer -Filter *.ps1) {
+            $tokens=$null; $errors=$null
+            $null=[Management.Automation.Language.Parser]::ParseFile($f.FullName,[ref]$tokens,[ref]$errors)
+            if ($errors.Count) { throw ($f.Name+': '+($errors.Message -join '; ')) }
+          }
+      - name: Sign disposable fixture and check Windows install entry point
+        shell: pwsh
+        run: python -B scripts/desktop-agent/test-fresh-installer-windows.py
