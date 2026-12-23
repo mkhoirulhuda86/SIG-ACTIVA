@@ -1,3 +1,4 @@
+import { applySecurityHeaders } from '@/lib/security-headers';
 import { otaProfile } from './lib/desktop-agent/ota-environment.mjs';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionCookieName, verifySessionToken } from '@/lib/session';
@@ -23,21 +24,6 @@ const FINANCE_READ_ROLES = [
 const FINANCE_WRITE_ROLES = ['ADMIN_SYSTEM', 'STAFF_ACCOUNTING'];
 const POST_READ_LIKE_PATHS = ['/api/fluktuasi/analyze', '/api/fluktuasi/chat', '/api/fluktuasi/download'];
 
-function applySecurityHeaders(response: NextResponse): NextResponse {
-  response.headers.set('X-Frame-Options', 'DENY');
-  response.headers.set('X-Content-Type-Options', 'nosniff');
-  response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
-  response.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  const isProduction = process.env.NODE_ENV === 'production';
-  const scriptSrc = isProduction
-    ? "script-src 'self' 'unsafe-inline';"
-    : "script-src 'self' 'unsafe-inline' 'unsafe-eval';";
-  response.headers.set(
-    'Content-Security-Policy',
-    `default-src 'self'; img-src 'self' data: blob:; ${scriptSrc} style-src 'self' 'unsafe-inline'; connect-src 'self' https: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';`
-  );
-  return response;
-}
 
 function isPublicPage(pathname: string): boolean {
   return PUBLIC_PAGE_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));

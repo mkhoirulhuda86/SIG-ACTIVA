@@ -69,6 +69,7 @@ test('login verifies credentials before checking state and never auto-approves a
   const prisma = {user:{findUnique: async()=>fixture,update:async()=>{writes++;throw Error('Unexpected login mutation');}}};
   const {POST} = loadTs('../app/api/auth/login/route.ts',{
     '@/lib/session':sessionModule,
+    '@/lib/security-events':{securityEvent:()=>{}},
     '@/lib/prisma':{prisma},
     '@/lib/rate-limit':{getClientIp:()=> 'synthetic',checkRateLimit:async()=>({allowed:true})}
   });
@@ -186,4 +187,26 @@ test('formerly middleware-only financial endpoints enforce server-side authoriza
     assert.equal(await route[method](request),denied,file+' '+method);
     assert.equal(calls,1);
   }
+});
+
+test('security events record only fixed fields and numeric IDs', async () => {
+  const {securityEvent}=await import('../lib/security-events.ts');
+  const original=console.info;
+  let entry;
+  try {console.info=(json)=>{entry=JSON.parse(json)};securityEvent('login-success',42, 'synthetic-secret');}
+  finally {console.info=original;}
+  assert.equal(entry.kind,'security');
+  assert.equal(entry.event,'login-success');
+  assert.equal(entry.actorId,42);
+  assert.equal(entry.targetId,undefined);
+  assert.deepEqual(Object.keys(entry).sort(),['actorId','event','kind','timestamp']);
+});
+test('production security headers explicitly block inline event handler scripts', () => {
+  const {applySecurityHeaders}=loadTs('../lib/security-headers.ts',{});
+  const r=applySecurityHeaders(new Response());
+  const csp=r.headers.get('content-security-policy');
+  assert.ok(csp.includes("script-src-attr 'none'"));
+  assert.ok(csp.includes("object-src 'none'"));
+  assert.ok(csp.includes("frame-ancestors 'none'"));
+  assert.equal(r.headers.get('x-content-type-options'),'nosniff');
 });

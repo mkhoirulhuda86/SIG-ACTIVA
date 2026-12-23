@@ -221,3 +221,58 @@ Before starting any task, read this AGENTS.md, read `.agents/skills/ui-ux-pro-ma
 - If shell/Python is unavailable, read the skill and relevant local references directly, disclose that search could not run, and never fabricate search results.
 - Before completion, report skill files read, actual query/result (or fallback), UI/UX decisions, test results and remaining issues. Include the evidence in PR descriptions. Run applicable lint/build/tests and responsive, keyboard and interaction checks; do not claim unperformed checks.
 - Batch changes into one meaningful remote push. Do not redesign unrelated screens or change production data.
+
+## Mandatory security and software supply-chain policy (all modules and agents)
+
+This section is a release gate for **every** change, including UI, backend, CI,
+installer, Desktop Agent, SAP automation and OTA. Read
+`docs/security/RELEASE_SECURITY.md` before starting. Security overrides convenience,
+speed and design suggestions; never weaken a control to make a test pass.
+
+- Threat-model the change: assets, trust boundaries, roles, unauthorized access,
+  injection, file uploads, secrets, data exposure, abuse and failure paths. Use
+  server-side authorization with verified active accounts, least privilege,
+  strict input validation, same-origin checks and fail-closed behavior. Do not
+  use real SAP credentials or production transactions/data for tests.
+- Prefer existing vetted dependencies and platform standard libraries. Before
+  introducing/upgrading any direct or transitive dependency, verify the exact
+  package identity and publisher, official source/repository, maintenance status,
+  security advisories (including development/build dependencies), license,
+  dependency tree, integrity hash, lifecycle scripts/native binaries, and
+  documented malware/compromise or repeated unexplained antivirus detections.
+  Record the evidence and rationale in the PR. Popularity alone is not trust;
+  do not adopt abandoned, typosquatted, unverified or suspicious packages.
+- Use a pinned, frozen lockfile with integrity hashes and trusted registries.
+  Never add an arbitrary URL/Git/local tarball, execute a remote install script,
+  introduce unapproved postinstall/build scripts, obfuscated loaders/packers,
+  or opaque executable payloads. Review all lockfile changes. The existing
+  SheetJS official CDN exception is version-and-integrity bound; any change
+  needs explicit review. Do not add SpiderBanner.dll or other unreviewed NSIS
+  plugins; prefer the existing signed ZIP installer architecture.
+- Run the all-dependency security audit (including dev/build), policy checks,
+  affected regression tests, TypeScript/build and security tests. Block
+  unresolved findings, missing evidence, failed or skipped checks; do not
+  suppress advisories or use an unsupported override without compatibility tests.
+  Run secret scanning and inspect supply-chain changes before merging.
+- Installer/OTA releases must use independently verified immutable source,
+  signed manifests, SHA-256 for exact artifacts, approved publisher custody,
+  and clean Windows malware scanning of the actual final distribution and
+  its nested contents before publishing. Retain provenance, component/version
+  inventory, scan engine/signature version, date, hash and results. For native
+  executables check trusted Authenticode publisher evidence as applicable.
+  A clean scan is point-in-time evidence, never a guarantee of future detections.
+- If antivirus/EDR reports a suspicious or malicious file, **stop release**,
+  preserve evidence/hash, investigate source and compare verified upstream
+  binaries, use an isolated Windows environment and authorized vendor
+  false-positive submission if appropriate. Never disable antivirus, add
+  exclusions, bypass endpoint protection, repackage merely to evade detections,
+  or upload confidential SAP/company files to external scanners.
+- Use PRs to main; merge only the exact tested head after all required checks
+  and preview are green. Protect main against direct/force pushes and deletion.
+  Never publish an unsigned/unscanned installer or OTA candidate; private
+  signing credentials must stay outside untrusted CI. If a gate cannot run or
+  branch protection is unavailable, disclose it and do not claim enforcement.
+- Record security decisions, remaining risks, scope and evidence. Do not call
+  a release malware-free or guarantee no antivirus alert. Verify production
+  build/alias and read-only smoke after an approved merge; never change
+  antivirus settings or run live SAP posting as a security smoke test.
