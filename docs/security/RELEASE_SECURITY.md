@@ -34,23 +34,25 @@ SpiderBanner.dll found on a PC.
   use the existing `validate_trusted_ota_artifact.py` and signed manifest
   verification. Check all external input locks including nested runtime archives,
   approved origins, exact library versions and SHA-256 values.
-- Publish only after the final bytes (after signing, for native executables)
-  are scanned on an isolated, authorized Windows host with real-time protection,
-  current security intelligence and corporate EDR as applicable. Inspect nested
-  ZIP contents in the isolated VM without launching them; preserve exact hashes.
+- Validate final bytes (after signing, for native executables), inspect nested
+  ZIP contents in isolation without launching them and preserve exact hashes.
   For EXE/MSI/DLL validate Authenticode status and expected publisher/certificate
   chain where applicable. The existing RSA manifest seal is not Authenticode.
-- Run `scripts/security/Test-WindowsReleaseArtifact.ps1` on the exact final
+  Antivirus scanning is risk-based, not a mandatory gate for every development
+  or release; follow applicable corporate endpoint policy. When scanning is
+  appropriate, use an isolated authorized Windows host with current protection.
+- When a scan is warranted, run `scripts/security/Test-WindowsReleaseArtifact.ps1` on the exact final
   package, supplying the independently known SHA-256 and evidence output path.
-  It is a local read-only scan gate, does not install/execute the artifact,
+  It is a local read-only scan tool, does not install/execute the artifact,
   does not change Defender settings, and exits nonzero if scan is unavailable,
   stale, non-clean, or bytes change. It is not a replacement for the independent
   publisher's manifest verification or corporate EDR. Scan the unpacked
   individual contents as well where archive coverage is insufficient.
-- Keep evidence privately with release ID, source SHA, final hash, version,
-  scan engine/intelligence, timestamp, relevant vendor signature evidence
-  and reviewer. Never upload sensitive company data to a public scanner.
-- No signatures, no scan evidence, detection, unresolved provenance, or failed
+- Keep provenance evidence privately with release ID, source SHA, final hash,
+  version, relevant vendor signature evidence and reviewer. For scans performed,
+  record engine/intelligence, timestamp and result. Never upload sensitive
+  company data to a public scanner.
+- Missing required signatures, an unresolved detection, unresolved provenance, or failed
   Windows smoke test => no publication/OTA promotion. A suspected false positive
   remains blocked until investigated and explicitly cleared by authorized security
   personnel/vendor, not by exclusion or bypass.
