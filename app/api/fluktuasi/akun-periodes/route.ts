@@ -1,3 +1,4 @@
+import { requireFinanceRead, requireFinanceWrite } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { broadcast } from '@/lib/sse';
@@ -23,6 +24,8 @@ const dbErrorMessage = (error: unknown, fallback: string): string => {
 
 // ─── GET: Ambil semua account-period records ─────────────────────────────────
 export async function GET(req: NextRequest) {
+  const auth = await requireFinanceRead(req);
+  if ('error' in auth) return auth.error;
   try {
     const { searchParams } = new URL(req.url);
     const accountCode = searchParams.get('accountCode');
@@ -58,6 +61,8 @@ export async function GET(req: NextRequest) {
 
 // ─── POST: Batch upsert account-period records ───────────────────────────────
 export async function POST(req: NextRequest) {
+  const auth = await requireFinanceWrite(req);
+  if ('error' in auth) return auth.error;
   try {
     const body = await req.json();
     const { records, uploadedBy = 'system', fileName = '' } = body as {
@@ -237,6 +242,8 @@ export async function POST(req: NextRequest) {
 
 // ─── DELETE: Hapus semua record (atau per accountCode) ───────────────────────
 export async function DELETE(req: NextRequest) {
+  const auth = await requireFinanceWrite(req);
+  if ('error' in auth) return auth.error;
   try {
     const { searchParams } = new URL(req.url);
     const accountCode = searchParams.get('accountCode');

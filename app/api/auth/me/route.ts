@@ -1,9 +1,10 @@
+import { verifyActiveSessionToken } from '@/lib/server-session';
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionCookieName, verifySessionToken } from '@/lib/session';
+import { getSessionCookieName } from '@/lib/session';
 
 export async function GET(request: NextRequest) {
   const token = request.cookies.get(getSessionCookieName())?.value;
-  const session = await verifySessionToken(token);
+  const session = await verifyActiveSessionToken(token);
 
   if (!session) {
     return NextResponse.json({ authenticated: false }, { status: 401 });

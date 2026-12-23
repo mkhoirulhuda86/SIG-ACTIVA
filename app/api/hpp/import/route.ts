@@ -14,8 +14,8 @@ async function actor(req:NextRequest){
   const session=await verifySessionToken(req.cookies.get(getSessionCookieName())?.value);
   if(!session)throw new ImportError('Unauthorized',401);
   if(!canManageHpp(session.role))throw new ImportError('Forbidden',403);
-  const user=await prisma.user.findUnique({where:{id:session.uid},select:{id:true,role:true,isApproved:true}});
-  if(!user?.isApproved||!canManageHpp(user.role)||user.role!==session.role)throw new ImportError('Forbidden',403);
+  const user=await prisma.user.findUnique({where:{id:session.uid},select:{id:true,role:true,isApproved:true,emailVerified:true}});
+  if(!user?.isApproved||!user.emailVerified||!canManageHpp(user.role)||user.role!==session.role)throw new ImportError('Forbidden',403);
   return user.id;
 }
 function sameOrigin(req:NextRequest){
@@ -83,8 +83,8 @@ export async function POST(req:NextRequest){
     if(correctionNote.length>1000)throw new ImportError('Alasan koreksi maksimal 1000 karakter',400);
     const result=await prisma.$transaction(async tx=>{
       // Recheck actor and current revisions within the same transaction as publication.
-      const user=await tx.user.findUnique({where:{id:uid},select:{role:true,isApproved:true}});
-      if(!user?.isApproved||!canManageHpp(user.role))throw new ImportError('Forbidden',403);
+      const user=await tx.user.findUnique({where:{id:uid},select:{role:true,isApproved:true,emailVerified:true}});
+      if(!user?.isApproved||!user.emailVerified||!canManageHpp(user.role))throw new ImportError('Forbidden',403);
       const plans=await currentPlans(tx,book,selection.map(s=>s.period));
       for(const p of plans){
         if(p.currentId!==selection.find(s=>s.period===p.period)?.currentId)throw new ImportError('Versi berubah. Jalankan preview ulang.',409);

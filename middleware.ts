@@ -187,7 +187,7 @@ export async function middleware(request: NextRequest) {
     return applySecurityHeaders(NextResponse.redirect(loginUrl));
   }
 
-  if (!isApi && isPublicPage(pathname) && isAuthenticated) {
+  if (!isApi && isPublicPage(pathname) && pathname !== '/login' && isAuthenticated) {
     return applySecurityHeaders(NextResponse.redirect(new URL('/', request.url)));
   }
 
