@@ -1,3 +1,4 @@
+import { requireFinanceRead } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { realisasiJournalCostCenter } from '@/lib/accrual-journal-text';
@@ -17,6 +18,8 @@ function formatAmount(amount: number): string {
 
 // GET - Download jurnal SAP format
 export async function GET(request: NextRequest) {
+  const auth = await requireFinanceRead(request);
+  if ('error' in auth) return auth.error;
   try {
     const searchParams = request.nextUrl.searchParams;
     

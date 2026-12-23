@@ -1,5 +1,6 @@
+import { verifyActiveSessionToken } from '@/lib/server-session';
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionCookieName, verifySessionToken } from '@/lib/session';
+import { getSessionCookieName } from '@/lib/session';
 
 export type SessionUser = {
   uid: number;
@@ -20,7 +21,7 @@ export async function requireSession(
   request: NextRequest
 ): Promise<{ user: SessionUser } | { error: NextResponse }> {
   const token = request.cookies.get(getSessionCookieName())?.value;
-  const session = await verifySessionToken(token);
+  const session = await verifyActiveSessionToken(token);
   if (!session) {
     return { error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) };
   }

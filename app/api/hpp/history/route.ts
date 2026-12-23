@@ -1,6 +1,7 @@
+import { verifyActiveSessionToken } from '@/lib/server-session';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getSessionCookieName, verifySessionToken } from '@/lib/session';
+import { getSessionCookieName } from '@/lib/session';
 import { canReadHpp } from '@/lib/hpp/access';
 import { HPP_MAX_OBSERVATIONS, HPP_MAX_COMBINATIONS, parseHppYear, pivotHppHistory } from '@/lib/hpp/history';
 
@@ -10,7 +11,7 @@ function reply(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
 }
 export async function GET(request: NextRequest) {
-  const session = await verifySessionToken(request.cookies.get(getSessionCookieName())?.value);
+  const session = await verifyActiveSessionToken(request.cookies.get(getSessionCookieName())?.value);
   if (!session) return reply({ error: 'Unauthorized' }, 401);
   if (!canReadHpp(session.role)) return reply({ error: 'Forbidden' }, 403);
   let requested: number | null;

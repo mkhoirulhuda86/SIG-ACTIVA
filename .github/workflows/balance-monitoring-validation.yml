@@ -10,6 +10,8 @@ on:
       - 'app/monitoring-accrual/**'
       - 'app/monitoring-prepaid/**'
       - 'lib/session.ts'
+      - 'lib/server-session.ts'
+      - 'middleware.ts'
       - 'lib/api-auth.ts'
       - 'app/api/auth/**'
       - 'lib/email.ts'
@@ -70,7 +72,7 @@ jobs:
         run: BALANCE_SYNTHETIC_VOLUME=true node scripts/balance-hybrid-lifecycle-smoke.mjs
       - run: pnpm test
       - run: pnpm run test:security
-      - run: pnpm audit --prod --audit-level high
+      - run: pnpm audit --prod --audit-level moderate
       - run: pnpm run test:hpp
       - run: node --test supabase/functions/tb-production-workbooks/handler.test.mjs
       - run: pnpm exec tsc --noEmit

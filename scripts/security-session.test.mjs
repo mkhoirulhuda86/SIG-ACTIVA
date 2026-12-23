@@ -45,8 +45,11 @@ function loadTs(relative, replacements) {
   return mockedModule.exports;
 }
 test('API role matrix rejects privilege escalation, invalid sessions and unauthorized writes', async () => {
-  const guards = loadTs('../lib/api-auth.ts',{'@/lib/session':sessionModule});
+  let account;
+  const server = loadTs('../lib/server-session.ts',{'@/lib/session':sessionModule,'@/lib/prisma':{prisma:{user:{findUnique:async()=>account}}}});
+  const guards = loadTs('../lib/api-auth.ts',{'@/lib/session':sessionModule,'@/lib/server-session':server});
   for (const role of roles) {
+    account={id:42,role,name:'Current name',isApproved:true,emailVerified:true};
     const token = await createSessionToken({uid:42,role,name:'Synthetic'});
     const req = new NextRequest('http://localhost/api/test',{headers:{cookie:'sigactiva_session='+token}});
     assert.equal('error' in await guards.requireSession(req),false);
@@ -140,4 +143,47 @@ test('ExcelJS official browser entry still produces valid workbook', async () =>
   const nodeBook=new (require('exceljs').Workbook)();
   await nodeBook.xlsx.load(bytes);
   assert.deepEqual(nodeBook.getWorksheet('Synthetic').getRow(1).values.slice(1),['0000000001',-1.25]);
+});
+
+test('active session requires current database approval, email verification and unchanged role', async () => {
+  const valid={id:42,role:'STAFF_ACCOUNTING',name:'Current name',isApproved:true,emailVerified:true};
+  let account=valid, calls=0, unavailable=false;
+  const server=loadTs('../lib/server-session.ts',{'@/lib/session':sessionModule,'@/lib/prisma':{prisma:{user:{findUnique:async query=>{
+    calls++; assert.equal(query.where.id,42);
+    if(unavailable) throw new Error('Synthetic DB failure');
+    return account;
+  }}}}});
+  const token=await createSessionToken({uid:42,role:valid.role,name:'Stale name'});
+  assert.equal(await server.verifyActiveSessionToken('invalid'),null);
+  assert.equal(calls,0);
+  assert.equal((await server.verifyActiveSessionToken(token)).name,valid.name);
+  for(const state of [null,{...valid,isApproved:false},{...valid,emailVerified:false},{...valid,role:'AUDITOR_INTERNAL'}]){
+    account=state; assert.equal(await server.verifyActiveSessionToken(token),null);
+  }
+  account=valid; unavailable=true; assert.equal(await server.verifyActiveSessionToken(token),null);
+});
+
+test('formerly middleware-only financial endpoints enforce server-side authorization before work', async () => {
+  const cases = [
+    ['notifications/route.ts','GET','requireFinanceRead'],
+    ['notifications/push/route.ts','POST','requireAdmin'],
+    ['dashboard/summary/route.ts','GET','requireFinanceRead'],
+    ['accrual/jurnal/download/route.ts','GET','requireFinanceRead'],
+    ['accrual/realisasi/import/route.ts','POST','requireFinanceWrite'],
+    ['accrual/periode-costcenter/import/route.ts','POST','requireFinanceWrite'],
+    ['fluktuasi/akun-periodes/route.ts','GET','requireFinanceRead'],
+    ['fluktuasi/akun-periodes/route.ts','POST','requireFinanceWrite'],
+    ['fluktuasi/akun-periodes/route.ts','DELETE','requireFinanceWrite'],
+  ];
+  for (const [file,method,guard] of cases) {
+    let calls=0;
+    const denied={status:401};
+    const source=readFileSync(new URL('../app/api/'+file,import.meta.url),'utf8');
+    const imports = Object.fromEntries([...source.matchAll(/from ['"](@\/lib\/[^'"]+)['"]/g)].map(m=>[m[1],{}]));
+    imports['@/lib/api-auth']={[guard]:async()=>{calls++;return {error:denied};}};
+    const route=loadTs('../app/api/'+file,imports);
+    const request=new NextRequest('http://localhost/api/test',{method});
+    assert.equal(await route[method](request),denied,file+' '+method);
+    assert.equal(calls,1);
+  }
 });

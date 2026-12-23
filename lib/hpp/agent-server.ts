@@ -28,8 +28,8 @@ export async function user(req:NextRequest,write=false,admin=false){
  const s=await verifySessionToken(req.cookies.get(getSessionCookieName())?.value);
  if(!s)throw new AgentError('Unauthorized',401);
  if(!canManageHpp(s.role)||(admin&&s.role!=='ADMIN_SYSTEM'))throw new AgentError('Forbidden',403);
- const u=await prisma.user.findUnique({where:{id:s.uid},select:{id:true,role:true,isApproved:true}});
- if(!u?.isApproved||u.role!==s.role)throw new AgentError('Forbidden',403);
+ const u=await prisma.user.findUnique({where:{id:s.uid},select:{id:true,role:true,isApproved:true,emailVerified:true}});
+ if(!u?.isApproved||!u.emailVerified||u.role!==s.role)throw new AgentError('Forbidden',403);
  return u;
 }
 export async function device(req:NextRequest){

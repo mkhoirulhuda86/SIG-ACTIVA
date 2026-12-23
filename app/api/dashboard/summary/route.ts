@@ -1,3 +1,4 @@
+import { requireFinanceRead } from '@/lib/api-auth';
 
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
@@ -56,6 +57,8 @@ const dashboardSummaryCache = globalForDashboardSummary.dashboardSummaryCache ??
 globalForDashboardSummary.dashboardSummaryCache = dashboardSummaryCache;
 
 export async function GET(req: NextRequest) {
+  const auth = await requireFinanceRead(req);
+  if ('error' in auth) return auth.error;
   try {
     const now = Date.now();
     if (dashboardSummaryCache.payload && dashboardSummaryCache.expiresAt > now) {

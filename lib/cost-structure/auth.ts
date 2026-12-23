@@ -1,6 +1,6 @@
+import { verifyActiveSessionToken } from '@/lib/server-session';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireSession, type SessionUser } from '@/lib/api-auth';
-import { verifySessionToken } from '@/lib/session';
 import { COST_STRUCTURE_PREPARE_ROLES } from './permissions';
 import { COST_STRUCTURE_READ_ROLES, isCostStructureAuthorized, type CostStructurePermission } from './role-authorization';
 export { COST_STRUCTURE_PREPARE_ROLES, isCostStructurePrepareRole } from './permissions';
@@ -46,7 +46,7 @@ async function verifyCostStructureSessionRole(
   token: string | null | undefined,
   allowedRoles: readonly string[]
 ): Promise<SessionUser | null> {
-  const session = await verifySessionToken(token);
+  const session = await verifyActiveSessionToken(token);
   if (!session || !allowedRoles.includes(session.role)) {
     return null;
   }

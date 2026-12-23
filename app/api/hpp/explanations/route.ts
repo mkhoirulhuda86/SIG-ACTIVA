@@ -18,8 +18,8 @@ function handle(e: unknown) {
 async function actor(req: NextRequest) {
   const s=await verifySessionToken(req.cookies.get(getSessionCookieName())?.value);
   if(!s) throw new RequestError('Unauthorized',401);
-  const u=await prisma.user.findUnique({where:{id:s.uid},select:{id:true,role:true,isApproved:true}});
-  if(!u?.isApproved || u.role!==s.role || !canReadHpp(u.role)) throw new RequestError('Forbidden',403);
+  const u=await prisma.user.findUnique({where:{id:s.uid},select:{id:true,role:true,isApproved:true,emailVerified:true}});
+  if(!u?.isApproved || !u.emailVerified || u.role!==s.role || !canReadHpp(u.role)) throw new RequestError('Forbidden',403);
   return u;
 }
 export async function GET(req: NextRequest) {
@@ -54,8 +54,8 @@ export async function PUT(req: NextRequest) {
       throw new RequestError('Periode, versi, atau penjelasan tidak valid (maks. 4000 karakter).',400);
     const scope={fiscalYear,materialCode,plant,fiscalPeriod};
     const saved=await prisma.$transaction(async tx=>{
-      const activeUser=await tx.user.findUnique({where:{id:user.id},select:{role:true,isApproved:true}});
-      if(!activeUser?.isApproved||!canManageHpp(activeUser.role))throw new RequestError('Forbidden',403);
+      const activeUser=await tx.user.findUnique({where:{id:user.id},select:{role:true,isApproved:true,emailVerified:true}});
+      if(!activeUser?.isApproved||!activeUser.emailVerified||!canManageHpp(activeUser.role))throw new RequestError('Forbidden',403);
       const versions=await tx.hppPeriodVersion.findMany({where:{fiscalYear,fiscalPeriod:{in:fiscalPeriod===1?[1]:[fiscalPeriod-1,fiscalPeriod]},isCurrent:true,publishedAt:{not:null}},select:{id:true,fiscalPeriod:true,revision:true}});
       const current=versions.find(v=>v.fiscalPeriod===fiscalPeriod);
       const previous=versions.find(v=>v.fiscalPeriod===fiscalPeriod-1);
