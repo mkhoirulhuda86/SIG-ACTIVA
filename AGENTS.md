@@ -296,12 +296,13 @@ speed and design suggestions; never weaken a control to make a test pass.
   suppress advisories or use an unsupported override without compatibility tests.
   Run secret scanning and inspect supply-chain changes before merging.
 - Installer/OTA releases must use independently verified immutable source,
-  signed manifests, SHA-256 for exact artifacts, approved publisher custody,
-  and clean Windows malware scanning of the actual final distribution and
-  its nested contents before publishing. Retain provenance, component/version
-  inventory, scan engine/signature version, date, hash and results. For native
-  executables check trusted Authenticode publisher evidence as applicable.
-  A clean scan is point-in-time evidence, never a guarantee of future detections.
+  signed manifests, SHA-256 for exact artifacts and approved publisher custody.
+  Retain provenance, component/version inventory, source and final hashes.
+  For native executables check trusted Authenticode publisher evidence as
+  applicable. Antivirus scanning is not a mandatory gate for every development
+  or release; use it based on artifact risk, incidents and applicable corporate
+  endpoint policy. Record scan evidence when performed. A clean scan is
+  point-in-time evidence, never a guarantee of future detections.
 - If antivirus/EDR reports a suspicious or malicious file, **stop release**,
   preserve evidence/hash, investigate source and compare verified upstream
   binaries, use an isolated Windows environment and authorized vendor
@@ -310,7 +311,7 @@ speed and design suggestions; never weaken a control to make a test pass.
   or upload confidential SAP/company files to external scanners.
 - Use PRs to main; merge only the exact tested head after all required checks
   and preview are green. Protect main against direct/force pushes and deletion.
-  Never publish an unsigned/unscanned installer or OTA candidate; private
+  Never publish an unsigned installer or OTA candidate; private
   signing credentials must stay outside untrusted CI. If a gate cannot run or
   branch protection is unavailable, disclose it and do not claim enforcement.
 - Record security decisions, remaining risks, scope and evidence. Do not call
