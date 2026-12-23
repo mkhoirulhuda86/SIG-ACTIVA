@@ -22,8 +22,8 @@ test('reject missing, malformed, tampered, and expired sessions', async () => {
   }
 });
 test('reject signed payloads with invalid identity, role or expiry shape', async () => {
-  const valid = { uid:42,role:'STAFF_ACCOUNTING',name:'Synthetic',exp:exp() };
-  for (const patch of [{uid:0},{uid:-1},{uid:'42'},{uid:1.5},{role:'UNKNOWN'},{role:[]},{name:null},{exp:'9999999999'},{exp:1.5}]) {
+  const valid = { sid:crypto.randomUUID(), uid:42,role:'STAFF_ACCOUNTING',name:'Synthetic',exp:exp() };
+  for (const patch of [{sid:undefined},{sid:'invalid'},{uid:0},{uid:-1},{uid:'42'},{uid:1.5},{role:'UNKNOWN'},{role:[]},{name:null},{exp:'9999999999'},{exp:1.5}]) {
     assert.equal(await verifySessionToken(signed({...valid,...patch})),null);
   }
 });
@@ -46,7 +46,7 @@ function loadTs(relative, replacements) {
 }
 test('API role matrix rejects privilege escalation, invalid sessions and unauthorized writes', async () => {
   let account;
-  const server = loadTs('../lib/server-session.ts',{'@/lib/session':sessionModule,'@/lib/prisma':{prisma:{user:{findUnique:async()=>account}}}});
+  const server = loadTs('../lib/server-session.ts',{'@/lib/session':sessionModule,'@/lib/prisma':{prisma:{$queryRaw:async()=>account?.isApproved&&account.emailVerified?[account]:[]}}});
   const guards = loadTs('../lib/api-auth.ts',{'@/lib/session':sessionModule,'@/lib/server-session':server});
   for (const role of roles) {
     account={id:42,role,name:'Current name',isApproved:true,emailVerified:true};
@@ -67,10 +67,12 @@ test('login verifies credentials before checking state and never auto-approves a
   const hash = await bcrypt.hash(password,4);
   let fixture = null, writes = 0;
   const prisma = {user:{findUnique: async()=>fixture,update:async()=>{writes++;throw Error('Unexpected login mutation');}}};
+  const issueActiveSession=async user=>createSessionToken({uid:user.id,role:user.role,name:user.name});
   const {POST} = loadTs('../app/api/auth/login/route.ts',{
     '@/lib/session':sessionModule,
     '@/lib/security-events':{securityEvent:()=>{}},
     '@/lib/prisma':{prisma},
+    '@/lib/server-session':{issueActiveSession},
     '@/lib/rate-limit':{getClientIp:()=> 'synthetic',checkRateLimit:async()=>({allowed:true})}
   });
   const request = (pass)=>new NextRequest('http://localhost/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:'synthetic@example.invalid',password:pass})});
@@ -149,11 +151,11 @@ test('ExcelJS official browser entry still produces valid workbook', async () =>
 test('active session requires current database approval, email verification and unchanged role', async () => {
   const valid={id:42,role:'STAFF_ACCOUNTING',name:'Current name',isApproved:true,emailVerified:true};
   let account=valid, calls=0, unavailable=false;
-  const server=loadTs('../lib/server-session.ts',{'@/lib/session':sessionModule,'@/lib/prisma':{prisma:{user:{findUnique:async query=>{
-    calls++; assert.equal(query.where.id,42);
+  const server=loadTs('../lib/server-session.ts',{'@/lib/session':sessionModule,'@/lib/prisma':{prisma:{$queryRaw:async (_strings,_sid,uid,role)=>{
+    calls++; assert.equal(uid,42);
     if(unavailable) throw new Error('Synthetic DB failure');
-    return account;
-  }}}}});
+    return account?.isApproved&&account.emailVerified&&account.role===role?[account]:[];
+  }}}});
   const token=await createSessionToken({uid:42,role:valid.role,name:'Stale name'});
   assert.equal(await server.verifyActiveSessionToken('invalid'),null);
   assert.equal(calls,0);
@@ -206,7 +208,93 @@ test('production security headers explicitly block inline event handler scripts'
   const r=applySecurityHeaders(new Response());
   const csp=r.headers.get('content-security-policy');
   assert.ok(csp.includes("script-src-attr 'none'"));
+  const script = csp.match(/script-src ([^;]+);/)[1];
+  assert.match(script, /'nonce-[A-Za-z0-9+/=]+'/);
+  assert.ok(!script.includes('unsafe-inline'));
   assert.ok(csp.includes("object-src 'none'"));
   assert.ok(csp.includes("frame-ancestors 'none'"));
   assert.equal(r.headers.get('x-content-type-options'),'nosniff');
+});
+
+
+// Exercise the actual migration and real server session SQL using disposable PGlite.
+test('persisted grants: logout, password/role changes, admin revocation, legacy rejection and RLS', async () => {
+  const {PGlite}=await import('@electric-sql/pglite');
+  const db=new PGlite();
+  try {
+    await db.exec(`CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
+      CREATE TABLE public.users(id integer PRIMARY KEY, name text, email text, password text, role text, "isApproved" boolean, "emailVerified" boolean);
+      INSERT INTO users VALUES(42,'Synthetic','synthetic@example.invalid','synthetic-hash','STAFF_ACCOUNTING',true,true);`);
+    const migration=readFileSync(new URL('../supabase/migrations/20261223140000_auth_session_revocation.sql',import.meta.url),'utf8');
+    assert.equal(migration,readFileSync(new URL('../prisma/migrations/20261223140000_auth_session_revocation/migration.sql',import.meta.url),'utf8'));
+    await db.exec(migration);
+    const query=(strings,...args)=>db.query(strings.reduce((s,x,i)=>s+(i?'$'+i:'')+x,''),args);
+    const prisma={$queryRaw:async (...args)=>(await query(...args)).rows,
+      $executeRaw:async (...args)=>(await query(...args)).affectedRows,
+      $transaction:fn=>fn(prisma)};
+    const server=loadTs('../lib/server-session.ts',{'@/lib/session':sessionModule,'@/lib/prisma':{prisma}});
+    const user={id:42,role:'STAFF_ACCOUNTING',name:'Synthetic',password:'synthetic-hash'};
+    const first=await server.issueActiveSession(user), second=await server.issueActiveSession(user);
+    assert.ok(first&&second&&first!==second);
+    assert.equal((await server.verifyActiveSessionToken(first)).uid,42);
+    assert.equal(await server.verifyActiveSessionToken(await createSessionToken({uid:42,role:user.role,name:user.name})),null);
+    assert.equal(await server.verifyActiveSessionToken(signed({uid:42,role:user.role,name:user.name,exp:exp()})),null);
+    const logout=loadTs('../app/api/auth/logout/route.ts',{'@/lib/session':sessionModule,'@/lib/server-session':server,'@/lib/security-events':{securityEvent:()=>{}}});
+    const req=origin=>new NextRequest('http://localhost/api/auth/logout',{method:'POST',headers:{origin,cookie:'sigactiva_session='+first}});
+    assert.equal((await logout.POST(req('https://invalid.example'))).status,403);
+    assert.ok(await server.verifyActiveSessionToken(first));
+    assert.equal((await logout.POST(req('http://localhost'))).status,200);
+    assert.equal(await server.verifyActiveSessionToken(first),null);
+    assert.ok(await server.verifyActiveSessionToken(second));
+    await db.exec("UPDATE users SET password='changed' WHERE id=42");
+    assert.equal(await server.verifyActiveSessionToken(second),null);
+    assert.equal(await server.issueActiveSession(user),null);
+    const changed={...user,password:'changed'};
+    const third=await server.issueActiveSession(changed);
+    await db.exec("UPDATE users SET role='AUDITOR_INTERNAL' WHERE id=42; UPDATE users SET role='STAFF_ACCOUNTING' WHERE id=42;");
+    assert.equal(await server.verifyActiveSessionToken(third),null);
+    const fourth=await server.issueActiveSession(changed);
+    const fifth=await server.issueActiveSession(changed);
+    assert.equal(await server.revokeAllUserSessions(42),2);
+    assert.equal(await server.verifyActiveSessionToken(fourth),null);
+    assert.equal(await server.verifyActiveSessionToken(fifth),null);
+    assert.equal((await db.query("SELECT has_table_privilege('anon','public.auth_sessions','SELECT') AS allowed")).rows[0].allowed,false);
+    assert.equal((await db.query("SELECT has_table_privilege('authenticated','public.auth_sessions','SELECT') AS allowed")).rows[0].allowed,false);
+    assert.equal((await db.query("SELECT relrowsecurity FROM pg_class WHERE oid='public.auth_sessions'::regclass")).rows[0].relrowsecurity,true);
+  } finally { await db.close(); }
+});
+test('account status requires admin and login only discloses state after correct password', async () => {
+  let reads=0; const route=loadTs('../app/api/users/check/route.ts',{
+    '@/lib/prisma':{prisma:{user:{findUnique:async()=>{reads++;return {emailVerified:true,isApproved:true}}}}},
+    '@/lib/api-auth':{requireAdmin:async()=>({error:new Response(null,{status:401})})},
+    '@/lib/rate-limit':{getClientIp:()=> 'fixture',checkRateLimit:async()=>({allowed:true})}
+  });
+  const req=new NextRequest('http://localhost/api/users/check',{method:'POST',body:JSON.stringify({email:'fixture@example.invalid'})});
+  assert.equal((await route.POST(req)).status,401);
+  assert.equal(reads,0);
+});
+test('nonce varies, matches forwarded request CSP, and protected responses are non-cacheable', async () => {
+  const {createCspNonce,contentSecurityPolicy,applySecurityHeaders}=loadTs('../lib/security-headers.ts',{});
+  const a=createCspNonce(),b=createCspNonce();assert.notEqual(a,b);
+  const policy=contentSecurityPolicy(a);
+  assert.match(policy,new RegExp("nonce-"+a.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&')));
+  const resp=applySecurityHeaders(new Response(),a);
+  assert.equal(resp.headers.get('content-security-policy'),policy);
+  assert.ok(!policy.match(/script-src ([^;]+);/)[1].includes('unsafe-inline'));
+  assert.ok(policy.includes("worker-src 'self' blob:"));
+});
+
+test('registration response is generic for new and duplicate accounts', async () => {
+  let duplicate=false, sent=0;
+  const route=loadTs('../app/api/auth/register/route.ts',{
+    '@/lib/prisma':{prisma:{user:{create:async()=>{if(duplicate)throw {code:'P2002'};return {id:1}}}}},
+    '@/lib/email':{sendVerificationEmail:async()=>{sent++}},
+    '@/lib/rate-limit':{getClientIp:()=> 'fixture',checkRateLimit:async()=>({allowed:true})},
+    bcryptjs:{hash:async()=> 'synthetic-hash'}
+  });
+  const req=()=>new NextRequest('http://localhost/api/auth/register',{method:'POST',body:JSON.stringify({username:'fixture',email:'fixture@example.invalid',password:'Test1234',name:'Fixture'})});
+  const fresh=await route.POST(req());duplicate=true;
+  const existing=await route.POST(req());
+  assert.equal(fresh.status,existing.status);assert.deepEqual(await fresh.json(),await existing.json());
+  assert.equal(sent,1);
 });

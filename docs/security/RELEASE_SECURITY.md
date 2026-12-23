@@ -63,9 +63,8 @@ SpiderBanner.dll found on a PC.
 
 ## Follow-ups requiring separate rollout
 
-Nonce CSP requires dynamic rendering and verified browser/performance tests
-(including worker/PWA, GSAP and export flows); do not remove inline allowances
-blindly. Persisted per-session revocation needs a reviewed DB migration, backfill/
-legacy session strategy, and controlled production DDL per AGENTS.md. Neither
-can be declared complete by policy alone. Monitor structured security events
+Follow the controlled rollout in SESSION_CSP_ROLLOUT.md for persisted session
+revocation, enumeration hardening and nonce CSP. Verify browser compatibility
+(including worker/PWA, GSAP and export flows), performance, and approved production
+DDL before declaring completion. Monitor structured security events
 without recording passwords, tokens, SAP data or sensitive request bodies.

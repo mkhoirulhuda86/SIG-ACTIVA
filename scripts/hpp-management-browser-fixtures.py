@@ -14,7 +14,7 @@ def b64(value):
     return base64.urlsafe_b64encode(value).decode().rstrip('=')
 
 payload = b64(json.dumps({'uid':987654,'role':'ADMIN_SYSTEM','name':'HPP Fixture','exp':int(time.time())+600}).encode())
-token = payload+'.'+b64(hmac.new(SECRET.encode(),payload.encode(),hashlib.sha256).digest())
+token=os.environ['SIG_FIXTURE_SESSION_TOKEN']
 
 def check(browser, width):
     ctx = browser.new_context(viewport={'width':width,'height':820}, reduced_motion='reduce')

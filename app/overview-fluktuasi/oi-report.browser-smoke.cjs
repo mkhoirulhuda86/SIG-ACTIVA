@@ -1,6 +1,5 @@
 /* Offline app-route smoke; no real app credentials or financial writes. */
 const assert=require('node:assert/strict');
-const {createHmac}=require('node:crypto');
 const {createRequire}=require('node:module');
 const {join}=require('node:path');
 const fixtureRoot=process.env.SIG_BROWSER_FIXTURE_ROOT, secret=process.env.AUTH_SECRET;
@@ -17,8 +16,8 @@ const data=['2026-08','2026-09'].map((periode,i)=>({accountCode:'71510101',perio
    const page=await browser.newPage({viewport:{width,height:860},reducedMotion:'reduce'});
    page.setDefaultTimeout(15000);
    page.setDefaultNavigationTimeout(90000);
-   const payload=Buffer.from(JSON.stringify({uid:1,role:'STAFF_ACCOUNTING',name:'Fixture',exp:Math.floor(Date.now()/1000)+600})).toString('base64url');
-   await page.context().addCookies([{name:'sigactiva_session',value:payload+'.'+createHmac('sha256',secret).update(payload).digest('base64url'),url}]);
+   if (!process.env.SIG_FIXTURE_SESSION_TOKEN) throw Error('Use a persisted session from the disposable local fixture DB');
+   await page.context().addCookies([{name:'sigactiva_session',value:process.env.SIG_FIXTURE_SESSION_TOKEN,url}]);
    await page.addInitScript(()=>{localStorage.setItem('isAuthenticated','true');localStorage.setItem('userRole','STAFF_ACCOUNTING');});
    let mode='required-error', writes=0;
    await page.route('**/api/**',r=>r.fulfill({json:[]}));
