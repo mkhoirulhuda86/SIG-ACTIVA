@@ -3,11 +3,18 @@ import nodemailer from 'nodemailer';
 // Gmail SMTP Configuration
 const transporter = nodemailer.createTransport({
   service: 'gmail',
+  disableFileAccess: true,
+  disableUrlAccess: true,
   auth: {
     user: process.env.GMAIL_USER,
     pass: process.env.GMAIL_APP_PASSWORD,
   },
 });
+
+// Escape values supplied by users before inserting them into HTML emails.
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!));
+}
 
 // Email sender
 const EMAIL_FROM = process.env.EMAIL_FROM || process.env.GMAIL_USER || 'noreply@gmail.com';
@@ -17,7 +24,7 @@ export async function sendVerificationEmail(
   verificationToken: string,
   name: string
 ) {
-  const verificationUrl = `${process.env.NEXT_PUBLIC_APP_URL}/verify-email?token=${verificationToken}`;
+  const verificationUrl = `${process.env.NEXT_PUBLIC_APP_URL}/verify-email?token=${encodeURIComponent(verificationToken)}`;
 
   try {
     await transporter.sendMail({
@@ -45,15 +52,15 @@ export async function sendVerificationEmail(
                 <p>Sistem Informasi Akuntansi PT Semen Indonesia Grup</p>
               </div>
               <div class="content">
-                <h2>Halo ${name},</h2>
+                <h2>Halo ${escapeHtml(name)},</h2>
                 <p>Terima kasih telah mendaftar di SIG ACTIVA!</p>
                 <p>Untuk melanjutkan, silakan verifikasi email Anda dengan mengklik tombol di bawah ini:</p>
                 <div style="text-align: center;">
-                  <a href="${verificationUrl}" class="button">Verifikasi Email</a>
+                  <a href="${escapeHtml(verificationUrl)}" class="button">Verifikasi Email</a>
                 </div>
                 <p>Atau copy link berikut ke browser Anda:</p>
                 <p style="background: #fff; padding: 10px; border: 1px solid #e5e7eb; border-radius: 5px; word-break: break-all;">
-                  ${verificationUrl}
+                  ${escapeHtml(verificationUrl)}
                 </p>
                 <p><strong>Setelah email terverifikasi</strong>, akun Anda akan menunggu persetujuan dari Admin System sebelum dapat login.</p>
                 <p style="color: #6b7280; font-size: 14px; margin-top: 20px;">
@@ -121,8 +128,8 @@ export async function sendAdminNotification(
                 <p>User baru telah berhasil memverifikasi email dan menunggu persetujuan Anda:</p>
                 
                 <div class="user-info">
-                  <p><strong>Nama:</strong> ${userName}</p>
-                  <p><strong>Email:</strong> ${userEmail}</p>
+                  <p><strong>Nama:</strong> ${escapeHtml(userName)}</p>
+                  <p><strong>Email:</strong> ${escapeHtml(userEmail)}</p>
                   <p><strong>User ID:</strong> #${userId}</p>
                   <p><strong>Status:</strong> ✅ Email Verified, ⏳ Pending Approval</p>
                 </div>
@@ -130,7 +137,7 @@ export async function sendAdminNotification(
                 <p>Silakan login ke sistem untuk meninjau dan menyetujui user baru ini:</p>
                 
                 <div style="text-align: center;">
-                  <a href="${approveUrl}" class="button">Kelola User</a>
+                  <a href="${escapeHtml(approveUrl)}" class="button">Kelola User</a>
                 </div>
 
                 <p style="color: #6b7280; font-size: 14px; margin-top: 20px;">
