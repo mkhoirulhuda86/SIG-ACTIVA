@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
 
     const { email, password } = await request.json();
 
-    if (!email || !password) {
+    if (typeof email !== 'string' || typeof password !== 'string' || !email || !password || email.length > 320 || password.length > 1024) {
       return NextResponse.json(
         { error: 'Email dan password harus diisi' },
         { status: 400 }
@@ -39,34 +39,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Auto-verify dan approve admin yang sudah ada sebelumnya
-    if (user.role === 'ADMIN_SYSTEM' && (!user.emailVerified || !user.isApproved)) {
-      await prisma.user.update({
-        where: { id: user.id },
-        data: {
-          emailVerified: true,
-          isApproved: true,
-          verificationToken: null,
-        },
-      });
-      user.emailVerified = true;
-      user.isApproved = true;
+    // Verify credentials before disclosing account state. Login must never
+    // approve accounts or mark their email verified; explicit admin/verification flows own that.
+    const isPasswordValid = await bcrypt.compare(password, user.password);
+    if (!isPasswordValid) {
+      return NextResponse.json({ error: 'Email atau password salah' }, { status: 401 });
     }
 
-    // Auto-fix: Jika user sudah approved tapi email belum verified, auto verify
-    // Ini untuk handle kasus dimana admin approve sebelum user klik link email
-    if (user.isApproved && !user.emailVerified) {
-      await prisma.user.update({
-        where: { id: user.id },
-        data: {
-          emailVerified: true,
-          verificationToken: null,
-        },
-      });
-      user.emailVerified = true;
-    }
-
-    // Check if email is verified (skip for admin yang baru di-update)
+    // Enforce explicit email verification
     if (!user.emailVerified) {
       return NextResponse.json(
         { error: 'Email Anda belum diverifikasi. Silakan cek email untuk link verifikasi.' },
@@ -74,21 +54,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Check if user is approved (skip for admin yang baru di-update)
+    // Enforce explicit admin approval
     if (!user.isApproved) {
       return NextResponse.json(
         { error: 'Akun Anda belum disetujui oleh Admin System. Silakan hubungi administrator.' },
         { status: 403 }
-      );
-    }
-
-    // Verify password
-    const isPasswordValid = await bcrypt.compare(password, user.password);
-
-    if (!isPasswordValid) {
-      return NextResponse.json(
-        { error: 'Email atau password salah' },
-        { status: 401 }
       );
     }
 

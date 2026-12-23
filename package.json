@@ -9,6 +9,7 @@
     "lint": "eslint",
     "test": "node scripts/run-cost-structure-tests.mjs",
     "test:hpp": "node --experimental-strip-types --test app/hpp-cost-intelligence/model.test.mjs lib/hpp/access.test.mjs lib/hpp/history.test.mjs lib/hpp/import-model.test.mjs lib/hpp/agent-model.test.mjs lib/hpp/agent-presence.test.mjs lib/hpp/agent-publish-policy.test.mjs lib/hpp/agent-publish-routes.test.mjs lib/hpp/explanations.test.mjs",
+    "test:security": "node --experimental-strip-types --test scripts/security-session.test.mjs",
     "smoke:rate-limit": "node scripts/security-smoke-rate-limit.mjs",
     "smoke:realtime-auth": "node scripts/security-smoke-realtime-auth.mjs",
     "postinstall": "prisma generate"
@@ -43,7 +44,7 @@
     "gsap": "^3.14.2",
     "lucide-react": "^0.562.0",
     "next": "16.5.2",
-    "nodemailer": "^7.0.13",
+    "nodemailer": "10.1.4",
     "pg": "^8.16.3",
     "prisma": "^7.2.0",
     "pusher": "^5.3.2",

@@ -2,6 +2,18 @@ name: Balance monitoring validation
 on:
   pull_request:
     paths:
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'next.config.ts'
+      - 'app/utils/exportUtils.ts'
+      - 'app/monitoring-accrual/**'
+      - 'app/monitoring-prepaid/**'
+      - 'lib/session.ts'
+      - 'lib/api-auth.ts'
+      - 'app/api/auth/**'
+      - 'lib/email.ts'
+      - 'scripts/security-session.test.mjs'
       - 'app/balance-monitoring/**'
       - 'app/api/balance-monitoring/**'
       - 'lib/balance-monitoring/**'
@@ -57,6 +69,8 @@ jobs:
       - name: Validate hybrid lifecycle and full synthetic volume
         run: BALANCE_SYNTHETIC_VOLUME=true node scripts/balance-hybrid-lifecycle-smoke.mjs
       - run: pnpm test
+      - run: pnpm run test:security
+      - run: pnpm audit --prod --audit-level high
       - run: pnpm run test:hpp
       - run: node --test supabase/functions/tb-production-workbooks/handler.test.mjs
       - run: pnpm exec tsc --noEmit

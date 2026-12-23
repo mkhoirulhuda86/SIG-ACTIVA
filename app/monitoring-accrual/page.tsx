@@ -41,7 +41,7 @@ const loadExcelLibraries = async () => {
     XLSX = (await import('xlsx')).default;
   }
   if (!ExcelJS) {
-    ExcelJS = (await import('exceljs')).default;
+    ExcelJS = (await import('exceljs/dist/exceljs.min.js')).default;
   }
   return { XLSX, ExcelJS };
 };
