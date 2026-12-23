@@ -1,3 +1,4 @@
+import { securityEvent } from '@/lib/security-events';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import bcrypt from 'bcryptjs';
@@ -9,6 +10,7 @@ export async function POST(request: NextRequest) {
     const clientIp = getClientIp(request);
     const ipRateLimit = await checkRateLimit(`login:ip:${clientIp}`, 10, 60_000);
     if (!ipRateLimit.allowed) {
+      securityEvent('login-rate-limited');
       return NextResponse.json(
         { error: 'Terlalu banyak percobaan login. Coba lagi sebentar.' },
         {
@@ -33,6 +35,7 @@ export async function POST(request: NextRequest) {
     });
 
     if (!user) {
+      securityEvent('login-denied');
       return NextResponse.json(
         { error: 'Email atau password salah' },
         { status: 401 }
@@ -43,11 +46,13 @@ export async function POST(request: NextRequest) {
     // approve accounts or mark their email verified; explicit admin/verification flows own that.
     const isPasswordValid = await bcrypt.compare(password, user.password);
     if (!isPasswordValid) {
+      securityEvent('login-denied');
       return NextResponse.json({ error: 'Email atau password salah' }, { status: 401 });
     }
 
     // Enforce explicit email verification
     if (!user.emailVerified) {
+      securityEvent('login-denied', user.id);
       return NextResponse.json(
         { error: 'Email Anda belum diverifikasi. Silakan cek email untuk link verifikasi.' },
         { status: 403 }
@@ -56,6 +61,7 @@ export async function POST(request: NextRequest) {
 
     // Enforce explicit admin approval
     if (!user.isApproved) {
+      securityEvent('login-denied', user.id);
       return NextResponse.json(
         { error: 'Akun Anda belum disetujui oleh Admin System. Silakan hubungi administrator.' },
         { status: 403 }
@@ -87,9 +93,10 @@ export async function POST(request: NextRequest) {
       path: '/',
       maxAge: getSessionMaxAgeSeconds(),
     });
+    securityEvent('login-success', user.id);
     return response;
-  } catch (error) {
-    console.error('Login error:', error);
+  } catch {
+    securityEvent('login-error');
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }

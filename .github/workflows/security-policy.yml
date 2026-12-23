@@ -1,0 +1,47 @@
+name: Security policy
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '26 20 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  security-policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: postgresql://test:test@127.0.0.1:5432/test
+      AUTH_SECRET: disposable-security-policy-test-secret
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.30.0
+          run_install: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: python3 -B -m unittest discover -s scripts/security -p 'test_*.py'
+      - run: python3 -B scripts/security/source-policy.py --tracked
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm audit --audit-level low
+      - run: pnpm run test:security
+  windows-release-script:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Parse release scan script without executing an artifact
+        shell: pwsh
+        run: |
+          $tokens=$null; $errors=$null
+          $null=[Management.Automation.Language.Parser]::ParseFile((Join-Path $pwd 'scripts/security/Test-WindowsReleaseArtifact.ps1'),[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw ($errors.Message -join '; ') }

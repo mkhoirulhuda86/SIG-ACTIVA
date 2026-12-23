@@ -1,3 +1,4 @@
+import { securityEvent } from '@/lib/security-events';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { broadcast } from '@/lib/sse';
@@ -44,6 +45,7 @@ export async function PUT(
       },
     });
 
+    securityEvent('account-authorization-changed', auth.user.uid, user.id);
     broadcast('users', { id: userId }, { roles: ['ADMIN_SYSTEM'] });
     return NextResponse.json({
       success: true,
