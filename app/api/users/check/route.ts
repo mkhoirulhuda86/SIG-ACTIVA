@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { requireAdmin } from '@/lib/api-auth';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
 
 export async function POST(request: NextRequest) {
   try {
+    const auth = await requireAdmin(request);
+    if ('error' in auth) return auth.error;
     const clientIp = getClientIp(request);
-    const ipRateLimit = await checkRateLimit(`users-check:ip:${clientIp}`, 10, 60_000);
+    const ipRateLimit = await checkRateLimit(`users-check:uid:${auth.user.uid}:ip:${clientIp}`, 10, 60_000);
     if (!ipRateLimit.allowed) {
       return NextResponse.json(
         { error: 'Terlalu banyak request. Coba lagi sebentar.' },
@@ -15,7 +18,7 @@ export async function POST(request: NextRequest) {
 
     const { email } = await request.json();
 
-    if (!email) {
+    if (typeof email !== 'string' || !email || email.length > 320) {
       return NextResponse.json(
         { error: 'Email diperlukan' },
         { status: 400 }
@@ -36,21 +39,16 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    if (!user) {
-      // Return generic status to reduce account enumeration risk
-      return NextResponse.json({
-        success: true,
-        user: { emailVerified: false, isApproved: false },
-      });
-    }
-
+    if (!user) return NextResponse.json({error:'User tidak ditemukan'}, {status:404});
     return NextResponse.json({
-      success: true,
-      user: {
-        emailVerified: user.emailVerified,
-        isApproved: user.isApproved,
-      },
-    });
+      success:true,
+      user:{emailVerified:user.emailVerified,isApproved:user.isApproved},
+      status:{
+        emailVerified:user.emailVerified?'✅ Terverifikasi':'❌ Belum terverifikasi',
+        isApproved:user.isApproved?'✅ Disetujui':'❌ Belum disetujui',
+        canLogin:user.emailVerified&&user.isApproved?'✅ Bisa login':'❌ Belum bisa login',
+      }
+    }, {headers:{'Cache-Control':'private, no-store'}});
   } catch (error) {
     console.error('Check user error:', error);
     return NextResponse.json(

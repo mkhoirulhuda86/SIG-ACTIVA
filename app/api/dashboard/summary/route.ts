@@ -63,7 +63,7 @@ export async function GET(req: NextRequest) {
     const now = Date.now();
     if (dashboardSummaryCache.payload && dashboardSummaryCache.expiresAt > now) {
       const cachedResponse = NextResponse.json(dashboardSummaryCache.payload);
-      cachedResponse.headers.set('Cache-Control', 'public, s-maxage=90, stale-while-revalidate=180');
+      cachedResponse.headers.set('Cache-Control', 'private, no-store');
       cachedResponse.headers.set('X-Dashboard-Cache', 'HIT');
       return cachedResponse;
     }
@@ -71,7 +71,7 @@ export async function GET(req: NextRequest) {
     if (dashboardSummaryCache.inFlight) {
       const sharedPayload = await dashboardSummaryCache.inFlight;
       const sharedResponse = NextResponse.json(sharedPayload);
-      sharedResponse.headers.set('Cache-Control', 'public, s-maxage=90, stale-while-revalidate=180');
+      sharedResponse.headers.set('Cache-Control', 'private, no-store');
       sharedResponse.headers.set('X-Dashboard-Cache', 'SHARED');
       return sharedResponse;
     }
@@ -427,7 +427,7 @@ export async function GET(req: NextRequest) {
 
     const res = NextResponse.json(payload);
     // Cache for 90 s on CDN/proxy; serve stale for up to 3 min while revalidating
-    res.headers.set('Cache-Control', 'public, s-maxage=90, stale-while-revalidate=180');
+    res.headers.set('Cache-Control', 'private, no-store');
     res.headers.set('X-Dashboard-Cache', 'MISS');
     return res;
   } catch (error) {

@@ -1,7 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getSessionCookieName, verifySessionToken } from '@/lib/session';
+import { getSessionCookieName } from '@/lib/session';
+import { verifyActiveSessionToken } from '@/lib/server-session';
 import { canManageHpp } from './access';
 export class AgentError extends Error { constructor(message:string, public status:number){super(message);} }
 export const sha=(s:string)=>createHash('sha256').update(s).digest('hex');
@@ -25,7 +26,7 @@ export async function body(req:NextRequest){
 }
 export async function user(req:NextRequest,write=false,admin=false){
  if(write&&req.headers.get('origin')!==req.nextUrl.origin)throw new AgentError('Invalid origin',403);
- const s=await verifySessionToken(req.cookies.get(getSessionCookieName())?.value);
+ const s=await verifyActiveSessionToken(req.cookies.get(getSessionCookieName())?.value);
  if(!s)throw new AgentError('Unauthorized',401);
  if(!canManageHpp(s.role)||(admin&&s.role!=='ADMIN_SYSTEM'))throw new AgentError('Forbidden',403);
  const u=await prisma.user.findUnique({where:{id:s.uid},select:{id:true,role:true,isApproved:true,emailVerified:true}});

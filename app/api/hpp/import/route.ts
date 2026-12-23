@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createHash } from 'node:crypto';
 import { prisma } from '@/lib/prisma';
-import { verifySessionToken, getSessionCookieName } from '@/lib/session';
+import { getSessionCookieName } from '@/lib/session';
+import { verifyActiveSessionToken } from '@/lib/server-session';
 import { canManageHpp } from '@/lib/hpp/access';
 import { validateImport, validateSelection, monthRows, planPeriod, decimal, MAX_FILE_BYTES, type ImportWorkbook } from '@/lib/hpp/import-model';
 import type { Prisma } from '@prisma/client';
@@ -11,7 +12,7 @@ export const dynamic = 'force-dynamic';
 function reply(body:unknown,status=200){return NextResponse.json(body,{status,headers:{'Cache-Control':'private, no-store'}});}
 class ImportError extends Error { constructor(message:string,public status:number){super(message);} }
 async function actor(req:NextRequest){
-  const session=await verifySessionToken(req.cookies.get(getSessionCookieName())?.value);
+  const session=await verifyActiveSessionToken(req.cookies.get(getSessionCookieName())?.value);
   if(!session)throw new ImportError('Unauthorized',401);
   if(!canManageHpp(session.role))throw new ImportError('Forbidden',403);
   const user=await prisma.user.findUnique({where:{id:session.uid},select:{id:true,role:true,isApproved:true,emailVerified:true}});

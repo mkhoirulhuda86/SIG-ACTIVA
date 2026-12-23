@@ -3,7 +3,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import bcrypt from 'bcryptjs';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
-import { createSessionToken, getSessionCookieName, getSessionMaxAgeSeconds } from '@/lib/session';
+import { getSessionCookieName, getSessionMaxAgeSeconds } from '@/lib/session';
+import { issueActiveSession } from '@/lib/server-session';
 
 export async function POST(request: NextRequest) {
   try {
@@ -35,6 +36,8 @@ export async function POST(request: NextRequest) {
     });
 
     if (!user) {
+      // Equalize the expensive password check without ever issuing a grant.
+      await bcrypt.compare(password, '$2b$12$lEuf3bk6.U/OVrAr2AhQJej.CxAinW7xrF4LMux5QJsFUjy9E8yFS');
       securityEvent('login-denied');
       return NextResponse.json(
         { error: 'Email atau password salah' },
@@ -54,7 +57,7 @@ export async function POST(request: NextRequest) {
     if (!user.emailVerified) {
       securityEvent('login-denied', user.id);
       return NextResponse.json(
-        { error: 'Email Anda belum diverifikasi. Silakan cek email untuk link verifikasi.' },
+        { error: 'Email Anda belum diverifikasi. Silakan cek email untuk link verifikasi.', accountStatus: {emailVerified: user.emailVerified, isApproved: user.isApproved} },
         { status: 403 }
       );
     }
@@ -63,16 +66,13 @@ export async function POST(request: NextRequest) {
     if (!user.isApproved) {
       securityEvent('login-denied', user.id);
       return NextResponse.json(
-        { error: 'Akun Anda belum disetujui oleh Admin System. Silakan hubungi administrator.' },
+        { error: 'Akun Anda belum disetujui oleh Admin System. Silakan hubungi administrator.', accountStatus: {emailVerified: user.emailVerified, isApproved: user.isApproved} },
         { status: 403 }
       );
     }
 
-    const token = await createSessionToken({
-      uid: user.id,
-      role: user.role,
-      name: user.name,
-    });
+    const token = await issueActiveSession(user);
+    if (!token) return NextResponse.json({ error: 'Status akun berubah. Silakan masuk kembali.' }, { status: 403 });
 
     // Return user data (excluding password)
     const response = NextResponse.json({

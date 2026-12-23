@@ -1,4 +1,5 @@
 'use client';
+import { toast } from 'sonner';
 
 import { Bell, LogOut, Menu, AlertCircle, TrendingUp, Package, RefreshCw } from 'lucide-react';
 import { useState, useEffect, useRef, useCallback, useId } from 'react';
@@ -202,9 +203,10 @@ export default function Header({ title, subtitle, onMenuClick }: HeaderProps) {
 
   const handleLogout = async () => {
     try {
-      await fetch('/api/auth/logout', { method: 'POST' });
+      const res = await fetch('/api/auth/logout', { method: 'POST' });
+      if (!res.ok) { toast.error('Logout belum berhasil. Silakan coba lagi.'); return; }
     } catch {
-      // ignore and continue clearing client state
+      toast.error('Logout belum berhasil. Periksa koneksi lalu coba lagi.'); return;
     }
     ['isAuthenticated','username','userName','userRole','userId'].forEach(k => localStorage.removeItem(k));
     window.location.href = '/login';

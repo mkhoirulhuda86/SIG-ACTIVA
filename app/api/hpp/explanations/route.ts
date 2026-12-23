@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { verifySessionToken, getSessionCookieName } from '@/lib/session';
+import { getSessionCookieName } from '@/lib/session';
+import { verifyActiveSessionToken } from '@/lib/server-session';
 import { canReadHpp, canManageHpp } from '@/lib/hpp/access';
 import { validScope } from '@/lib/hpp/explanations';
 
@@ -16,7 +17,7 @@ function handle(e: unknown) {
   return reply({error:'Penjelasan HPP belum tersedia atau koneksi database gagal.'},503);
 }
 async function actor(req: NextRequest) {
-  const s=await verifySessionToken(req.cookies.get(getSessionCookieName())?.value);
+  const s=await verifyActiveSessionToken(req.cookies.get(getSessionCookieName())?.value);
   if(!s) throw new RequestError('Unauthorized',401);
   const u=await prisma.user.findUnique({where:{id:s.uid},select:{id:true,role:true,isApproved:true,emailVerified:true}});
   if(!u?.isApproved || !u.emailVerified || u.role!==s.role || !canReadHpp(u.role)) throw new RequestError('Forbidden',403);
