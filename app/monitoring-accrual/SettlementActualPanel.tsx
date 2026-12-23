@@ -135,13 +135,13 @@ export function readSettlementFollowUp(value:unknown, originalCandidates:number,
   };
 }
 
-function SettlementSelectiveNote({result}:{result:Outcome}){
+function SettlementSelectiveNote({result,preparedOrderCount}:{result:Outcome;preparedOrderCount?:number|null}){
   const summary=result.orderSummary;
   if(!summary)return null;
   const notes:string[]=[];
   if(result.status==='TEST_ALL_SKIPPED')notes.push('Semua order dilewati setelah Test Run. Tidak ada posting.');
   if(result.status==='HELD')notes.push('Ditahan sebelum posting. Tidak ada posting.');
-  if(summary.unresolvedCount===null&&result.executed===true)notes.push('Jumlah order yang masih perlu verifikasi belum diketahui.');
+  if(summary.unresolvedCount===null&&result.executed===true&&settlementSuccessCount(result,preparedOrderCount)===null)notes.push('Jumlah order yang masih perlu verifikasi belum diketahui.');
   if(summary.unresolvedCount!==null&&summary.unresolvedCount>0)notes.push(`${summary.unresolvedCount} order perlu verifikasi.`);
   return notes.length?<p className="text-slate-700">{notes.join(' ')}</p>:<span>–</span>;
 }
@@ -375,7 +375,7 @@ export default function SettlementActualPanel({open,year,period,onFiscalChange}:
               {followUp ? <span title={followUp.approvedSuccessCount===null
                  ? 'Jumlah berhasil posting belum terverifikasi.'
                  : 'Jumlah berhasil berdasarkan rekonsiliasi KOC4, bukan bukti dokumen posting.'}>{followUp.approvedSuccessCount===null?'Perlu verifikasi':'Rekonsiliasi KOC4'}</span> :
-                 j.result?.orderSummary ? <SettlementSelectiveNote result={j.result}/> :
+                 j.result?.orderSummary ? <SettlementSelectiveNote result={j.result} preparedOrderCount={j.preparedOrderCount}/> :
                  j.result ? (outcomeInStatus(j.result)?'–':<SettlementHistoryNote result={j.result}/>) :
                 j.status==='QUEUED'?'Menunggu Desktop Agent':j.status==='RUNNING'?'Menyiapkan order SAP':j.status==='POSTING'?'Menunggu hasil SAP':j.status==='UNVERIFIED'?'Cek log SAP sebelum melanjutkan':'–'}
             </td>
