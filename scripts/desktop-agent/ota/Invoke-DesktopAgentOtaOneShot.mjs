@@ -1,12 +1,12 @@
 // Detached, assignment-bound Windows updater. Only the local Desktop Agent launches this entry point.
 import {spawn} from 'node:child_process';
-import {lstat,readFile,realpath,open,unlink} from 'node:fs/promises';
+import {lstat,readFile,realpath,open,rename,unlink} from 'node:fs/promises';
 import {basename,dirname,isAbsolute,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID,createPublicKey,createHash} from 'node:crypto';
 import {openDesktopAgentOtaJournal} from './desktop-agent-ota-journal.mjs';
 import {createDesktopAgentOtaTransport} from './desktop-agent-ota-transport.mjs';
-import {createDesktopAgentOtaSupervisor} from './desktop-agent-ota-supervisor.mjs';
+import {createDesktopAgentOtaSupervisor,otaDiagnosticCode} from './desktop-agent-ota-supervisor.mjs';
 const digest=async path=>createHash('sha256').update(await readFile(path)).digest('hex');
 const here=dirname(fileURLToPath(import.meta.url)),MAX=131072;
 const fail=(code)=>{throw Error(code);};
@@ -89,11 +89,25 @@ async function main(){
  const host=bridge(c,script,{targetId,releaseId,baselineStartId,ownerPid,localNonce});
  let handedOff=false;
  const spooled=[];
+ let diagnosticWritten=false;
+ let framingCode=null;
+ // A single bounded, sanitized record in the already verified local state root.
+ // Atomic replacement never follows a destination link; no credentials or IDs.
+ const diagnostic=async ({phase,code})=>{
+  const target=join(c.state,'ota-last-diagnostic.json'),temp=join(c.state,'.diagnostic-'+randomUUID()+'.tmp');
+  try{
+   const previous=await lstat(target).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
+   if(previous&&(!previous.isFile()||previous.isSymbolicLink()))return;
+   await put(temp,Buffer.from(JSON.stringify({at:new Date().toISOString(),phase,code})),1024);
+   await rename(temp,target);diagnosticWritten=true;
+  }catch{/* An unavailable diagnostic file must not change the result. */}
+  finally{await unlink(temp).catch(()=>{});}
+ };
  try{
   const deviceToken=await host.call('readDeviceToken');
   const machineOidc=c.channel==='staging'?await host.call('readPreviewOidc'):undefined;
   const transport=createDesktopAgentOtaTransport({origin:c.Origin,pinnedOrigin:c.PinnedOrigin,channel:c.channel,machineOidc,
-   deviceToken,keyId:c.SignerKeyId,publicKeyPem:c.publisherPem,signBaseline:wire=>host.call('signBaseline',wire)});
+   deviceToken,keyId:c.SignerKeyId,publicKeyPem:c.publisherPem,signBaseline:wire=>host.call('signBaseline',wire),onFraming:code=>{if(code==='OTA_HTTP_LENGTH_ABSENT')framingCode=code;}});
   const local={
    observe:async()=>{
     const observed=await host.call('observe');
@@ -122,8 +136,12 @@ async function main(){
    // proven by the local host; absence of proof leaves the durable journal intact.
    recover:async args=>{const result=await host.call('recover',args);if(result?.observed?.healthy===true)handedOff=true;return result;},
   };
-  const result=await createDesktopAgentOtaSupervisor({transport,local,journal}).cycle({targetId,releaseId});
+  const result=await createDesktopAgentOtaSupervisor({transport,local,journal,onDiagnostic:diagnostic}).cycle({targetId,releaseId});
   if(!['SUCCEEDED','ROLLED_BACK','NO_UPDATE','DEFERRED'].includes(result.status))fail('OTA_UNVERIFIED');
+  if(!diagnosticWritten&&framingCode)await diagnostic({phase:'artifact',code:framingCode});
+ }catch(error){
+  if(!diagnosticWritten)await diagnostic({phase:'cycle',code:otaDiagnosticCode(error)});
+  throw error;
  }finally{
   host.close();
   // After an interrupted armed attempt, retain spool evidence for recovery.
