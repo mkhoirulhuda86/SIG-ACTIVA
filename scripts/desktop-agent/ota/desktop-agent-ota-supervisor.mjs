@@ -19,7 +19,15 @@ const record=r=>!!r&&['ARM_REQUESTED','ARMED','RESULT'].includes(r.phase)&&obs(r
  r.prepared.sequence>r.before.sequence&&is(TOKEN,r.restartNonce)&&(r.phase!=='RESULT'||evidence(r,r.result));
 const terminal=o=>o.status==='SUCCEEDED'||o.status==='ROLLED_BACK';
 
-export function createDesktopAgentOtaSupervisor({transport,local,journal,nonce=()=>randomBytes(32).toString('hex')}){
+// Never log arbitrary error messages, response bodies, paths, tokens or proofs.
+const safeCodes=new Set(['OTA_HTTP_STATUS','OTA_HTTP_TYPE','OTA_HTTP_ENCODING','OTA_HTTP_LENGTH_HEADER','OTA_HTTP_LENGTH_MISMATCH','OTA_HTTP_REJECTED','OTA_RESPONSE_TOO_LARGE','OTA_HTTP_TRUNCATED','OTA_HTTP_IO','OTA_HTTP_TIMEOUT','OTA_RESPONSE_SIZE','OTA_INVALID_JSON','OTA_INVALID_RESPONSE','OTA_TARGET_REJECTED','OTA_SIGNATURE_REJECTED','OTA_RELEASE_REJECTED','OTA_PACKAGE_HASH_MISMATCH','OTA_LOCAL_STAGE_UNVERIFIED','OTA_HOST_REJECTED','OTA_HOST_UNAVAILABLE','OTA_HOST_LIMIT','OTA_SPOOL_LIMIT','OTA_ASSIGNMENT','OTA_OTHER_ATTEMPT','OTA_ARM_NOT_DURABLE','OTA_RESTART_UNVERIFIED','OTA_JOURNAL_FILE','OTA_JOURNAL_SIZE','OTA_JOURNAL_DATA','OTA_STATE_PATH','OTA_UNVERIFIED']);
+const fsCodes=new Set(['EACCES','EPERM','ENOENT','EEXIST','EIO','ENOSPC']);
+export function otaDiagnosticCode(error){
+ if(safeCodes.has(error?.message))return error.message;
+ if(fsCodes.has(error?.code))return 'OTA_LOCAL_IO_'+error.code;
+ return 'OTA_UNKNOWN_FAILURE';
+}
+export function createDesktopAgentOtaSupervisor({transport,local,journal,nonce=()=>randomBytes(32).toString('hex'),onDiagnostic=async()=>{}}){
  let running=false;
  return Object.freeze({
   async cycle(expectedAssignment=null){
@@ -27,6 +35,7 @@ export function createDesktopAgentOtaSupervisor({transport,local,journal,nonce=(
    const matches=x=>expectedAssignment===null||(x.targetId===expectedAssignment.targetId&&x.releaseId===expectedAssignment.releaseId);
    if(running)return {status:'DEFERRED'};
    running=true;
+   let phase='journal';
    try{
     const saved=await journal.read();
     // Ambiguous arm acknowledgment may have locked the server. Never repeat
@@ -34,6 +43,7 @@ export function createDesktopAgentOtaSupervisor({transport,local,journal,nonce=(
     if(saved!==null&&(!record(saved)||saved.phase==='ARM_REQUESTED'))return unknown();
     if(saved){
      if(!matches(saved.prepared))return unknown();
+     phase='recovery';
      const reservation=await local.acquireIdle();
      if(!reservation)return {status:'DEFERRED'};
      try{
@@ -53,13 +63,22 @@ export function createDesktopAgentOtaSupervisor({transport,local,journal,nonce=(
       return result;
      }finally{await reservation.release();}
     }
+    phase='baseline';
     const before=await local.observe();
     if(!obs(before))return {status:'DEFERRED'};
     const claimToken=nonce(),restartNonce=nonce();
     if(!is(TOKEN,claimToken)||!is(TOKEN,restartNonce)||restartNonce===claimToken)return unknown();
-    const prepared=await transport.prepare(before,claimToken,bundle=>matches(bundle.release)?local.stage(bundle):null,expectedAssignment);
+    phase='prepare';
+    const prepared=await transport.prepare(before,claimToken,async bundle=>{
+     if(!matches(bundle.release))return null;
+     phase='stage';
+     const staged=await local.stage(bundle);
+     phase='prepare';
+     return staged;
+    },expectedAssignment);
     if(prepared?.status==='NO_UPDATE')return prepared;
     if(!payload(prepared)||!matches(prepared)||prepared.sequence<=before.sequence)return unknown();
+    phase='reserve';
     const reservation=await local.acquireIdle();
     if(!reservation)return {status:'DEFERRED'};
     try{
@@ -69,6 +88,7 @@ export function createDesktopAgentOtaSupervisor({transport,local,journal,nonce=(
      // Never persist credentials, claim secret, payload bytes or supplied paths.
      const {targetId,releaseId,sequence,version,manifestSha256,packageSha256,generation,attempt: attemptNumber}=prepared;
      let attempt={phase:'ARM_REQUESTED',before,restartNonce,prepared:{status:'STAGED',targetId,releaseId,sequence,version,manifestSha256,packageSha256,generation,attempt:attemptNumber}};
+     phase='activate';
      const result=await transport.activate({before,prepared,claimToken,restartNonce,supervise:async({arm})=>{
       await journal.write(attempt);
       if(!await arm()){await journal.clear();return null;}
@@ -81,7 +101,10 @@ export function createDesktopAgentOtaSupervisor({transport,local,journal,nonce=(
      if(terminal(result))await journal.clear();
      return result;
     }finally{await reservation.release();}
-   }catch{return unknown();}
+   }catch(error){
+    try{await onDiagnostic({phase,code:otaDiagnosticCode(error)});}catch{/* Diagnostics never affect the OTA state machine. */}
+    return unknown();
+   }
    finally{running=false;}
   },
  });

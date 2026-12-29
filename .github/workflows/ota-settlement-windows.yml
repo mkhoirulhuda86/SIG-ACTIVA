@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'scripts/desktop-agent/ota/**'
+      - 'lib/desktop-agent/ota-client-transport.test.mjs'
       - 'scripts/desktop-agent/settlement/**'
       - 'scripts/desktop-agent/Run-SettlementActual.ps1'
       - '.github/workflows/ota-settlement-windows.yml'
@@ -16,6 +17,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Check HTTP framing, integrity and safe diagnostics
+        shell: pwsh
+        run: node --test lib/desktop-agent/ota-client-transport.test.mjs
       - name: Verify staged slots and rollback
         shell: pwsh
         run: ./scripts/desktop-agent/ota/Test-SettlementMultifileOta.ps1

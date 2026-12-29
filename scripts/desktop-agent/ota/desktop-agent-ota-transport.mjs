@@ -38,7 +38,7 @@ function negotiate(t,pin,old,clock){
     manifestSha256:sha(manifest),manifest,signature};
 }
 // Native HTTPS does not follow redirects. No cookie jar, shell, proxy setter or URL supplied by the server.
-export function nativeHttpsRequest({endpoint,method,headers,body,timeoutMs,maxBytes,exactBytes,contentType}){
+export function nativeHttpsRequest({endpoint,method,headers,body,timeoutMs,maxBytes,exactBytes,contentType,onFraming=()=>{}}){
   return new Promise((resolve,reject)=>{
     let req, res, timer, finished=false;
     const stop=(err,value)=>{
@@ -49,14 +49,27 @@ export function nativeHttpsRequest({endpoint,method,headers,body,timeoutMs,maxBy
     try{
       req=https.request(endpoint,{method,headers,agent:DIRECT_HTTPS,rejectUnauthorized:true},incoming=>{
         res=incoming;
-        const type=(incoming.headers['content-type']??'').split(';')[0].trim().toLowerCase();
+        const rawType=incoming.headers['content-type'];
+        const type=typeof rawType==='string'?rawType.split(';')[0].trim().toLowerCase():'';
         const rawLen=incoming.headers['content-length'];
+        // A CDN may use chunked framing rather than provide Content-Length.
+        // The signed manifest's exact byte count and SHA-256 remain authoritative.
+        // Reject inconsistent or malformed length headers when present, and cap
+        // actual bytes independently of the advertised length.
         const n=typeof rawLen==='string'&&/^\d+$/.test(rawLen)?Number(rawLen):null;
-        if(incoming.statusCode!==200||type!==contentType||(incoming.headers['content-encoding']??'identity')!=='identity'||
-          (n!==null&&n>maxBytes)||(exactBytes!==null&&n!==exactBytes))return stop('OTA_HTTP_REJECTED');
+        if(incoming.statusCode!==200)return stop('OTA_HTTP_STATUS');
+        if(type!==contentType)return stop('OTA_HTTP_TYPE');
+        if((incoming.headers['content-encoding']??'identity')!=='identity')return stop('OTA_HTTP_ENCODING');
+        if(rawLen!==undefined&&(!Number.isSafeInteger(n)||n<0))return stop('OTA_HTTP_LENGTH_HEADER');
+        if(n!==null&&(n>maxBytes||(exactBytes!==null&&n!==exactBytes)))return stop('OTA_HTTP_LENGTH_MISMATCH');
         const pieces=[];let count=0;
         incoming.on('data',x=>{count+=x.length;if(count>maxBytes||(n!==null&&count>n))stop('OTA_RESPONSE_TOO_LARGE');else pieces.push(x)});
-        incoming.on('end',()=>{if((n!==null&&count!==n)||(exactBytes!==null&&count!==exactBytes))stop('OTA_HTTP_TRUNCATED');else stop(null,Buffer.concat(pieces,count))});
+        incoming.on('end',()=>{
+          if(finished)return;
+          if((n!==null&&count!==n)||(exactBytes!==null&&count!==exactBytes))return stop('OTA_HTTP_TRUNCATED');
+          if(exactBytes!==null&&n===null){try{onFraming('OTA_HTTP_LENGTH_ABSENT');}catch{/* Diagnostics only. */}}
+          stop(null,Buffer.concat(pieces,count));
+        });
         incoming.on('error',()=>stop('OTA_HTTP_IO'));
         incoming.on('aborted',()=>stop('OTA_HTTP_TRUNCATED'));
       });
@@ -82,7 +95,7 @@ export function requirePreviewMachineAuth(origin,pinnedOrigin,credential,now,min
      (claims.nbf!==undefined&&(!Number.isSafeInteger(claims.nbf)||claims.nbf>seconds)))fail('OTA_MACHINE_AUTH_UNAVAILABLE');
 }
 
-export function createDesktopAgentOtaTransport({origin,pinnedOrigin,channel,machineOidc,deviceToken,keyId,publicKeyPem,signBaseline,onBaselineAccepted=async()=>{},request=nativeHttpsRequest,clock=Date.now}){
+export function createDesktopAgentOtaTransport({origin,pinnedOrigin,channel,machineOidc,deviceToken,keyId,publicKeyPem,signBaseline,onBaselineAccepted=async()=>{},request=nativeHttpsRequest,clock=Date.now,onFraming=()=>{}}){
   if(!['staging','production'].includes(channel)||origin!==pinnedOrigin||new URL(origin).origin!==origin||
       !origin.startsWith('https://')||typeof signBaseline!=='function'||!is(deviceToken,HASH)||!is(keyId,/^[A-Za-z0-9_-]{1,64}$/))fail('OTA_INVALID_BOUND_CONFIG');
   if(machineOidc)requirePreviewMachineAuth(origin,pinnedOrigin,machineOidc,clock(),120);
@@ -95,7 +108,7 @@ export function createDesktopAgentOtaTransport({origin,pinnedOrigin,channel,mach
    const headers={Authorization:'Bearer '+deviceToken,Accept:mode,'Content-Type':'application/json','Content-Length':String(body.length),'Accept-Encoding':'identity'};
    if(machineOidc)headers['x-vercel-trusted-oidc-idp-token']=machineOidc;
    const maxBytes=expected??MAX_JSON;
-   const result=await request({endpoint:origin+path,method:'POST',headers,body,timeoutMs:expected===null?15000:90000,maxBytes,exactBytes:expected,contentType:mode});
+   const result=await request({endpoint:origin+path,method:'POST',headers,body,timeoutMs:expected===null?15000:90000,maxBytes,exactBytes:expected,contentType:mode,onFraming});
    if(!Buffer.isBuffer(result)||result.length>maxBytes||(expected!==null&&result.length!==expected))fail('OTA_RESPONSE_SIZE');
    return expected===null?parse(result):result;
   };
