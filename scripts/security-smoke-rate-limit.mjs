@@ -33,13 +33,7 @@ const publicScenarios = [
     mode: 'json',
     makeBody: () => ({ token: 'dummy-token' }),
   },
-  {
-    name: 'USERS_CHECK_LIMIT',
-    path: '/api/users/check',
-    limit: 10,
-    mode: 'json',
-    makeBody: () => ({ email: 'notfound@example.invalid' }),
-  },
+
 ];
 
 const authScenarios = [

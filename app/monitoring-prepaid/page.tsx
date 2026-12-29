@@ -23,7 +23,7 @@ const PrepaidForm = dynamic(() => import('../components/PrepaidForm'), { ssr: fa
 let ExcelJS: any = null;
 const loadExcelJS = async () => {
   if (!ExcelJS) {
-    ExcelJS = (await import('exceljs')).default;
+    ExcelJS = (await import('exceljs/dist/exceljs.min.js')).default;
   }
   return ExcelJS;
 };

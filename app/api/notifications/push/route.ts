@@ -1,8 +1,11 @@
+import { requireAdmin } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 import { sendPushToAll } from '@/lib/webpush';
 
 // POST /api/notifications/push — trigger push notification to all subscribers
 export async function POST(request: NextRequest) {
+  const auth = await requireAdmin(request);
+  if ('error' in auth) return auth.error;
   try {
     const { title, body, url, tag, priority } = await request.json();
 

@@ -1,3 +1,4 @@
+import { requireFinanceWrite } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isHandak, isHandakGL } from '@/lib/accrual-journal-text';
@@ -320,6 +321,8 @@ async function findHandakPeriod(postingDate: Date): Promise<
 
 // POST - Import realisasi from XML or Excel file
 export async function POST(request: NextRequest) {
+  const auth = await requireFinanceWrite(request);
+  if ('error' in auth) return auth.error;
   try {
     const formData = await request.formData();
     const file = formData.get('file') as File;

@@ -9,6 +9,7 @@ import {bindProductionOta} from './ota-prod-production-bindings.mjs';
 import {createProcessProofVerifier} from './ota-prod-process-proof.mjs';
 import {otaProfile,otaScope} from './ota-environment.mjs';
 import {makePairedOtaEnrollment} from './ota-paired-enrollment.mjs';
+import {makeInstallerBootstrap} from './ota-permanent-bootstrap.mjs';
 const env = process.env;
 const profile = otaProfile(env);
 // Old one-device deployments remain pinned. Fleet enrollments pin each device once.
@@ -25,8 +26,9 @@ const usePairedProof=profile?.fleet||!!(profile?.deviceId&&env.SIG_OTA_BOOTSTRAP
 const verifyProcessProof=usePairedProof?fleetVerifier:legacyVerifier;
 const settlement=profile?.channel==='production'?actualConfig(env):null;
 const scheduledDeviceId=settlement?.dailyEnabled?settlement.deviceId:null;
-const {store,objectGrant,approvedSeed} = bindProductionOta({profile,env,prisma,verifyProcessProof,scheduledDeviceId});
+const {store,objectGrant,approvedSeed,bootstrap} = bindProductionOta({profile,env,prisma,verifyProcessProof,scheduledDeviceId});
 export const enroll=makePairedOtaEnrollment({prisma,profile,device,approvedSeed,reply,fail});
+export const installerBootstrap=makeInstallerBootstrap({prisma,profile,device,reply,fail,bootstrap});
 export const otap=makeProdOtaHandlers({profile,user,device,reply,store,authFailure:fail});
 export const artifact=makeProdArtifactRoute({profile,device,fail,store,objectGrant});
 

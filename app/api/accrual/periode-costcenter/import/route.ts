@@ -1,3 +1,4 @@
+import { requireFinanceWrite } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import * as XLSX from 'xlsx';
@@ -15,6 +16,8 @@ const MAX_PROCESS_ROWS = 10000;
 //   Kolom 9 : Amount  |  10: Cost Center  |  8: Cost Element (Kode Akun Biaya)
 //   Kolom 12: Header Text (bktxt)  |  13: Line Text (sgtxt)  |  19: Document Number
 export async function POST(request: NextRequest) {
+  const auth = await requireFinanceWrite(request);
+  if ('error' in auth) return auth.error;
   try {
     const formData = await request.formData();
     const file = formData.get('file') as File;

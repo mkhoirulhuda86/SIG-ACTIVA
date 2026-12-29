@@ -25,6 +25,18 @@ foreach($pair in @(@('publisher.pub','SeedPublisherSha256'),@('manifest.json','S
  $asset=Get-OtaSafeAbsoluteFile (Join-Path $seed $pair[0])
  if((Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash -ine $pins[$pair[1]]){throw 'OTA_INSTALLER_SEED_PIN'}
 }
+$permanent=$false
+$baseSeed=$seed
+if($pins.ContainsKey('PermanentSeedAuthorizationSha256')){
+ foreach($pair in @(@('permanent-authorization.json','PermanentSeedAuthorizationSha256'),@('permanent-authorization.sig','PermanentSeedAuthorizationSignatureSha256'))){
+  $asset=Get-OtaSafeAbsoluteFile (Join-Path $baseSeed $pair[0])
+  if((Get-FileHash -LiteralPath $asset).Hash -ine $pins[$pair[1]]){throw 'PERMANENT_SEED_PIN'}
+ }
+ . (Join-Path $root 'Get-InstallerBootstrapSeed.ps1')
+ $seed=Get-InstallerBootstrapSeed -Root $root -Pins $pins -BaseDirectory $baseSeed
+ $permanent=$seed -ieq $baseSeed
+ $m=Read-OtaState (Get-OtaSafeAbsoluteFile (Join-Path $seed 'manifest.json'))
+}
 $rsa=[Security.Cryptography.RSA]::Create()
 try{
  $rsa.ImportFromPem([IO.File]::ReadAllText($pub))
@@ -44,7 +56,7 @@ if($pins.Channel -ceq 'staging' -and (Test-Path -LiteralPath $oidc -PathType Lea
 $keyPrefix=if($pins.Channel -ceq 'production'){'ota-prod-'}else{'ota-staging-'}
 $enrollment=& (Join-Path $ota 'New-DesktopAgentOtaEnrollment.ps1') -Channel $pins.Channel -Origin $pins.Origin -DeviceId $DeviceId -RuntimeRoot $root -RuntimeStatusPath $privateStatus -StateParent $parent -PowerShell $pwsh -PowerShellSha256 (Get-FileHash -Algorithm SHA256 -LiteralPath $pwsh).Hash.ToLowerInvariant() -Catalog (Join-Path $root 'catalog.production.json') -PairingTokenFile (Join-Path $root 'device-token.dpapi') -SapProfile (Join-Path $root 'sap-profile.production.json') -PublisherPublicKeyPath $pub -SignerKeyId ($keyPrefix+$fingerprint.Substring(0,24)) -SeedReleaseId ([guid]$m.releaseId) -Node $node -NodeSha256 $pins.NodeSha256 -OneShotProcessSha256 $pins.OneShotProcessSha256 -OneShotDriverSha256 $pins.OneShotDriverSha256 -DeltaPlanScriptSha256 $pins.DeltaPlanScriptSha256 @preview
 Write-OtaState $pendingMarker @{profilePath=$enrollment.ProfilePath;deviceId=$DeviceId.ToString()}
-$installed=& (Join-Path $ota 'Install-DesktopAgentOta.ps1') -LocalProfilePath $enrollment.ProfilePath -SignedSeedDirectory $seed -PublisherPublicKeyPath $pub -NodeExe $node -NodeEntrypoint (Join-Path $ota 'Start-DesktopAgentOta.mjs') -PrepareOnly
+$installed=& (Join-Path $ota 'Install-DesktopAgentOta.ps1') -LocalProfilePath $enrollment.ProfilePath -SignedSeedDirectory $seed -PublisherPublicKeyPath $pub -NodeExe $node -NodeEntrypoint (Join-Path $ota 'Start-DesktopAgentOta.mjs') -PrepareOnly -PermanentInstallerSeed:$permanent
 if($installed.Status -ne 'VERIFIED_SEED_PREPARED'){throw 'OTA_BOOTSTRAP_NOT_CONFIRMED'}
 Write-OtaState $activeMarker @{profilePath=$enrollment.ProfilePath}
 [IO.File]::Delete($pendingMarker)

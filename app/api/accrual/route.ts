@@ -3,6 +3,8 @@ import { prisma } from '@/lib/prisma';
 import { broadcast } from '@/lib/sse';
 import { sendPushToAll } from '@/lib/webpush';
 import { requireFinanceRead, requireFinanceWrite } from '@/lib/api-auth';
+import { validateCostCenterAllocations, type CostCenterAllocation } from '@/lib/accrual-cost-center-allocation';
+import { isHandak } from '@/lib/accrual-journal-text';
 
 // GET - Fetch all accrual data with periodes and realisasi
 export async function GET(request: NextRequest) {
@@ -72,6 +74,7 @@ export async function GET(request: NextRequest) {
           totalAmount: true,
           saldoAwal: true,
           costCenter: true,
+          costCenterAllocations: true,
           startDate: true,
           jumlahPeriode: true,
           pembagianType: true,
@@ -211,8 +214,20 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { 
       companyCode, noPo, kdAkr, alokasi, kdAkunBiaya, vendor, deskripsi, headerText, klasifikasi,
-      totalAmount, saldoAwal, costCenter, startDate, jumlahPeriode, pembagianType, periodeAmounts 
+      totalAmount, saldoAwal, costCenter, startDate, jumlahPeriode, pembagianType, periodeAmounts, costCenterAllocations 
     } = body;
+
+    // Validate before any database write. Omitted on legacy PATCH requests
+    // means keep the stored settings, while [] explicitly selects single CC.
+    let allocations: CostCenterAllocation[] | undefined;
+    try {
+      allocations = costCenterAllocations === undefined ? undefined : validateCostCenterAllocations(costCenterAllocations);
+      if (allocations?.length && isHandak({companyCode, noPo, kdAkr})) {
+        throw new Error('HANDAK menggunakan rincian GL dan Cost Center per periode.');
+      }
+    } catch (error) {
+      return NextResponse.json({ error: 'Pembagian Cost Center tidak valid', details: error instanceof Error ? error.message : 'Periksa pembagian Cost Center.' }, { status: 400 });
+    }
 
     // Validate required fields (totalAmount boleh 0 untuk tipe manual)
     const hasRequired =
@@ -270,7 +285,8 @@ export async function POST(request: NextRequest) {
         klasifikasi: klasifikasi || null,
         totalAmount: Math.abs(parseFloat(totalAmount)),
         saldoAwal: saldoAwal != null && saldoAwal !== '' ? parseFloat(saldoAwal) : null,
-        costCenter: costCenter || null,
+        costCenter: allocations?.length ? allocations[0].costCenter : costCenter || null,
+        ...(allocations !== undefined ? { costCenterAllocations: allocations } : {}),
         startDate: new Date(startDate),
         jumlahPeriode: parseInt(jumlahPeriode),
         pembagianType: pembagianType || 'otomatis',
@@ -382,8 +398,20 @@ export async function PATCH(request: NextRequest) {
 
     const { 
       companyCode, noPo, kdAkr, alokasi, kdAkunBiaya, vendor, deskripsi, headerText, klasifikasi,
-      totalAmount, saldoAwal, costCenter, startDate, jumlahPeriode, pembagianType, periodeAmounts 
+      totalAmount, saldoAwal, costCenter, startDate, jumlahPeriode, pembagianType, periodeAmounts, costCenterAllocations 
     } = body;
+
+    // Validate before any database write. Omitted on legacy PATCH requests
+    // means keep the stored settings, while [] explicitly selects single CC.
+    let allocations: CostCenterAllocation[] | undefined;
+    try {
+      allocations = costCenterAllocations === undefined ? undefined : validateCostCenterAllocations(costCenterAllocations);
+      if (allocations?.length && isHandak({companyCode, noPo, kdAkr})) {
+        throw new Error('HANDAK menggunakan rincian GL dan Cost Center per periode.');
+      }
+    } catch (error) {
+      return NextResponse.json({ error: 'Pembagian Cost Center tidak valid', details: error instanceof Error ? error.message : 'Periksa pembagian Cost Center.' }, { status: 400 });
+    }
 
     // Validate required fields (totalAmount boleh 0 untuk tipe manual)
     const hasRequired =
@@ -446,7 +474,8 @@ export async function PATCH(request: NextRequest) {
         klasifikasi: klasifikasi || null,
         totalAmount: Math.abs(parseFloat(totalAmount)),
         ...(saldoAwal != null && saldoAwal !== '' && { saldoAwal: parseFloat(saldoAwal) }),
-        costCenter: costCenter || null,
+        costCenter: allocations?.length ? allocations[0].costCenter : costCenter || null,
+        ...(allocations !== undefined ? { costCenterAllocations: allocations } : {}),
         startDate: new Date(startDate),
         jumlahPeriode: newJumlahPeriode,
         pembagianType,

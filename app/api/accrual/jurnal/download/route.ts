@@ -1,5 +1,7 @@
+import { requireFinanceRead } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { realisasiJournalCostCenter } from '@/lib/accrual-journal-text';
 
 // Format date as YYYY-MM-DD
 function formatDate(date: Date): string {
@@ -16,6 +18,8 @@ function formatAmount(amount: number): string {
 
 // GET - Download jurnal SAP format
 export async function GET(request: NextRequest) {
+  const auth = await requireFinanceRead(request);
+  if ('error' in auth) return auth.error;
   try {
     const searchParams = request.nextUrl.searchParams;
     
@@ -147,7 +151,7 @@ export async function GET(request: NextRequest) {
         // List all transactions for this GL Account
         items.forEach((item) => {
           const date = formatDate(item.tanggalRealisasi);
-          const cc = item.costCenter || item.accrual.costCenter || '-';
+          const cc = realisasiJournalCostCenter(item) || '-';
           const amount = item.amount;
           const keterangan = (item.keterangan || '').substring(0, 30);
           
@@ -225,7 +229,7 @@ export async function GET(request: NextRequest) {
         accrual.headerText || accrual.deskripsi || '', // Doc.Hdr Text
         accrual.companyCode || '', // CoCd (Company Code)
         realisasi.kdAkunBiaya || accrual.kdAkunBiaya || '', // G/L (Cost Element)
-        realisasi.costCenter || accrual.costCenter || '', // Costcenter
+        realisasiJournalCostCenter(realisasi), // Costcenter
         formatAmount(realisasi.amount), // Amount LC
         'IDR', // Crcy (Currency - default IDR)
         realisasi.keterangan || '', // Text

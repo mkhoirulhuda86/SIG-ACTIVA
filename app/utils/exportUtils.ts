@@ -1,4 +1,4 @@
-import ExcelJS from 'exceljs';
+import ExcelJS from 'exceljs/dist/exceljs.min.js';
 
 export function formatCurrency(value: number): string {
   return new Intl.NumberFormat('id-ID', {

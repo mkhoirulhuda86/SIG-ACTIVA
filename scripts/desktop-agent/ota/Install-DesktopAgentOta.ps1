@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$LocalProfilePath,[Parameter(Mandatory)][string]$SignedSeedDirectory,
       [Parameter(Mandatory)][string]$PublisherPublicKeyPath,[Parameter(Mandatory)][string]$NodeExe,
-      [Parameter(Mandatory)][string]$NodeEntrypoint,[string]$LegacyStartupShortcut,[switch]$PrepareOnly)
+      [Parameter(Mandatory)][string]$NodeEntrypoint,[string]$LegacyStartupShortcut,[switch]$PrepareOnly,[switch]$PermanentInstallerSeed)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'Verify-DesktopAgentPackage.ps1')
 . (Join-Path $PSScriptRoot 'Invoke-DesktopAgentActivation.ps1')
@@ -38,7 +38,18 @@ try{
  if([Convert]::ToBase64String($params.Modulus) -cne $config.PublisherModulus -or [Convert]::ToBase64String($params.Exponent) -cne $config.PublisherExponent){throw 'OTA_PUBLISHER_PIN'}
 }finally{$key.Dispose()}
 $hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
-$seed=Test-DesktopAgentOtaPackage -ManifestBytes $bytes -SignatureBytes $signature -LocalTrustedKeyModulusBase64 $config.PublisherModulus -LocalTrustedKeyExponentBase64 $config.PublisherExponent -ExpectedReleaseId ([guid]$manifest.releaseId) -ExpectedSequence ([long]$manifest.sequence) -LastInstalledSequence 0 -ExpectedVersion $manifest.version -ExpectedManifestSha256 $hash -LocalPackagePath $zip -LocalStagingRoot (Join-Path $root 'slots') -ExpectedChannel $config.ExpectedChannel
+$seedArgs=@{}
+if($PermanentInstallerSeed){
+ if(-not $PrepareOnly){throw 'PERMANENT_SEED_FIRST_INSTALL_ONLY'}
+ $pins=Read-OtaState (Get-OtaSafeAbsoluteFile (Join-Path $config.RuntimeRoot 'ota-installer-pins.json'))
+ foreach($pair in @(@('permanent-authorization.json','PermanentSeedAuthorizationSha256'),@('permanent-authorization.sig','PermanentSeedAuthorizationSignatureSha256'))){
+  $asset=Get-OtaSafeAbsoluteFile (Join-Path $SignedSeedDirectory $pair[0])
+  if((Get-Item -LiteralPath $asset).Length -gt 4096 -or (Get-FileHash -LiteralPath $asset).Hash -ine $pins[$pair[1]]){throw 'PERMANENT_SEED_PIN'}
+ }
+ $seedArgs.PermanentSeedAuthorizationBytes=[IO.File]::ReadAllBytes((Join-Path $SignedSeedDirectory 'permanent-authorization.json'))
+ $seedArgs.PermanentSeedAuthorizationSignature=[IO.File]::ReadAllBytes((Join-Path $SignedSeedDirectory 'permanent-authorization.sig'))
+}
+$seed=Test-DesktopAgentOtaPackage @seedArgs -ManifestBytes $bytes -SignatureBytes $signature -LocalTrustedKeyModulusBase64 $config.PublisherModulus -LocalTrustedKeyExponentBase64 $config.PublisherExponent -ExpectedReleaseId ([guid]$manifest.releaseId) -ExpectedSequence ([long]$manifest.sequence) -LastInstalledSequence 0 -ExpectedVersion $manifest.version -ExpectedManifestSha256 $hash -LocalPackagePath $zip -LocalStagingRoot (Join-Path $root 'slots') -ExpectedChannel $config.ExpectedChannel
 Save-OtaVerifiedManifest $root $seed.manifestSha256 $bytes $signature
 Write-OtaState $pointer @{slot=[IO.Path]::GetFileName($seed.path);version=$seed.version;sequence=$seed.sequence;manifestSha256=$seed.manifestSha256;packageSha256=$seed.PackageSha256;runnerSha256=$seed.RunnerSha256}
 if($PrepareOnly){

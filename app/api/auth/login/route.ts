@@ -1,14 +1,17 @@
+import { securityEvent } from '@/lib/security-events';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import bcrypt from 'bcryptjs';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
-import { createSessionToken, getSessionCookieName, getSessionMaxAgeSeconds } from '@/lib/session';
+import { getSessionCookieName, getSessionMaxAgeSeconds } from '@/lib/session';
+import { issueActiveSession } from '@/lib/server-session';
 
 export async function POST(request: NextRequest) {
   try {
     const clientIp = getClientIp(request);
     const ipRateLimit = await checkRateLimit(`login:ip:${clientIp}`, 10, 60_000);
     if (!ipRateLimit.allowed) {
+      securityEvent('login-rate-limited');
       return NextResponse.json(
         { error: 'Terlalu banyak percobaan login. Coba lagi sebentar.' },
         {
@@ -20,7 +23,7 @@ export async function POST(request: NextRequest) {
 
     const { email, password } = await request.json();
 
-    if (!email || !password) {
+    if (typeof email !== 'string' || typeof password !== 'string' || !email || !password || email.length > 320 || password.length > 1024) {
       return NextResponse.json(
         { error: 'Email dan password harus diisi' },
         { status: 400 }
@@ -33,70 +36,43 @@ export async function POST(request: NextRequest) {
     });
 
     if (!user) {
+      // Equalize the expensive password check without ever issuing a grant.
+      await bcrypt.compare(password, '$2b$12$lEuf3bk6.U/OVrAr2AhQJej.CxAinW7xrF4LMux5QJsFUjy9E8yFS');
+      securityEvent('login-denied');
       return NextResponse.json(
         { error: 'Email atau password salah' },
         { status: 401 }
       );
     }
 
-    // Auto-verify dan approve admin yang sudah ada sebelumnya
-    if (user.role === 'ADMIN_SYSTEM' && (!user.emailVerified || !user.isApproved)) {
-      await prisma.user.update({
-        where: { id: user.id },
-        data: {
-          emailVerified: true,
-          isApproved: true,
-          verificationToken: null,
-        },
-      });
-      user.emailVerified = true;
-      user.isApproved = true;
-    }
-
-    // Auto-fix: Jika user sudah approved tapi email belum verified, auto verify
-    // Ini untuk handle kasus dimana admin approve sebelum user klik link email
-    if (user.isApproved && !user.emailVerified) {
-      await prisma.user.update({
-        where: { id: user.id },
-        data: {
-          emailVerified: true,
-          verificationToken: null,
-        },
-      });
-      user.emailVerified = true;
-    }
-
-    // Check if email is verified (skip for admin yang baru di-update)
-    if (!user.emailVerified) {
-      return NextResponse.json(
-        { error: 'Email Anda belum diverifikasi. Silakan cek email untuk link verifikasi.' },
-        { status: 403 }
-      );
-    }
-
-    // Check if user is approved (skip for admin yang baru di-update)
-    if (!user.isApproved) {
-      return NextResponse.json(
-        { error: 'Akun Anda belum disetujui oleh Admin System. Silakan hubungi administrator.' },
-        { status: 403 }
-      );
-    }
-
-    // Verify password
+    // Verify credentials before disclosing account state. Login must never
+    // approve accounts or mark their email verified; explicit admin/verification flows own that.
     const isPasswordValid = await bcrypt.compare(password, user.password);
-
     if (!isPasswordValid) {
+      securityEvent('login-denied');
+      return NextResponse.json({ error: 'Email atau password salah' }, { status: 401 });
+    }
+
+    // Enforce explicit email verification
+    if (!user.emailVerified) {
+      securityEvent('login-denied', user.id);
       return NextResponse.json(
-        { error: 'Email atau password salah' },
-        { status: 401 }
+        { error: 'Email Anda belum diverifikasi. Silakan cek email untuk link verifikasi.', accountStatus: {emailVerified: user.emailVerified, isApproved: user.isApproved} },
+        { status: 403 }
       );
     }
 
-    const token = await createSessionToken({
-      uid: user.id,
-      role: user.role,
-      name: user.name,
-    });
+    // Enforce explicit admin approval
+    if (!user.isApproved) {
+      securityEvent('login-denied', user.id);
+      return NextResponse.json(
+        { error: 'Akun Anda belum disetujui oleh Admin System. Silakan hubungi administrator.', accountStatus: {emailVerified: user.emailVerified, isApproved: user.isApproved} },
+        { status: 403 }
+      );
+    }
+
+    const token = await issueActiveSession(user);
+    if (!token) return NextResponse.json({ error: 'Status akun berubah. Silakan masuk kembali.' }, { status: 403 });
 
     // Return user data (excluding password)
     const response = NextResponse.json({
@@ -117,9 +93,10 @@ export async function POST(request: NextRequest) {
       path: '/',
       maxAge: getSessionMaxAgeSeconds(),
     });
+    securityEvent('login-success', user.id);
     return response;
-  } catch (error) {
-    console.error('Login error:', error);
+  } catch {
+    securityEvent('login-error');
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }

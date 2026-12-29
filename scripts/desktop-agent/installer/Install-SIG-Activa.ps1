@@ -6,7 +6,7 @@ $pinChannel='__SIG_INSTALL_CHANNEL__'
 $pinModulus='__SIG_INSTALL_RSA_MODULUS_B64__'
 $pinExponent='__SIG_INSTALL_RSA_EXPONENT_B64__'
 $server='__SIG_INSTALL_ORIGIN__'
-$MaxZip=192MB;$MaxData=384MB
+$MaxZip=192MB;$MaxData=512MB
 $base=if($VerifyOnly){Join-Path ([IO.Path]::GetTempPath()) ('SIGActiva-Installer-Verify-'+[guid]::NewGuid().ToString('N'))}else{Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SIGActiva'}
 $live=Join-Path $base 'DesktopAgentProduction'
 if($pinChannel -ceq 'staging'){$live=Join-Path $base 'DesktopAgentStaging'}
@@ -52,7 +52,7 @@ try{
 }finally{$rsa.Dispose()}
 $j=[Text.Encoding]::UTF8.GetString($raw)|ConvertFrom-Json
 $now=[DateTimeOffset]::UtcNow
-if($j.schemaVersion -ne 1 -or $j.platform -cne 'windows' -or $j.architecture -cne 'x64' -or $j.channel -cne $pinChannel -or $j.origin -cne $server -or $j.purpose -cne 'desktop-agent-install' -or $j.sourceCommit -cnotmatch '^[a-f0-9]{40}$' -or @($j.files).Count -gt 7000 -or @($j.files).Count -lt 1 -or $j.sequence -lt 1 -or $now -lt [datetimeoffset]$j.notBefore -or $now -ge [datetimeoffset]$j.expiresAt -or $j.packageBytes -ne (Get-Item -LiteralPath $z).Length -or (Digest-File $z) -cne $j.packageSha256){throw 'Manifest paket tidak sah atau sudah kedaluwarsa.'}
+if($j.schemaVersion -notin 1,2 -or $j.platform -cne 'windows' -or $j.architecture -cne 'x64' -or $j.channel -cne $pinChannel -or $j.origin -cne $server -or $j.purpose -cne 'desktop-agent-install' -or $j.sourceCommit -cnotmatch '^[a-f0-9]{40}$' -or @($j.files).Count -gt 7000 -or @($j.files).Count -lt 1 -or $j.sequence -lt 1 -or $now -lt [datetimeoffset]$j.notBefore -or ($j.schemaVersion -eq 1 -and $now -ge [datetimeoffset]$j.expiresAt) -or ($j.schemaVersion -eq 2 -and $j.PSObject.Properties['expiresAt']) -or $j.packageBytes -ne (Get-Item -LiteralPath $z).Length -or (Digest-File $z) -cne $j.packageSha256){throw 'Manifest paket tidak sah atau sudah kedaluwarsa.'}
 $null=[IO.Directory]::CreateDirectory($base);SafeDir $base
 $installMutex=[Threading.Mutex]::new($false,'Local\SIGActiva-Fresh-Install');$installLock=$false
 $stage=Join-Path $base ('install-tmp-'+[guid]::NewGuid().ToString('N'));$backup=$null
@@ -65,7 +65,7 @@ try{
  $total=0L
  foreach($f in $j.files){
   $name=$f.path
-  if($name -cnotmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$' -or $name.Length -gt 200 -or
+  if(($name -cnotmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$' -and $name -cnotmatch '^prerequisites/pwsh/Modules/[A-Za-z0-9_.-]+/\.signature\.p7s$') -or $name.Length -gt 200 -or
    $name -match '(^|/)(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(\.|/|$)' -or $name -match '\.(/|$)' -or
    $name -match '(^|/)(device-token\.dpapi|sap-profile\.production\.json|pause-agent\.flag|show-panel\.signal|stay-online\.flag|installed-release\.json)$' -or
    $f.bytes -lt 0 -or $f.sha256 -cnotmatch '^[a-f0-9]{64}$' -or $allowed.ContainsKey($name)){throw 'Nama atau isi file paket dilarang.'}
@@ -113,6 +113,7 @@ try{
  $nodeRel=([string]$default.environment.NodeExe).Replace('${AGENT_ROOT}\','').Replace('\','/')
  $pins=[ordered]@{Channel=$pinChannel;Origin=$server;NodeRelative=$nodeRel}
  $pinEntries=@{OneShotProcessSha256='ota/Invoke-DesktopAgentOtaOneShotProcess.ps1';OneShotDriverSha256='ota/Invoke-DesktopAgentOtaOneShot.mjs';SeedPublisherSha256='ota-bootstrap/publisher.pub';SeedManifestSha256='ota-bootstrap/manifest.json';SeedSignatureSha256='ota-bootstrap/manifest.sig';SeedPackageSha256='ota-bootstrap/package.zip';DeltaPlanScriptSha256='ota/Assert-OtaPilotDeltaPlan.ps1';NodeSha256=$nodeRel}
+ if($j.schemaVersion -eq 2){$pinEntries.PermanentSeedAuthorizationSha256='ota-bootstrap/permanent-authorization.json';$pinEntries.PermanentSeedAuthorizationSignatureSha256='ota-bootstrap/permanent-authorization.sig'}
  foreach($key in $pinEntries.Keys){
   if(-not $allowed.ContainsKey($pinEntries[$key])){throw 'Pin OTA belum tercantum dalam manifest installer.'}
   $pins[$key]=[string]$allowed[$pinEntries[$key]].sha256

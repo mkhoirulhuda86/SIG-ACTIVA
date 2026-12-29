@@ -1,7 +1,9 @@
 const SESSION_COOKIE_NAME = 'sigactiva_session';
 const DEFAULT_SESSION_MAX_AGE_SECONDS = 60 * 60 * 8; // 8 hours
+const SESSION_ROLES = new Set(['ADMIN_SYSTEM', 'STAFF_ACCOUNTING', 'SUPERVISOR_ACCOUNTING', 'AUDITOR_INTERNAL', 'STAFF_PRODUCTION']);
 
 type SessionPayload = {
+  sid: string;
   uid: number;
   role: string;
   name: string;
@@ -59,11 +61,12 @@ async function sign(data: string): Promise<string> {
 }
 
 export async function createSessionToken(
-  payload: Omit<SessionPayload, 'exp'>,
+  payload: Omit<SessionPayload, 'exp' | 'sid'> & { sid?: string },
   maxAgeSeconds = DEFAULT_SESSION_MAX_AGE_SECONDS
 ): Promise<string> {
   const fullPayload: SessionPayload = {
     ...payload,
+    sid: payload.sid ?? crypto.randomUUID(),
     exp: Math.floor(Date.now() / 1000) + maxAgeSeconds,
   };
 
@@ -73,9 +76,11 @@ export async function createSessionToken(
 }
 
 export async function verifySessionToken(token?: string | null): Promise<SessionPayload | null> {
-  if (!token) return null;
-  const [encodedPayload, providedSignature] = token.split('.');
-  if (!encodedPayload || !providedSignature) return null;
+  if (!token || token.length > 4096) return null;
+  const segments = token.split('.');
+  if (segments.length !== 2) return null;
+  const [encodedPayload, providedSignature] = segments;
+  if (!/^[A-Za-z0-9_-]+$/.test(encodedPayload) || !/^[A-Za-z0-9_-]{43}$/.test(providedSignature)) return null;
 
   try {
     const expectedSignature = await sign(encodedPayload);
@@ -88,8 +93,9 @@ export async function verifySessionToken(token?: string | null): Promise<Session
       new TextDecoder().decode(base64UrlToBytes(encodedPayload))
     ) as SessionPayload;
 
-    if (!payload.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
-    if (!payload.uid || !payload.role) return null;
+    if (!payload || !Number.isSafeInteger(payload.exp) || payload.exp <= Math.floor(Date.now() / 1000)) return null;
+    if (typeof payload.sid !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(payload.sid)) return null;
+    if (!Number.isSafeInteger(payload.uid) || payload.uid <= 0 || !SESSION_ROLES.has(payload.role) || typeof payload.name !== 'string') return null;
 
     return payload;
   } catch {

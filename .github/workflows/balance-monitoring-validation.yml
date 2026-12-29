@@ -2,6 +2,20 @@ name: Balance monitoring validation
 on:
   pull_request:
     paths:
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'next.config.ts'
+      - 'app/utils/exportUtils.ts'
+      - 'app/monitoring-accrual/**'
+      - 'app/monitoring-prepaid/**'
+      - 'lib/session.ts'
+      - 'lib/server-session.ts'
+      - 'middleware.ts'
+      - 'lib/api-auth.ts'
+      - 'app/api/auth/**'
+      - 'lib/email.ts'
+      - 'scripts/security-session.test.mjs'
       - 'app/balance-monitoring/**'
       - 'app/api/balance-monitoring/**'
       - 'lib/balance-monitoring/**'
@@ -38,12 +52,14 @@ jobs:
       BALANCE_TEST_URL: http://localhost:3000
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          version: 10
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.30.0
           run_install: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: pnpm
@@ -57,6 +73,8 @@ jobs:
       - name: Validate hybrid lifecycle and full synthetic volume
         run: BALANCE_SYNTHETIC_VOLUME=true node scripts/balance-hybrid-lifecycle-smoke.mjs
       - run: pnpm test
+      - run: pnpm run test:security
+      - run: pnpm audit --prod --audit-level moderate
       - run: pnpm run test:hpp
       - run: node --test supabase/functions/tb-production-workbooks/handler.test.mjs
       - run: pnpm exec tsc --noEmit

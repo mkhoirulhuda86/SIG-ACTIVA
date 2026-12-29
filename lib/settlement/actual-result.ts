@@ -28,7 +28,8 @@ export function settlementSuccessCount(result:SuccessfulCountInput, prepared?:nu
   }
   if(result.status==='NO_ORDERS')return 0;
   if(result.status!=='ACTUAL_COMPLETED'&&result.status!=='ACTUAL_EXCEPTION')return null;
-  if(isCount(result.processedOrders)&&(!isCount(prepared)||result.processedOrders<=prepared))return result.processedOrders;
+  if(result.processedOrders!==undefined&&result.processedOrders!==null)
+    return isCount(result.processedOrders)&&(!isCount(prepared)||result.processedOrders<=prepared)?result.processedOrders:null;
   if(result.status==='ACTUAL_COMPLETED'&&result.executed===true&&isCount(prepared)&&prepared>0&&result.orders===prepared)return prepared;
   return null;
 }

@@ -1,7 +1,10 @@
+import { requireFinanceRead } from '@/lib/api-auth';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 
 export async function GET(request: NextRequest) {
+  const auth = await requireFinanceRead(request);
+  if ('error' in auth) return auth.error;
   try {
     const notifications: any[] = [];
     const today = new Date();

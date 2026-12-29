@@ -107,7 +107,7 @@ export default function LoginPage() {
   useEffect(() => {
     if (searchParams.get('registered') === 'true') {
       if (searchParams.get('needVerification') === 'true') {
-        setSuccessMessage('Registrasi berhasil! Silakan cek email Anda untuk verifikasi akun.');
+        setSuccessMessage('Jika pengajuan valid, silakan cek email untuk verifikasi. Jika sudah memiliki akun, silakan masuk atau hubungi admin.');
       } else if (searchParams.get('verified') === 'true') {
         setSuccessMessage('Email berhasil diverifikasi! Menunggu persetujuan Admin System.');
       } else {
@@ -144,18 +144,9 @@ export default function LoginPage() {
           },
         });
       } else {
-        if (res.status === 403) {
-          try {
-            const check = await fetch('/api/users/check', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ email }),
-            });
-            if (check.ok) {
-              const cd = await check.json();
-              setAccountStatus({ emailVerified: cd.user.emailVerified, isApproved: cd.user.isApproved });
-            }
-          } catch { /* silent */ }
+        if (res.status === 403 && typeof data.accountStatus?.emailVerified === 'boolean' &&
+            typeof data.accountStatus?.isApproved === 'boolean') {
+          setAccountStatus(data.accountStatus);
         }
         setError(data.error || 'Email atau password salah');
         shakeCard();

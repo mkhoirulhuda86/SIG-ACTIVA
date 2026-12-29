@@ -5,6 +5,8 @@ import crypto from 'crypto';
 import { sendVerificationEmail } from '@/lib/email';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
 
+// No public response differentiates an existing account from a new request.
+const accepted = () => NextResponse.json({success:true,message:'Jika pengajuan valid, instruksi verifikasi akan dikirim. Jika sudah memiliki akun, silakan masuk atau hubungi admin.'},{headers:{'Cache-Control':'private, no-store'}});
 export async function POST(request: NextRequest) {
   try {
     const clientIp = getClientIp(request);
@@ -21,7 +23,7 @@ export async function POST(request: NextRequest) {
 
     const { username, email, password, name } = await request.json();
 
-    if (!username || !email || !password || !name) {
+    if ([username,email,password,name].some(v=>typeof v!=='string'||!v) || username.length>100 || email.length>320 || password.length>1024 || name.length>200) {
       return NextResponse.json(
         { error: 'Semua field harus diisi' },
         { status: 400 }
@@ -46,38 +48,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Check if username already exists
-    const existingUsername = await prisma.user.findUnique({
-      where: { username },
-    });
-
-    if (existingUsername) {
-      return NextResponse.json(
-        { error: 'Username sudah digunakan' },
-        { status: 409 }
-      );
-    }
-
-    // Check if email already exists
-    const existingEmail = await prisma.user.findUnique({
-      where: { email },
-    });
-
-    if (existingEmail) {
-      return NextResponse.json(
-        { error: 'Email sudah terdaftar' },
-        { status: 409 }
-      );
-    }
-
-    // Hash password
+    // Calculate the same password hash for new/duplicate submissions; unique
+    // constraints handle concurrent registrations without disclosing existence.
     const hashedPassword = await bcrypt.hash(password, 12);
 
     // Generate verification token
     const verificationToken = crypto.randomBytes(32).toString('hex');
 
     // Create user with default role STAFF_ACCOUNTING and isApproved = false
-    const user = await prisma.user.create({
+    await prisma.user.create({
       data: {
         username,
         email,
@@ -93,18 +72,10 @@ export async function POST(request: NextRequest) {
     // Send verification email
     await sendVerificationEmail(email, verificationToken, name);
 
-    return NextResponse.json({
-      success: true,
-      message: 'Registrasi berhasil! Silakan cek email Anda untuk verifikasi.',
-      user: {
-        id: user.id,
-        username: user.username,
-        email: user.email,
-        name: user.name,
-      },
-    });
+    return accepted();
   } catch (error) {
-    console.error('Registration error:', error);
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'P2002') return accepted();
+    console.error('Registration failed');
     return NextResponse.json(
       { error: 'Terjadi kesalahan server' },
       { status: 500 }

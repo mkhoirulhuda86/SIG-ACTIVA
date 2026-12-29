@@ -48,7 +48,9 @@ function Test-DesktopAgentOtaPackage {
         # Existing dedicated directory controlled by the same user as the interactive launcher.
         [Parameter(Mandatory)][string]$LocalStagingRoot,
         [Parameter(Mandatory)][ValidateSet('staging','production')][string]$ExpectedChannel,
-        [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow
+        [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow,
+        [byte[]]$PermanentSeedAuthorizationBytes,
+        [byte[]]$PermanentSeedAuthorizationSignature
     )
     $ErrorActionPreference='Stop'
     if ($ManifestBytes.Length -gt 65536 -or $ManifestBytes.Length -lt 2 -or $SignatureBytes.Length -gt 1024 -or $SignatureBytes.Length -lt 256) { throw 'BAD_MANIFEST_SIZE' }
@@ -61,6 +63,16 @@ function Test-DesktopAgentOtaPackage {
         $publicKey.Exponent=[Convert]::FromBase64String($LocalTrustedKeyExponentBase64)
         $rsa.ImportParameters($publicKey)
         if ($rsa.KeySize -lt 2048 -or -not $rsa.VerifyData($ManifestBytes,$SignatureBytes,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)) { throw 'SIGNATURE_INVALID' }
+        $permanent=$null
+        if($PSBoundParameters.ContainsKey('PermanentSeedAuthorizationBytes') -or $PSBoundParameters.ContainsKey('PermanentSeedAuthorizationSignature')){
+            if($LastInstalledSequence -ne 0 -or $rsa.KeySize -lt 3072 -or $PermanentSeedAuthorizationBytes.Length -lt 1 -or $PermanentSeedAuthorizationBytes.Length -gt 4096 -or $PermanentSeedAuthorizationSignature.Length -lt 256 -or $PermanentSeedAuthorizationSignature.Length -gt 1024 -or
+              -not $rsa.VerifyData($PermanentSeedAuthorizationBytes,$PermanentSeedAuthorizationSignature,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)){throw 'PERMANENT_SEED_AUTHORIZATION_INVALID'}
+            $pdoc=[Text.Json.JsonDocument]::Parse([ReadOnlyMemory[byte]]::new($PermanentSeedAuthorizationBytes))
+            try{
+             Assert-OtaKeys $pdoc.RootElement @('schemaVersion','purpose','origin','channel','releaseId','sequence','version','manifestSha256','packageSha256')
+             $permanent=$pdoc.RootElement.Clone()
+            }finally{$pdoc.Dispose()}
+        }
     } finally { $rsa.Dispose() }
 
     $opts=[Text.Json.JsonDocumentOptions]::new()
@@ -80,7 +92,15 @@ function Test-DesktopAgentOtaPackage {
             $version -cne $ExpectedVersion -or $sequence -ne $ExpectedSequence -or $sequence -le $LastInstalledSequence -or $sequence -le 0 -or $LastInstalledSequence -lt 0) { throw 'INVALID_RELEASE' }
         $notBefore=Get-OtaTime ($manifest.GetProperty('notBefore'))
         $expiresAt=Get-OtaTime ($manifest.GetProperty('expiresAt'))
-        if ($expiresAt -le $notBefore -or ($expiresAt-$notBefore).TotalDays -gt 30 -or $Now -lt $notBefore -or $Now -ge $expiresAt) { throw 'PACKAGE_EXPIRED_OR_NOT_YET_VALID' }
+        if ($expiresAt -le $notBefore -or ($expiresAt-$notBefore).TotalDays -gt 30 -or $Now -lt $notBefore) { throw 'PACKAGE_EXPIRED_OR_NOT_YET_VALID' }
+        if($null -ne $permanent){
+          $origin=$permanent.GetProperty('origin').GetString()
+          if($permanent.GetProperty('schemaVersion').GetInt32() -ne 1 -or $permanent.GetProperty('purpose').GetString() -cne 'desktop-agent-permanent-seed' -or
+             $permanent.GetProperty('channel').GetString() -cne $ExpectedChannel -or
+             ($ExpectedChannel -ceq 'production' -and $origin -cne 'https://sigactiva.vercel.app') -or ($ExpectedChannel -ceq 'staging' -and $origin -cnotmatch '^https://sig-activa-[a-z0-9]{9}-hudas-projects-b6a5213c\.vercel\.app$') -or
+             $permanent.GetProperty('releaseId').GetGuid() -ne $rid -or $permanent.GetProperty('sequence').GetInt64() -ne $sequence -or $permanent.GetProperty('version').GetString() -cne $version -or
+             $permanent.GetProperty('manifestSha256').GetString() -cne $ExpectedManifestSha256 -or $permanent.GetProperty('packageSha256').GetString() -cne $manifest.GetProperty('packageSha256').GetString()){throw 'PERMANENT_SEED_SCOPE'}
+        }elseif($Now -ge $expiresAt){throw 'PACKAGE_EXPIRED_OR_NOT_YET_VALID'}
         $byteLimit=8MB
         $packageBytes=$manifest.GetProperty('packageBytes').GetInt64()
         $packageHash=$manifest.GetProperty('packageSha256').GetString()
@@ -105,6 +125,7 @@ function Test-DesktopAgentOtaPackage {
             $declared.Add($name,@{hash=$hash;bytes=$bytes})
         }
     } finally { $doc.Dispose() }
+    if($null -ne $permanent -and @('Run-DesktopAgent.ps1','Run-SettlementActual.ps1','settlement/settlement_actual_adapter.py','settlement/settlement_test_adapter.py','settlement/settlement_koc4_parallel.py'|Where-Object {-not $declared.ContainsKey($_)}).Count -gt 0){throw 'PERMANENT_SEED_INCOMPLETE'}
     Assert-OtaLocalDirectory $LocalStagingRoot
     $inFile=[IO.File]::Open($LocalPackagePath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
     try {

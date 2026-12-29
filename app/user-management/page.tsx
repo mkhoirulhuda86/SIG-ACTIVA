@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import dynamic from 'next/dynamic';
-import { Users, Plus, Edit2, Trash2, Shield, Mail, User, X, Eye, EyeOff, CheckCircle, XCircle, UserCheck, UserX, Crown } from 'lucide-react';
+import { Users, Plus, Edit2, Trash2, Shield, Mail, User, X, Eye, EyeOff, CheckCircle, XCircle, UserCheck, UserX, Crown, LogOut } from 'lucide-react';
 import { Badge } from '../components/ui/badge';
 import { Separator } from '../components/ui/separator';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
@@ -96,6 +96,7 @@ const ROLES = [
 ];
 
 export default function UserManagementPage() {
+  const [revokingUser, setRevokingUser] = useState<number | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
@@ -257,6 +258,21 @@ export default function UserManagementPage() {
       setError('Terjadi kesalahan server');
       setTimeout(() => setError(''), 3000);
     }
+  };
+
+  const handleRevokeSessions = async (user: User) => {
+    if (!confirm(`Akhiri semua sesi aktif ${user.name}? Pengguna harus login kembali.`)) return;
+    setRevokingUser(user.id);
+    try {
+      const response = await fetch(`/api/users/${user.id}/sessions`, {method:'DELETE'});
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.error || 'Gagal mengakhiri sesi');
+      setSuccessMessage(`Sesi aktif berhasil dicabut (${data.revoked}).`);
+      setTimeout(() => setSuccessMessage(''), 3000);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Gagal mengakhiri sesi');
+      setTimeout(() => setError(''), 3000);
+    } finally { setRevokingUser(null); }
   };
 
   const handleApprove = async (userId: number, currentRole: string) => {
@@ -505,6 +521,14 @@ export default function UserManagementPage() {
                             aria-label={`Edit pengguna ${user.name}`} title="Edit"
                           >
                             <Edit2 size={16} />
+                          </button>
+                          <button
+                            onClick={() => handleRevokeSessions(user)}
+                            disabled={revokingUser !== null}
+                            className="inline-flex min-h-11 min-w-11 items-center justify-center focus-visible:outline-2 focus-visible:outline-ring text-amber-700 hover:bg-amber-100 rounded-lg transition-colors disabled:opacity-50"
+                            aria-label={`Akhiri seluruh sesi pengguna ${user.name}`} title="Akhiri seluruh sesi"
+                          >
+                            <LogOut size={16} />
                           </button>
                           <button
                             onClick={() => handleDelete(user.id)}

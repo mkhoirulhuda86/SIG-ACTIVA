@@ -16,6 +16,8 @@ const nextConfig: NextConfig = {
   // Performance Optimizations
   compress: true,
   poweredByHeader: false,
+  // ExcelJS server-side stream reader has optional transport adapters. Keep Node entry external.
+  serverExternalPackages: ['exceljs'],
 
   // React Optimizations
   reactStrictMode: false,
@@ -36,7 +38,6 @@ const nextConfig: NextConfig = {
     optimizeCss: true,
     optimizePackageImports: [
       'lucide-react',
-      'exceljs',
       'xlsx',
       'recharts',
       'gsap',
