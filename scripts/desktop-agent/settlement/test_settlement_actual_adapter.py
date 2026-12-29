@@ -47,8 +47,11 @@ class ActualSafety(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             work=Path(d)
             s=Sap()
-            self.assertEqual(actual.execute_once(s,work,"job","manifest",7),"ACTUAL_COMPLETED")
+            out={}
+            s.s.Busy=False
+            self.assertEqual(actual.execute_once(s,work,"job","manifest",7,out,eligible_orders=[str(n) for n in range(1,8)]),"ACTUAL_COMPLETED")
             self.assertEqual(s.pressed,1)
+            self.assertEqual(out["processedOrders"],7)
 
     def test_separate_explicit_pc_scope_and_shared_variant(self):
         self.assertEqual(actual.allowed_companies({}),{"2000"})
@@ -65,27 +68,22 @@ class ActualSafety(unittest.TestCase):
         with self.assertRaises(actual.Hold): actual.verify_saved(before,bad,["200"],"7000",allow_company_change=True)
         with self.assertRaises(actual.Hold): actual.verify_saved(before,good+[row("Company code","2000")],["200"],"7000",allow_company_change=True)
 
-    def test_basic_list_count_uses_category_not_candidate_count(self):
-        def cell(x,y,value):
-            return {"properties":{"Id":f"/app/con[0]/ses[0]/wnd[0]/usr/lbl[{x},{y}]","Text":value}}
-        tree={"children":[cell(1,1,"Processing category"),cell(77,1,"Number"),
-            cell(1,2,"Settlement executed"),cell(78,2,"3"),cell(1,3,"No change"),cell(78,3,"4")]}
-        self.assertEqual(actual.basic_count(None,tree,7),3)
-        self.assertIsNone(actual.basic_count(None,tree,2))
-        self.assertIsNone(actual.basic_count(None,{"Text":"Settlement executed 4"},7))
-        tree["children"] += [cell(1,4,"Settlement executed"),cell(78,4,"5")]
-        self.assertIsNone(actual.basic_count(None,tree,7))
+    def test_success_is_eligible_orders_without_error(self):
+        eligible=[str(n) for n in range(1,101)]
+        self.assertEqual(actual.nonerror_count("ACTUAL_COMPLETED",eligible,[],errors_complete=False),100)
+        self.assertEqual(actual.nonerror_count("ACTUAL_EXCEPTION",eligible,
+            [{"order":"007"},{"order":"000000000007"}],errors_complete=True),99)
 
-    def test_result_grid_count_requires_exact_labels(self):
-        class Grid:
-            RowCount=2
-            VisibleRowCount=5
-            ColumnOrder=["COLA","COLB"]
-            def GetColumnTitles(self,col): return {"COLA":["Processing category"],"COLB":["Number"]}[col]
-            def GetCellValue(self,row,col): return [("Settlement executed","1.234"),("No change","5")][row][col=="COLB"]
-        sap=SimpleNamespace(f=lambda _:Grid())
-        tree={"properties":{"Id":"/app/con[0]/ses[0]/wnd[0]/usr/grid/shell","Type":"GuiShell","SubType":"GridView"}}
-        self.assertEqual(actual.basic_count(sap,tree,1300),1234)
-        self.assertIsNone(actual.basic_count(sap,tree,1200))
+    def test_ambiguous_error_results_and_scope_do_not_infer_success(self):
+        eligible=["1","2","3"]
+        for outcome,errors,complete in (
+            ("ACTUAL_EXCEPTION",[],False),
+            ("ACTUAL_EXCEPTION",[{"order":"2"}],False),
+            ("ACTUAL_EXCEPTION",[],True),
+            ("ACTUAL_EXCEPTION",[{"order":"4"}],True),
+            ("ACTUAL_COMPLETED",[{"order":"2"}],True),
+            ("ACTUAL_UNVERIFIED",[],False)):
+            self.assertIsNone(actual.nonerror_count(outcome,eligible,errors,errors_complete=complete))
+        self.assertIsNone(actual.nonerror_count("ACTUAL_COMPLETED",["1","01"],[],errors_complete=False))
 
 if __name__=="__main__": unittest.main()

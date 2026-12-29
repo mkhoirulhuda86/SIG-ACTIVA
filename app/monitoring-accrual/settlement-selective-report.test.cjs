@@ -112,3 +112,9 @@ test('historical and original errors share a single three-column table with accu
   assert.match(text,/000000000102<\/th><td[^>]*>Posting<\/td>/);
   assert.match(text,/000000000101<\/th><td[^>]*>Test Run lanjutan<\/td><td[^>]*>0000600123/);
 });
+
+test('historical clean actual with verified permit shows the business success count',()=>{
+  const shown=render(ui.SettlementHistoryNote,{preparedOrderCount:4,result:{status:'ACTUAL_COMPLETED',orders:4,
+    executed:true,orderSummary:{candidateCount:4,successfulCount:null,unresolvedCount:null,skippedTestOrders:[],failedPostingOrders:[]}}});
+  assert.equal(shown,'<span>4 order • 4 berhasil • 0 eror</span>');
+});

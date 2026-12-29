@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from settlement_actual_adapter import (
     Hold, choose_posting_scope, digest_for, run, run_test_pass, summary, explicit_gl_accounts, read_gl_long_text, decode_gl_reader_result,
-    user_area_message_rows,
+    user_area_message_rows, try_open_basic_messages, alv_message_rows, alv_error_records, read_settlement_messages, read_alv_long_text,
 )
 
 
@@ -43,6 +43,128 @@ class SelectiveSettlementTests(unittest.TestCase):
             with self.assertRaisesRegex(Hold,"KO8G_TEST_STARTED_AFTER_POSTING_GRANT"):
                 run_test_pass(sap,work,["123"],"example",1)
         sap.main.assert_not_called()
+
+    def test_basic_list_prefers_verified_messages_toolbar_over_equivalent_menu(self):
+        # Sanitized structural fixture captured from the 7000 error Basic List.
+        root="/app/con[0]/ses[0]/wnd[0]"
+        tree=[{"Id":root+"/mbar/menu[2]/menu[9]","Type":"GuiMenu","Text":"Messages"},
+              {"Id":root+"/tbar[1]/btn[41]","Type":"GuiButton","IconName":"FEHLER",
+               "Tooltip":"Messages   (Ctrl+Shift+F5)"}]
+        sap=Mock()
+        sap.s.Busy=False
+        sap.s.Children.Count=2
+        button=Mock(Type="GuiButton",IconName="FEHLER",Tooltip="Messages   (Ctrl+Shift+F5)")
+        sap.f.return_value=button
+        self.assertTrue(try_open_basic_messages(sap,tree))
+        sap.f.assert_called_once_with("wnd[0]/tbar[1]/btn[41]")
+        button.Press.assert_called_once()
+        button.Select.assert_not_called()
+
+    def test_toolbar_fallback_does_not_choose_unverified_duplicate(self):
+        root="/app/con[0]/ses[0]/wnd[0]"
+        tree=[{"Id":root+"/mbar/menu[2]/menu[9]","Type":"GuiMenu","Text":"Messages"},
+              {"Id":root+"/tbar[1]/btn[41]","Type":"GuiButton","IconName":"OTHER","Tooltip":"Messages"}]
+        sap=Mock()
+        self.assertFalse(try_open_basic_messages(sap,tree))
+        sap.f.assert_not_called()
+
+    def test_readable_error_basic_list_uses_verified_toolbar_then_attributed_errors(self):
+        root="/app/con[0]/ses[0]/wnd[0]"
+        tree=[{"Id":root+"/mbar/menu[2]/menu[9]","Type":"GuiMenu","Text":"Messages"},
+              {"Id":root+"/tbar[1]/btn[41]","Type":"GuiButton","IconName":"FEHLER",
+               "Tooltip":"Messages   (Ctrl+Shift+F5)"},
+              {"Id":root+"/usr/cntlOBJ_LOG_CONTAINER/shellcont/shell/shellcont[2]/shell",
+               "Type":"GuiShell","Text":"Processing completed with errors"}]
+        sap=Mock()
+        sap.s.Busy=False
+        sap.s.Children.Count=1
+        sap.check.return_value=Mock(Program="SAPLOBJ1_PROCESSING_LOG")
+        execute=Mock(Tooltip="Execute")
+        button=Mock(Type="GuiButton",IconName="FEHLER",Tooltip="Messages   (Ctrl+Shift+F5)")
+        button.Press.side_effect=lambda:setattr(sap.s.Children,"Count",2)
+        sap.f.side_effect={"wnd[0]/usr/chkLKO74-LIST":Mock(Selected=True),
+            "wnd[0]/tbar[1]/btn[8]":execute,"wnd[0]":Mock(Text="Actual Settlement: Orders Basic list"),
+            "wnd[0]/tbar[1]/btn[41]":button}.__getitem__
+        records=[{"order":"123","message":"example allocation error"}]
+        with TemporaryDirectory() as d, patch("settlement_actual_adapter.status_snapshot",return_value=tree), \
+             patch("settlement_actual_adapter.read_settlement_messages",return_value=records) as read, \
+             patch("settlement_actual_adapter.return_test_selection"):
+            work=Path(d)
+            self.assertEqual(run_test_pass(sap,work,["123"],"manifest",1),records)
+            execute.Press.assert_called_once()
+            button.Press.assert_called_once()
+            read.assert_called_once_with(sap,work,"ko8g-test-messages-1.private.json",{123})
+            self.assertFalse((work/"posting-ready.json").exists())
+
+    def _alv(self):
+        # Sanitized rows and technical columns verified in the real 7000 SAP dialog.
+        return [
+            {"type":r"@5B\QInformation@","message":"Sender: ORD 000000000123 example","longText":r"@5F\QNo long text exists@"},
+            {"type":r"@5C\QError@","message":"Complete allocation structure PM","longText":r"@35\QLong text exists@"},
+        ]
+
+    def test_alv_scope_and_full_paging(self):
+        rows=self._alv()+[
+            {"type":r"@5B\QInformation@","message":"Sender: ORD 000000000321 example","longText":r"@5F\QNo long text exists@"},
+            {"type":r"@5C\QError@","message":"Cost element 68180002 is not assigned","longText":r"@5F\QNo long text exists@"},
+        ]
+        class Grid:
+            VisibleRowCount=2
+            FirstVisibleRow=0
+            RowCount=len(rows)
+            def GetCellValue(self,row,col):
+                if not self.FirstVisibleRow<=row<self.FirstVisibleRow+self.VisibleRowCount:
+                    return ""
+                return rows[row][{"%_ICON":"type","T_MSG":"message","%_ICON_LNG":"longText"}[col]]
+        extracted=alv_message_rows(Grid())
+        self.assertEqual(extracted,rows)
+        errors=alv_error_records(extracted,{123,321})
+        self.assertEqual([(r["order"],r["_alvRow"]) for r in errors],[("000000000123",1),("000000000321",3)])
+        self.assertEqual(errors[1]["glAccounts"],["68180002"])
+        with self.assertRaises(Hold):alv_error_records(extracted,{123})
+        with self.assertRaises(Hold):alv_error_records(rows[1:],{123,321})
+        with self.assertRaises(Hold):alv_error_records([{**rows[0],"type":r"@5D\QTermination@"}],{123})
+        with self.assertRaises(Hold):alv_error_records([{**rows[0],"type":"?"}],{123})
+
+    def test_alv_reader_identifies_exact_dialog_and_persists_complete_rows(self):
+        sap=Mock()
+        sap.check.return_value=Mock(Program="SAPLSBAL_DISPLAY",ScreenNumber=200)
+        sap.f.return_value=Mock(Text="Messages: Display messages")
+        rows=self._alv()
+        with TemporaryDirectory() as d, patch("settlement_actual_adapter.alv_grid"), \
+             patch("settlement_actual_adapter.alv_message_rows",return_value=rows), \
+             patch("settlement_actual_adapter.read_alv_long_text",side_effect=lambda _s,_r,records:records[0].update(glAccounts=["68180002"])):
+            work=Path(d)
+            records=read_settlement_messages(sap,work,"messages.private.json",{123})
+            self.assertEqual(records,[{"order":"000000000123","message":"Complete allocation structure PM","glAccounts":["68180002"]}])
+            evidence=json.loads((work/"messages.private.json").read_text())
+            self.assertEqual(evidence["rowCount"],2)
+            self.assertEqual(evidence["layout"],"SAPLSBAL_DISPLAY_ALV")
+
+    def test_alv_long_text_uses_exact_icon_cell_and_verified_heading(self):
+        rows=self._alv()
+        records=alv_error_records(rows,{123})
+        class Grid:
+            RowCount=2
+            VisibleRowCount=2
+            FirstVisibleRow=0
+            CurrentCellRow=-1
+            CurrentCellColumn=""
+            DoubleClickCurrentCell=Mock()
+            def GetCellValue(self,row,col):
+                return rows[row][{"%_ICON":"type","T_MSG":"message","%_ICON_LNG":"longText"}[col]]
+            def SetCurrentCell(self,row,col):
+                self.CurrentCellRow=row;self.CurrentCellColumn=col
+        grid=Grid()
+        with patch("settlement_actual_adapter.alv_grid",return_value=grid), \
+             patch("settlement_actual_adapter.sap_gui_pid",return_value=9), \
+             patch("settlement_actual_adapter.assistant_read",side_effect=[
+                {"windows":0},{"closed":True,"found":True,"text":["Complete allocation structure PM","Cost element 68180002"]}]), \
+             patch("settlement_actual_adapter.time.sleep"):
+            read_alv_long_text(Mock(),rows,records)
+        self.assertEqual(records[0]["glAccounts"],["68180002"])
+        self.assertEqual((grid.CurrentCellRow,grid.CurrentCellColumn),(1,"%_ICON_LNG"))
+        grid.DoubleClickCurrentCell.assert_called_once()
 
     def test_excludes_then_requires_new_pass_for_remainder(self):
         sap=Mock()
