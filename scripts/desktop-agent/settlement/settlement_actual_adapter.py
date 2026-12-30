@@ -7,6 +7,8 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
+from types import SimpleNamespace
 from pathlib import Path
 import re
 import time
@@ -710,6 +712,8 @@ def execute_once(sap, work, job_id, digest, count, result_out=None, eligible_ord
 def extract_parallel(sap, request, profile, work, report):
     from settlement_koc4_parallel import run as read_batches, validate_result
     result=read_batches(request["company"],request["year"],request["period"],profile,str(sap.s.Id),expected_existing_ids=sap.settlement_session_ids)
+    # Set before writing evidence so ordinary file failures can still clean up.
+    sap.settlement_workers_drained=result.get("workers_drained") is True
     summary={k:v for k,v in result.items() if k!="orders"}
     write_once(work/"koc4-parallel.private.json",summary)
     try:
@@ -731,7 +735,7 @@ def extract_parallel(sap, request, profile, work, report):
         report["artifacts"]=[artifact.name]
     return orders
 
-def run(args):
+def run(args, prepared=None):
     raw=read(args.request)
     request=validate_actual(raw)
     require(args.work.is_absolute() and not args.work.exists() and args.work.parent.is_dir(),"WORK_DIRECTORY_NOT_FRESH")
@@ -746,6 +750,10 @@ def run(args):
     owned_primary=False
     conn=None
     primary=None
+    sap=None
+    if prepared is not None:
+        engine,conn,primary,owned_primary=prepared.session
+        prepared.handed_off=True
     try:
         with trace.step("LOCAL_PREFLIGHT"):
             config=read(args.config)
@@ -754,13 +762,18 @@ def run(args):
             require(profile.is_absolute() and profile.is_file(),"SAP_PROFILE_UNAVAILABLE")
         with trace.step("SAP_READY"):
             try:
-                engine,conn,primary,owned_primary=acquire_settlement_session(profile)
+                if prepared is None:
+                    engine,conn,primary,owned_primary=acquire_settlement_session(profile)
+                else:
+                    require(profile==prepared.profile and set(sessions(conn))==prepared.ids,
+                            "SAP_PREPARED_SESSION_CHANGED")
             except RuntimeError as exc:
                 raise Hold(error_code(exc)) from exc
             sap=Sap(read(profile),engine=engine,session=primary)
             sap.home()
             sap.job_trace=trace
             sap.settlement_session_ids=set(sessions(conn))
+            sap.settlement_workers_drained=False
         with trace.step("KOC4"):
             orders=extract_parallel(sap,request,profile,args.work,report)
         if not orders:
@@ -825,30 +838,79 @@ def run(args):
         # Only close the primary if this job created it and it is in a known,
         # idle, non-posting screen. Never close a reused user window or an
         # unverified posting result. Preserve original error/evidence.
-        if owned_primary and (report["status"] in ("ACTUAL_COMPLETED","ACTUAL_EXCEPTION","NO_ORDERS","TEST_ALL_SKIPPED")
-                              or trace.last_stage() in ("LOCAL_PREFLIGHT","SAP_READY")):
-            if not close_owned_session(conn,primary,home_only=True):
+        # A KOC4 failure is safe to clean only after all workers have exited,
+        # and only while the owned primary is in KOC4 or Easy Access.
+        # Do not close a pending or uncertain KO8G result.
+        koc4_cleanup=(report["status"]=="HELD" and trace.last_stage()=="KOC4"
+                      and sap is not None and sap.settlement_workers_drained
+                      and not (args.work/"posting-ready.json").exists())
+        terminal=report["status"] in ("ACTUAL_COMPLETED","ACTUAL_EXCEPTION","NO_ORDERS","TEST_ALL_SKIPPED")
+        preflight=report["status"]=="HELD" and trace.last_stage() in ("LOCAL_PREFLIGHT","SAP_READY")
+        if owned_primary and (terminal or preflight or koc4_cleanup):
+            if not close_owned_session(conn,primary,home_only=not koc4_cleanup):
                 if not report.get("reason"):
                     report["reason"]="SAP_RETURN_HOME_REQUIRED"
         report["lastStage"]=trace.last_stage()
         with trace.step("RESULT_LOCAL"):
             write_once(args.work/"result.json",report)
 
-def probe_config(path):
-    """Non-mutating readiness check before claiming a queued Settlement job."""
+def configured_profile(path):
     config=read(path)
     require(config.get("allowActualRun") is True and bool(allowed_companies(config)),"ACTUAL_SCOPE_NOT_ARMED")
     profile=Path(config["sapProfile"])
     require(profile.is_absolute() and profile.is_file(),"SAP_PROFILE_UNAVAILABLE")
-    settlement_source(profile)
+    return profile
+
+def probe_config(path):
+    """Keep a read-only diagnostic mode, separate from the production handshake."""
+    settlement_source(configured_profile(path))
     return 0
+
+def prepare_and_run(config, input_stream, output_stream):
+    """Acquire the exact primary before claim; ownership stays in this process.
+    The mutex-holding wrapper sends request/work paths only after a real claim.
+    EOF (including poll/no job) cleans the newly opened idle primary.
+    """
+    prepared=None
+    acquired=None
+    try:
+        profile=configured_profile(config)
+        # Non-ready SAP is checked again on the next normal queue poll.
+        acquired=acquire_settlement_session(profile,wait_seconds=0)
+        _,conn,primary,owned=acquired
+        prepared=SimpleNamespace(session=acquired,profile=profile,ids=set(sessions(conn)),handed_off=False)
+        print("SAP_SESSION_READY",file=output_stream,flush=True)
+        command=input_stream.readline(32768)
+        if not command:
+            return 0
+        data=json.loads(command)
+        require(isinstance(data,dict) and set(data)=={"request","work"}
+                and all(isinstance(v,str) for v in data.values()),"INVALID_PREPARED_REQUEST")
+        request,work=Path(data["request"]),Path(data["work"])
+        require(request.is_absolute() and work.is_absolute(),"INVALID_PREPARED_PATH")
+        return run(SimpleNamespace(request=request,config=config,work=work),prepared=prepared)
+    except Exception:
+        # Fixed diagnostic only: no credentials, paths, SAP values or job payload.
+        if prepared is None:
+            print("SAP_SESSION_WAIT",file=output_stream,flush=True)
+        return 3
+    finally:
+        if acquired is not None and (prepared is None or not prepared.handed_off):
+            _,conn,primary,owned=acquired
+            if owned:
+                close_owned_session(conn,primary,home_only=True)
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     for name in ("request","config","work"):
         parser.add_argument("--"+name,type=Path)
     parser.add_argument("--probe-config",type=Path)
+    parser.add_argument("--prepare-config",type=Path)
     args=parser.parse_args()
+    if args.prepare_config is not None:
+        if any((args.request,args.config,args.work,args.probe_config)):
+            parser.error("prepare must not include other job parameters")
+        return prepare_and_run(args.prepare_config,sys.stdin,sys.stdout)
     if args.probe_config is not None:
         if any((args.request,args.config,args.work)):
             parser.error("probe must not include job parameters")

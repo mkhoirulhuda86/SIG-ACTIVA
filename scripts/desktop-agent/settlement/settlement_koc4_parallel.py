@@ -25,7 +25,7 @@ def f(s,path): return s.FindById(path)
 KOC4_NO_DATA = "no data could be selected in controlling area sgg"
 SELECTION = "wnd[0]/usr/ctxtRT_WERKS-LOW"
 def error_code(exc):
-    code=str(exc) if type(exc) is RuntimeError else type(exc).__name__.upper()
+    code=str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__.upper()
     return code if re.fullmatch(r'[A-Z][A-Z0-9_]{1,75}',code) else 'KOC4_SAP_CALL_FAILED'
 def wait_idle(s, stage, timeout=12):
     until=time.monotonic()+timeout
@@ -262,6 +262,9 @@ def settlement_source(profile_path):
     ready(source)
     return engine,c,source
 
+class SessionCreationRefused(RuntimeError):
+    """Explicit refusal, unchanged session inventory and verified idle source."""
+
 def create_verified_session(c, source, *, home_required, timeout=12):
     # CreateSession is the only action on an occupied original session.
     # Never send /n, press buttons, or close an original user window.
@@ -269,18 +272,27 @@ def create_verified_session(c, source, *, home_required, timeout=12):
     wait_idle(source,'CREATE_SESSION',timeout=timeout)
     ready(source,home_required)
     need(before==set(sessions(c)) and str(source.Id) in before,'CONCURRENT_SESSION_CHANGE')
+    rejected=False
     try:
         source.CreateSession()
-    except Exception as exc:
-        raise RuntimeError('SAP_CREATE_SESSION_REJECTED') from exc
+    except Exception:
+        # A COM error alone does not prove that no session was opened.
+        # Observe the inventory for the same bounded creation window.
+        rejected=True
     until=time.monotonic()+timeout
     while time.monotonic()<until:
         seen=sessions(c); new=set(seen)-before
         need(before<=set(seen),'CONCURRENT_SESSION_CHANGE')
         if new:
-            need(len(new)==1,'SAP_NEW_SESSION_AMBIGUOUS')
+            need(not rejected and len(new)==1,'SAP_NEW_SESSION_AMBIGUOUS')
             return seen[new.pop()]
         time.sleep(.2)
+    # Only a definite rejection with no new/removed sessions and no modal
+    # permits reduced parallelism. A quiet timeout is an unknown outcome.
+    if rejected:
+        need(set(sessions(c))==before,'CONCURRENT_SESSION_CHANGE')
+        ready(source,home_required)
+        raise SessionCreationRefused('SAP_CREATE_SESSION_REJECTED')
     raise RuntimeError('SAP_NEW_SESSION_NOT_CREATED')
 
 def acquire_settlement_session(profile_path, *, wait_seconds=30):
@@ -315,7 +327,12 @@ def close_owned_session(c,s,*,home_only=False):
             sid=str(s.Id)
             if sid in sessions(c):
                 c.CloseSession(sid)
-            return True
+                # CloseSession is asynchronous on some GUI versions.
+                # Verify removal without retrying the close action.
+                until=time.monotonic()+3
+                while sid in sessions(c) and time.monotonic()<until:
+                    time.sleep(.1)
+            return sid not in sessions(c)
     except Exception:
         pass
     return False
@@ -343,14 +360,17 @@ def run(company, year, period, profile_path, main_session, *, expected_existing_
         need(set(old)==set(expected_existing_ids),'CONCURRENT_SESSION_CHANGE')
     seed=old[main_session]
     ready(seed,home=True)
-    owned={}; workers=[]; worker_sids=[]; fail=None; failures=[]; bundles=[]; readers=None; closed=set(); lanes={}
+    owned={}; workers=[]; worker_sids=[]; fail=None; failures=[]; bundles=[]; readers=None; closed=set(); close_attempted=set(); lanes={}
     begin=None
     try:
-        # Three executors total: primary plus two additional lanes.
-        # The primary remains available for KO8G after KOC4.
+        # Up to three executors: primary plus available additional lanes.
+        # Only a confirmed session creation refusal permits fewer lanes.
         for i in range(2):
             need(set(sessions(c))==set(old)|set(owned),'CONCURRENT_SESSION_CHANGE')
-            child=create_verified_session(c,seed,home_required=True)
+            try:
+                child=create_verified_session(c,seed,home_required=True)
+            except SessionCreationRefused:
+                break
             sid=str(child.Id)
             owned[sid]=child
             wait_idle(child,'NEW_SESSION')
@@ -363,7 +383,7 @@ def run(company, year, period, profile_path, main_session, *, expected_existing_
             workers.append(subprocess.Popen([sys.executable,'-u',__file__,'--worker',sid,company,str(year),str(period),str(profile_path)],
                                   stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                                   text=True,bufsize=1,creationflags=subprocess.CREATE_NO_WINDOW))
-        readers=ThreadPoolExecutor(max_workers=3)
+        readers=ThreadPoolExecutor(max_workers=len(workers))
         active={}; closed=set(); lanes={i+1:[] for i in range(len(workers))}
         def dispatch(i):
             target=workers[i]
@@ -372,7 +392,7 @@ def run(company, year, period, profile_path, main_session, *, expected_existing_
             target.stdin.flush()
             active[i]=(ix,readers.submit(target.stdout.readline))
         for i in range(len(workers)): dispatch(i)
-        deadline=begin+1100
+        deadline=begin+1100*((3+len(workers)-1)//len(workers))
         while active:
             if time.monotonic()>=deadline: raise RuntimeError('TIMEOUT')
             for i,(ix,future) in list(active.items()):
@@ -396,8 +416,10 @@ def run(company, year, period, profile_path, main_session, *, expected_existing_
                     workers[i].stdin.close()
                     workers[i].wait(timeout=8)
                     sid=worker_sids[i]
-                    if sid in owned and close_owned_session(c,owned[sid]):
-                        closed.add(sid)
+                    if sid in owned:
+                        close_attempted.add(sid)
+                        if close_owned_session(c,owned[sid]):
+                            closed.add(sid)
             if active: time.sleep(.1)
         if fail is None: primary_return_home(seed)
         finish=time.monotonic()
@@ -419,6 +441,14 @@ def run(company, year, period, profile_path, main_session, *, expected_existing_
         for sid,s in owned.items():
             if sid in closed: continue
             if sid in in_flight: left+=1; continue
+            if sid in close_attempted:
+                # A close was already requested or the screen was unsafe.
+                # Check disappearance only, do not send a second close.
+                try:
+                    if sid in sessions(c): left+=1
+                except Exception:
+                    left+=1
+                continue
             if not close_owned_session(c,s): left+=1
     unique={o for item in bundles for o in item.pop('orders')}
     result={'status':fail or ('OK' if len(bundles)==9 else 'INCOMPLETE'),'created':len(owned),'executor_count':len(worker_sids),'windows_left':left,'finished_batches':len(bundles),'unique_orders':len(unique),'parallel_seconds':round(finish-begin,2) if workers else None,'batches':sorted(bundles,key=lambda b:b['batch'])}
@@ -427,6 +457,7 @@ def run(company, year, period, profile_path, main_session, *, expected_existing_
     result['failure_reason']=fail
     result['early_close_count']=len(closed)
     result['orders']=sorted(unique)
+    result['workers_drained']=not in_flight
     try: clean=set(sessions(c))==set(old)
     except Exception: clean=False
     if not clean or in_flight:
@@ -441,7 +472,10 @@ def scope(company, year, period, profile_path):
     PROFILE=json.loads(pathlib.Path(profile_path).read_text(encoding='utf-8-sig'))
 
 def validate_result(result):
-    need(result['status']=='OK' and result['created']==2 and result.get('executor_count')==3 and result['windows_left']==0
+    count=result.get('executor_count')
+    need(result['status']=='OK' and type(count) is int and 1<=count<=3
+         and type(result['created']) is int and result['created']==count-1 and result['windows_left']==0
+         and result.get('workers_drained') is True
          and result['finished_batches']==len(GROUPS),'KOC4_PARALLEL_INCOMPLETE')
     expected={f'PM{lo:02d}-PM{hi:02d}' for lo,hi in GROUPS}
     batches=[row['batch'] for row in result['batches']]

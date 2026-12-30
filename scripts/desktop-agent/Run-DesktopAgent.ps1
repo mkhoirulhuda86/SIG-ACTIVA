@@ -349,8 +349,8 @@ try{
    if(Test-OtaReplacementStop){break}
    if($script:settlementQueued -and $state -cin @('READY','SAP_BLOCKED')){
     $opened=$false
-    # Only Settlement can use an isolated SAP session. Its own read-only probe
-    # waits before claiming if the current session is busy or ambiguous.
+    # Only Settlement can acquire an isolated SAP session before claiming.
+    # If no verified primary is available, leave the job queued.
     try {& (Join-Path $agentRuntimeRoot 'Run-SettlementActual.ps1') -BaseUrl $uri -TokenFile $TokenFile -Config $SettlementConfigPath -WorkRoot $SettlementWorkRoot}
     finally {$null=Heartbeat (Get-SapReadiness)}
    }elseif($state -eq 'READY'){
