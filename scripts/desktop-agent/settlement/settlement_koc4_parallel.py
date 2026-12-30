@@ -25,7 +25,7 @@ def f(s,path): return s.FindById(path)
 KOC4_NO_DATA = "no data could be selected in controlling area sgg"
 SELECTION = "wnd[0]/usr/ctxtRT_WERKS-LOW"
 def error_code(exc):
-    code=str(exc) if type(exc) is RuntimeError else type(exc).__name__.upper()
+    code=str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__.upper()
     return code if re.fullmatch(r'[A-Z][A-Z0-9_]{1,75}',code) else 'KOC4_SAP_CALL_FAILED'
 def wait_idle(s, stage, timeout=12):
     until=time.monotonic()+timeout
@@ -238,44 +238,195 @@ def worker(sid,pick):
             print(json.dumps({'batch':f'PM{lo:02d}-PM{hi:02d}','error':error_code(exc)}),flush=True)
             return
         print(json.dumps(result),flush=True)
-def run(company, year, period, profile_path, main_session):
+HOME_TRANSACTIONS=('SESSION_MANAGER','SMEN')
+def settlement_source(profile_path):
+    """Read-only selection. Return whether reuse of the source is authorized.
+
+    SAP GUI can return no ActiveSession while its windows are in the background.
+    With more than one session and no verified active window, select an idle
+    matching source solely for CreateSession, never as an existing executor.
+    """
+    global PROFILE
+    PROFILE=json.loads(pathlib.Path(profile_path).read_text(encoding='utf-8-sig'))
+    engine=app()
+    cs=items(engine.Connections)
+    need(len(cs)==1,'SAP_CONNECTION_AMBIGUOUS')
+    c=cs[0]; existing=sessions(c)
+    need(bool(existing),'SAP_NO_SESSION')
+    if len(existing)==1:
+        source=next(iter(existing.values()))
+        ready(source)
+        return engine,c,source,True
+
+    # ActiveSession is the SAP topmost-session property, and can be None.
+    try:
+        active=engine.ActiveSession
+    except Exception:
+        active=None
+    if active is not None:
+        try:
+            selected=str(active.Id)
+        except Exception as exc:
+            raise RuntimeError('SAP_ACTIVE_SESSION_UNVERIFIED') from exc
+        need(selected in existing,'SAP_ACTIVE_SESSION_UNVERIFIED')
+        source=existing[selected]
+        ready(source)
+        return engine,c,source,True
+
+    # Read-only IsActive is the alternative documented by SAP. A busy or
+    # inaccessible session makes the activity inventory incomplete. Never
+    # reuse any window unless the active identity is unambiguous.
+    flags={}; candidates=[]
+    for sid,s in existing.items():
+        try:
+            if s.Busy:
+                continue
+            flags[sid]=bool(s.IsActive)
+        except Exception:
+            pass
+        try:
+            ready(s)
+            candidates.append((str(s.Info.Transaction).upper() not in HOME_TRANSACTIONS,sid,s))
+        except Exception:
+            continue
+    active_ids=[sid for sid,flag in flags.items() if flag]
+    need(set(sessions(c))==set(existing),'CONCURRENT_SESSION_CHANGE')
+    if len(flags)==len(existing) and len(active_ids)==1:
+        source=existing[active_ids[0]]
+        ready(source)
+        return engine,c,source,True
+
+    # Background/no unique active session: creating a new window on the one
+    # verified connection is safe without choosing an old user window for work.
+    # Prefer an idle home source, then a stable session ID, and reverify it
+    # immediately before CreateSession. No navigation/close on this source.
+    need(bool(candidates),'SESSION_NOT_READY')
+    source=min(candidates,key=lambda item:item[:2])[2]
+    ready(source)
+    return engine,c,source,False
+
+class SessionCreationRefused(RuntimeError):
+    """Explicit refusal, unchanged session inventory and verified idle source."""
+
+def create_verified_session(c, source, *, home_required, timeout=12):
+    # CreateSession is the only action on an occupied original session.
+    # Never send /n, press buttons, or close an original user window.
+    before=set(sessions(c))
+    wait_idle(source,'CREATE_SESSION',timeout=timeout)
+    ready(source,home_required)
+    need(before==set(sessions(c)) and str(source.Id) in before,'CONCURRENT_SESSION_CHANGE')
+    rejected=False
+    try:
+        source.CreateSession()
+    except Exception:
+        # A COM error alone does not prove that no session was opened.
+        # Observe the inventory for the same bounded creation window.
+        rejected=True
+    until=time.monotonic()+timeout
+    while time.monotonic()<until:
+        seen=sessions(c); new=set(seen)-before
+        need(before<=set(seen),'CONCURRENT_SESSION_CHANGE')
+        if new:
+            need(not rejected and len(new)==1,'SAP_NEW_SESSION_AMBIGUOUS')
+            return seen[new.pop()]
+        time.sleep(.2)
+    # Only a definite rejection with no new/removed sessions and no modal
+    # permits reduced parallelism. A quiet timeout is an unknown outcome.
+    if rejected:
+        need(set(sessions(c))==before,'CONCURRENT_SESSION_CHANGE')
+        ready(source,home_required)
+        raise SessionCreationRefused('SAP_CREATE_SESSION_REJECTED')
+    raise RuntimeError('SAP_NEW_SESSION_NOT_CREATED')
+
+def acquire_settlement_session(profile_path, *, wait_seconds=30):
+    """Use a free home session or create an isolated primary without navigation."""
+    deadline=time.monotonic()+wait_seconds
+    while True:
+        try:
+            engine,c,source,reuse_allowed=settlement_source(profile_path)
+            break
+        except RuntimeError as exc:
+            # Only readiness can become ready with time. Identity or ambiguity
+            # requires no SAP actions and is held before posting.
+            if str(exc)!='SESSION_NOT_READY' or time.monotonic()>=deadline:
+                raise
+            time.sleep(.25)
+    if reuse_allowed and str(source.Info.Transaction).upper() in HOME_TRANSACTIONS:
+        return engine,c,source,False
+    primary=create_verified_session(c,source,home_required=False)
+    try:
+        wait_idle(primary,'NEW_PRIMARY')
+        ready(primary,True)
+    except Exception:
+        close_owned_session(c,primary,home_only=True)
+        raise
+    return engine,c,primary,True
+
+def close_owned_session(c,s,*,home_only=False):
+    """Close only a caller-owned, idle, same-profile, recognized session."""
+    try:
+        allowed=HOME_TRANSACTIONS if home_only else (*HOME_TRANSACTIONS,'KOC4')
+        if not s.Busy and s.Children.Count==1 and sig(s) and str(s.Info.Transaction).upper() in allowed:
+            sid=str(s.Id)
+            if sid in sessions(c):
+                c.CloseSession(sid)
+                # CloseSession is asynchronous on some GUI versions.
+                # Verify removal without retrying the close action.
+                until=time.monotonic()+3
+                while sid in sessions(c) and time.monotonic()<until:
+                    time.sleep(.1)
+            return sid not in sessions(c)
+    except Exception:
+        pass
+    return False
+
+def primary_return_home(s):
+    wait_idle(s,'PRIMARY_RETURN')
+    ready(s)
+    current=str(s.Info.Transaction).upper()
+    if current not in HOME_TRANSACTIONS:
+        need(current=='KOC4','SAP_PRIMARY_SESSION_CHANGED')
+        command=f(s,'wnd[0]/tbar[0]/okcd')
+        need(not str(command.Text).strip(),'SAP_COMMAND_FIELD_IN_USE')
+        command.Text='/n'
+        f(s,'wnd[0]').SendVKey(0)
+        wait_idle(s,'PRIMARY_HOME')
+    ready(s,True)
+
+def run(company, year, period, profile_path, main_session, *, expected_existing_ids=None):
     scope(company,year,period,profile_path)
     a=app(); cs=items(a.Connections)
     need(len(cs)==1,'SAP_CONNECTION_AMBIGUOUS')
     c=cs[0]; old=sessions(c)
-    need(len(old)==1,'SAP_EXISTING_SESSIONS_NOT_UNIQUE')
-    seed=next(iter(old.values()))
-    need(str(seed.Id)==main_session,'SAP_PRIMARY_SESSION_CHANGED')
+    need(main_session in old,'SAP_PRIMARY_SESSION_CHANGED')
+    if expected_existing_ids is not None:
+        need(set(old)==set(expected_existing_ids),'CONCURRENT_SESSION_CHANGE')
+    seed=old[main_session]
     ready(seed,home=True)
-    owned={}; workers=[]; fail=None; failures=[]; bundles=[]; readers=None; closed=set(); lanes={}
+    owned={}; workers=[]; worker_sids=[]; fail=None; failures=[]; bundles=[]; readers=None; closed=set(); close_attempted=set(); lanes={}
     begin=None
     try:
-        for i in range(3):
-            before=set(sessions(c))
-            need(before==set(old)|set(owned),'CONCURRENT_SESSION_CHANGE')
-            wait_idle(seed,'CREATE_SESSION')
-            ready(seed,True)
-            seed.CreateSession()
-            until=time.monotonic()+8
-            while time.monotonic()<until:
-                seen=sessions(c)
-                new=set(seen)-before
-                if new: break
-                time.sleep(.2)
-            else: raise RuntimeError('SAP_NEW_SESSION_NOT_CREATED')
-            need(len(new)==1 and before<=set(seen),'SAP_NEW_SESSION_AMBIGUOUS')
-            sid=new.pop()
-            s=seen[sid]
-            owned[sid]=s
-            wait_idle(s,'NEW_SESSION')
-            ready(s,True)
+        # Up to three executors: primary plus available additional lanes.
+        # Only a confirmed session creation refusal permits fewer lanes.
+        for i in range(2):
+            need(set(sessions(c))==set(old)|set(owned),'CONCURRENT_SESSION_CHANGE')
+            try:
+                child=create_verified_session(c,seed,home_required=True)
+            except SessionCreationRefused:
+                break
+            sid=str(child.Id)
+            owned[sid]=child
+            wait_idle(child,'NEW_SESSION')
+            ready(child,True)
         pending=list(PRIORITY[company])
         need(sorted(pending)==list(range(len(GROUPS))),'BATCH_PLAN_INVALID')
         begin=time.monotonic()
-        workers=[subprocess.Popen([sys.executable,'-u',__file__,'--worker',sid,company,str(year),str(period),str(profile_path)],
+        worker_sids=[main_session,*owned]
+        for sid in worker_sids:
+            workers.append(subprocess.Popen([sys.executable,'-u',__file__,'--worker',sid,company,str(year),str(period),str(profile_path)],
                                   stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-                                  text=True,bufsize=1,creationflags=subprocess.CREATE_NO_WINDOW) for sid in owned]
-        readers=ThreadPoolExecutor(max_workers=3)
+                                  text=True,bufsize=1,creationflags=subprocess.CREATE_NO_WINDOW))
+        readers=ThreadPoolExecutor(max_workers=len(workers))
         active={}; closed=set(); lanes={i+1:[] for i in range(len(workers))}
         def dispatch(i):
             target=workers[i]
@@ -284,7 +435,7 @@ def run(company, year, period, profile_path, main_session):
             target.stdin.flush()
             active[i]=(ix,readers.submit(target.stdout.readline))
         for i in range(len(workers)): dispatch(i)
-        deadline=begin+1100
+        deadline=begin+1100*((3+len(workers)-1)//len(workers))
         while active:
             if time.monotonic()>=deadline: raise RuntimeError('TIMEOUT')
             for i,(ix,future) in list(active.items()):
@@ -307,12 +458,13 @@ def run(company, year, period, profile_path, main_session):
                 else:
                     workers[i].stdin.close()
                     workers[i].wait(timeout=8)
-                    sid=list(owned)[i]; s=owned[sid]
-                    if not s.Busy and s.Children.Count==1 and sig(s) and str(s.Info.Transaction).upper() in ('SESSION_MANAGER','SMEN','KOC4'):
-                        c.CloseSession(sid)
-                        closed.add(sid)
+                    sid=worker_sids[i]
+                    if sid in owned:
+                        close_attempted.add(sid)
+                        if close_owned_session(c,owned[sid]):
+                            closed.add(sid)
             if active: time.sleep(.1)
-        ready(seed,home=True)
+        if fail is None: primary_return_home(seed)
         finish=time.monotonic()
     except Exception as exc:
         if fail is None: fail=error_code(exc)
@@ -326,28 +478,32 @@ def run(company, year, period, profile_path, main_session):
         drain_until=time.monotonic()+20
         while any(w.poll() is None for w in workers) and time.monotonic()<drain_until:
             time.sleep(.15)
-        in_flight={sid for i,sid in enumerate(owned) if i<len(workers) and workers[i].poll() is None}
+        in_flight={sid for i,sid in enumerate(worker_sids) if i<len(workers) and workers[i].poll() is None}
         if readers is not None: readers.shutdown(wait=False)
         left=0
         for sid,s in owned.items():
             if sid in closed: continue
             if sid in in_flight: left+=1; continue
-            try:
-                # Do not close any pre-existing or busy SAP window. Don't answer unexpected dialogs.
-                if s.Busy or s.Children.Count!=1: left+=1; continue
-                need(sig(s) and str(s.Info.Transaction).upper() in ('SESSION_MANAGER','SMEN','KOC4'),'SESSION_CHANGED')
-                c.CloseSession(sid)
-            except Exception: left+=1
+            if sid in close_attempted:
+                # A close was already requested or the screen was unsafe.
+                # Check disappearance only, do not send a second close.
+                try:
+                    if sid in sessions(c): left+=1
+                except Exception:
+                    left+=1
+                continue
+            if not close_owned_session(c,s): left+=1
     unique={o for item in bundles for o in item.pop('orders')}
-    result={'status':fail or ('OK' if len(bundles)==9 else 'INCOMPLETE'),'created':len(owned),'windows_left':left,'finished_batches':len(bundles),'unique_orders':len(unique),'parallel_seconds':round(finish-begin,2) if workers else None,'batches':sorted(bundles,key=lambda b:b['batch'])}
+    result={'status':fail or ('OK' if len(bundles)==9 else 'INCOMPLETE'),'created':len(owned),'executor_count':len(worker_sids),'windows_left':left,'finished_batches':len(bundles),'unique_orders':len(unique),'parallel_seconds':round(finish-begin,2) if workers else None,'batches':sorted(bundles,key=lambda b:b['batch'])}
     result['lanes']=lanes
     result['batch_failures']=failures
     result['failure_reason']=fail
     result['early_close_count']=len(closed)
     result['orders']=sorted(unique)
+    result['workers_drained']=not in_flight
     try: clean=set(sessions(c))==set(old)
     except Exception: clean=False
-    if not clean:
+    if not clean or in_flight:
         result['status']='SAP_PARALLEL_SESSIONS_NOT_CLEAN'
     return result
 
@@ -359,7 +515,10 @@ def scope(company, year, period, profile_path):
     PROFILE=json.loads(pathlib.Path(profile_path).read_text(encoding='utf-8-sig'))
 
 def validate_result(result):
-    need(result['status']=='OK' and result['created']==3 and result['windows_left']==0
+    count=result.get('executor_count')
+    need(result['status']=='OK' and type(count) is int and 1<=count<=3
+         and type(result['created']) is int and result['created']==count-1 and result['windows_left']==0
+         and result.get('workers_drained') is True
          and result['finished_batches']==len(GROUPS),'KOC4_PARALLEL_INCOMPLETE')
     expected={f'PM{lo:02d}-PM{hi:02d}' for lo,hi in GROUPS}
     batches=[row['batch'] for row in result['batches']]

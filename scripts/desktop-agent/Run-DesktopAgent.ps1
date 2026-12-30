@@ -347,17 +347,16 @@ try{
     } catch {Write-Warning 'Remote SAP login result could not be exchanged; no automatic login retry.'}
    }
    if(Test-OtaReplacementStop){break}
-   if($state -eq 'READY'){
+   if($script:settlementQueued -and $state -cin @('READY','SAP_BLOCKED')){
     $opened=$false
-    if($script:settlementQueued){
-     Write-Status 'RUNNING'
-     # Same worker thread and named mutex: cannot run concurrently with HPP.
-     try {& (Join-Path $agentRuntimeRoot 'Run-SettlementActual.ps1') -BaseUrl $uri -TokenFile $TokenFile -Config $SettlementConfigPath -WorkRoot $SettlementWorkRoot}
-     finally {$null=Heartbeat (Get-SapReadiness)}
-    }else{
-     $poll=Send-Request @{action='poll';actualCompanyCodes=$actualCompanyCodes}
-     $job=$poll.job
-    }
+    # Only Settlement can acquire an isolated SAP session before claiming.
+    # If no verified primary is available, leave the job queued.
+    try {& (Join-Path $agentRuntimeRoot 'Run-SettlementActual.ps1') -BaseUrl $uri -TokenFile $TokenFile -Config $SettlementConfigPath -WorkRoot $SettlementWorkRoot}
+    finally {$null=Heartbeat (Get-SapReadiness)}
+   }elseif($state -eq 'READY'){
+    $opened=$false
+    $poll=Send-Request @{action='poll';actualCompanyCodes=$actualCompanyCodes}
+    $job=$poll.job
    }elseif($tbCompactCapable -and $null -ne $ping.PSObject.Properties['hasRevision'] -and $ping.hasRevision -eq $true){
     $poll=Send-Request @{action='poll';revisionOnly=$true;actualCompanyCodes=$actualCompanyCodes}
     $job=$poll.job

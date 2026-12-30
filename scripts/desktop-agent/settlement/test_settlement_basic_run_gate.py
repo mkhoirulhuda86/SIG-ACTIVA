@@ -281,7 +281,9 @@ class SelectiveSettlementTests(unittest.TestCase):
                 self.assertEqual(eligible_orders,["11","22"])
                 out["processedOrders"]=2
                 return "ACTUAL_COMPLETED"
-            with patch("settlement_actual_adapter.Sap"), \
+            with patch("settlement_actual_adapter.acquire_settlement_session",return_value=(object(),object(),object(),False)), \
+                 patch("settlement_actual_adapter.Sap"), \
+                 patch("settlement_actual_adapter.sessions",return_value={}), \
                  patch("settlement_actual_adapter.extract_parallel",return_value=["11","22","33"]), \
                  patch("settlement_actual_adapter.choose_posting_scope",side_effect=pick), \
                  patch("settlement_actual_adapter.read_permit",side_effect=permit) as check, \

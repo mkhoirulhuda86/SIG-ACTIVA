@@ -97,12 +97,28 @@ $ptr=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
 try{$token=[Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)}finally{[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr);$secure.Dispose()}
 if($token -cnotmatch '^[a-f0-9]{64}$'){throw 'Invalid production device token.'}
 $mutex=[Threading.Mutex]::new($false,'Local\SIGActiva-DesktopAgent-Worker')
-$owns=$false;$jobTrace=$null;$runnerStage="JOB_CLAIMED"
+$owns=$false;$jobTrace=$null;$runnerStage="JOB_CLAIMED";$proc=$null
 try{
  try{$owns=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$owns=$true}
  if(-not $owns){throw 'SAP worker already active.'}
- $gate=& (Join-Path ([IO.Path]::GetDirectoryName($Config)) 'Ensure-SapSession.ps1') -Connection $profile.connection -System $profile.system -Client $profile.client -SapUser $profile.sapUser -TimeoutSeconds 10
- if($gate -ne 'SAP_READY'){throw 'SAP session not ready.'}
+ # Prepare a verified primary before claim, under the existing mutex.
+ # The same Python process owns the SAP session until the job finishes.
+ # No safe primary => leave the queue unchanged; EOF releases owned sessions.
+ $launch=[Diagnostics.ProcessStartInfo]::new($cfg.pythonExe)
+ $launch.UseShellExecute=$false
+ $launch.CreateNoWindow=$true
+ $launch.RedirectStandardInput=$true
+ $launch.RedirectStandardOutput=$true
+ $launch.StandardInputEncoding=[Text.UTF8Encoding]::new($false)
+ $launch.StandardOutputEncoding=[Text.UTF8Encoding]::new($false)
+ $launch.Environment['PYTHONIOENCODING']='utf-8'
+ $launch.Environment['SIG_SETTLEMENT_HOST_PWSH']=(Get-Process -Id $PID).Path
+ foreach($arg in @('-B',$adapter,'--prepare-config',$Config)){$launch.ArgumentList.Add($arg)}
+ $proc=[Diagnostics.Process]::Start($launch)
+ $prepared=$proc.StandardOutput.ReadLineAsync()
+ if(-not $prepared.Wait(30000) -or $prepared.Result -cne 'SAP_SESSION_READY' -or $proc.HasExited){return}
+ # Drain any subsequent diagnostic output without blocking the worker.
+ $drain=$proc.StandardOutput.ReadToEndAsync()
  $job=(Send-Actual @{action='poll';state='READY';actualCompanyCodes=@($allowedCompanies | Select-Object -Unique)}).job
  if($null -eq $job){return}
  if($job.id -cnotmatch '^[a-f0-9-]{36}$' -or $job.lease -cnotmatch '^[a-f0-9]{64}$' -or $job.parameters.mode -cne 'ACTUAL_RUN' -or $job.parameters.company -cnotin $allowedCompanies){throw 'Actual job scope not armed on this PC.'}
@@ -117,12 +133,8 @@ try{
  Write-SettlementTrace $jobTrace $runnerStage 'START'
  $reqPath=$dir+'.request.json'
  Write-OnceJson $reqPath $req
- $launch=[Diagnostics.ProcessStartInfo]::new($cfg.pythonExe)
- $launch.UseShellExecute=$false
- $launch.CreateNoWindow=$true
- $launch.Environment['SIG_SETTLEMENT_HOST_PWSH']=(Get-Process -Id $PID).Path
- foreach($arg in @('-B',$adapter,'--request',$reqPath,'--config',$Config,'--work',$dir)){$launch.ArgumentList.Add($arg)}
- $proc=[Diagnostics.Process]::Start($launch)
+ $proc.StandardInput.WriteLine((ConvertTo-Json -InputObject @{request=$reqPath;work=$dir} -Compress))
+ $proc.StandardInput.Close()
  Write-SettlementTrace $jobTrace $runnerStage 'OK'
  $timer=[Diagnostics.Stopwatch]::StartNew()
  # Parent agent holds the shared mutex until this script returns. Standalone runs do not publish its status.
@@ -166,7 +178,6 @@ try{
   }else{
    Write-SettlementTrace $jobTrace 'WORKER_EXIT' 'OK'
   }
-  $proc.Dispose()
  }
  $runnerStage='RESULT_LOCAL'
  $reportPath=Join-Path $dir 'result.json'
@@ -191,4 +202,16 @@ try{
 }catch{
  Write-SettlementTrace $jobTrace $runnerStage 'FAIL' 'RUNNER_REQUEST_OR_PROCESS_FAILED'
  throw
-}finally{$token=$null;if($owns){$mutex.ReleaseMutex()};$mutex.Dispose()}
+}finally{
+ # Covers no job, failed poll/validation and failure before dispatch.
+ try{
+  if($null -ne $proc){
+   try{
+    try{$proc.StandardInput.Close()}catch{}
+    if(-not $proc.HasExited -and -not $proc.WaitForExit(15000)){
+     $proc.Kill();$null=$proc.WaitForExit(3000)
+    }
+   }finally{$proc.Dispose()}
+  }
+ }finally{$token=$null;if($owns){$mutex.ReleaseMutex()};$mutex.Dispose()}
+}

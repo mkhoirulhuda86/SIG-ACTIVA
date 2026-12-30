@@ -7,7 +7,7 @@ import settlement_test_adapter as shared
 
 class ParallelTest(unittest.TestCase):
     def fixture(self, orders):
-        return dict(status="OK", created=3, windows_left=0, finished_batches=9,
+        return dict(status="OK", created=2, executor_count=3, workers_drained=True, windows_left=0, finished_batches=9,
                     unique_orders=len(orders), orders=orders,
                     batches=[dict(batch=f"PM{lo:02d}-PM{hi:02d}", row_orders=0 if i or not orders else len(orders), empty_evidence="KOC4_EMPTY_GRID" if i or not orders else None) for i,(lo,hi) in enumerate(p.GROUPS)])
 
@@ -23,7 +23,7 @@ class ParallelTest(unittest.TestCase):
 
     def test_partial_failed_duplicate_or_leaked_session_holds(self):
         for changes in (dict(status="BATCH_FAILED"),dict(finished_batches=8),
-                        dict(windows_left=1),dict(orders=[23,23],unique_orders=2),
+                        dict(windows_left=1),dict(workers_drained=False),dict(executor_count=2),dict(executor_count=0),dict(orders=[23,23],unique_orders=2),
                         dict(batches=[{"batch":"PM01-PM02"}]*9)):
             with self.subTest(changes=changes):
                 payload=self.fixture([23]);payload.update(changes)
