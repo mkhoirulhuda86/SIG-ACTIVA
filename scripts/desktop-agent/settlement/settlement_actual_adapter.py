@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import time
 from settlement_test_adapter import Sap, Hold, JobTrace, validate, require, write_once, classify_basic_list, COMPANIES, verify_saved
+from settlement_koc4_parallel import acquire_settlement_session, settlement_source, close_owned_session, error_code, sessions
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
@@ -708,7 +709,7 @@ def execute_once(sap, work, job_id, digest, count, result_out=None, eligible_ord
 
 def extract_parallel(sap, request, profile, work, report):
     from settlement_koc4_parallel import run as read_batches, validate_result
-    result=read_batches(request["company"],request["year"],request["period"],profile,str(sap.s.Id))
+    result=read_batches(request["company"],request["year"],request["period"],profile,str(sap.s.Id),expected_existing_ids=sap.settlement_session_ids)
     summary={k:v for k,v in result.items() if k!="orders"}
     write_once(work/"koc4-parallel.private.json",summary)
     try:
@@ -735,20 +736,31 @@ def run(args):
     request=validate_actual(raw)
     require(args.work.is_absolute() and not args.work.exists() and args.work.parent.is_dir(),"WORK_DIRECTORY_NOT_FRESH")
     trace=JobTrace(args.work.with_name(args.work.name+".adapter-trace.jsonl"))
-    with trace.step("LOCAL_PREFLIGHT"):
-        config=read(args.config)
-        require(config.get("allowActualRun") is True and request["company"] in allowed_companies(config),"ACTUAL_SCOPE_NOT_ARMED")
-        profile=Path(config["sapProfile"])
-        require(profile.is_absolute() and profile.is_file(),"SAP_PROFILE_UNAVAILABLE")
-    with trace.step("SAP_READY"):
-        sap=Sap(read(profile));sap.home()
-        sap.job_trace=trace
-        args.work.mkdir()
+    # Establish result ownership before preflight so HELD outcomes are reported,
+    # including a failed/busy SAP acquisition, rather than AGENT_RESULT_MISSING.
+    args.work.mkdir()
     report={**request,"status":"HELD","orders":None,"processedOrders":None,"artifacts":[]}
     excluded=set()
     test_gl={}
     candidate_count=0
+    owned_primary=False
+    conn=None
+    primary=None
     try:
+        with trace.step("LOCAL_PREFLIGHT"):
+            config=read(args.config)
+            require(config.get("allowActualRun") is True and request["company"] in allowed_companies(config),"ACTUAL_SCOPE_NOT_ARMED")
+            profile=Path(config["sapProfile"])
+            require(profile.is_absolute() and profile.is_file(),"SAP_PROFILE_UNAVAILABLE")
+        with trace.step("SAP_READY"):
+            try:
+                engine,conn,primary,owned_primary=acquire_settlement_session(profile)
+            except RuntimeError as exc:
+                raise Hold(error_code(exc)) from exc
+            sap=Sap(read(profile),engine=engine,session=primary)
+            sap.home()
+            sap.job_trace=trace
+            sap.settlement_session_ids=set(sessions(conn))
         with trace.step("KOC4"):
             orders=extract_parallel(sap,request,profile,args.work,report)
         if not orders:
@@ -810,16 +822,46 @@ def run(args):
         report.pop("_failedPostingOrders",None)
         report.pop("_failedPostingAccounts",None)
         report.pop("artifacts",None)
+        # Only close the primary if this job created it and it is in a known,
+        # idle, non-posting screen. Never close a reused user window or an
+        # unverified posting result. Preserve original error/evidence.
+        if owned_primary and (report["status"] in ("ACTUAL_COMPLETED","ACTUAL_EXCEPTION","NO_ORDERS","TEST_ALL_SKIPPED")
+                              or trace.last_stage() in ("LOCAL_PREFLIGHT","SAP_READY")):
+            if not close_owned_session(conn,primary,home_only=True):
+                if not report.get("reason"):
+                    report["reason"]="SAP_RETURN_HOME_REQUIRED"
         report["lastStage"]=trace.last_stage()
         with trace.step("RESULT_LOCAL"):
             write_once(args.work/"result.json",report)
 
+def probe_config(path):
+    """Non-mutating readiness check before claiming a queued Settlement job."""
+    config=read(path)
+    require(config.get("allowActualRun") is True and bool(allowed_companies(config)),"ACTUAL_SCOPE_NOT_ARMED")
+    profile=Path(config["sapProfile"])
+    require(profile.is_absolute() and profile.is_file(),"SAP_PROFILE_UNAVAILABLE")
+    settlement_source(profile)
+    return 0
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     for name in ("request","config","work"):
-        parser.add_argument("--"+name,required=True,type=Path)
+        parser.add_argument("--"+name,type=Path)
+    parser.add_argument("--probe-config",type=Path)
+    args=parser.parse_args()
+    if args.probe_config is not None:
+        if any((args.request,args.config,args.work)):
+            parser.error("probe must not include job parameters")
+        try:
+            return probe_config(args.probe_config)
+        except Exception:
+            # Probe does not claim a job and must not print private errors.
+            print("SAP_SESSION_WAIT")
+            return 3
+    if not all((args.request,args.config,args.work)):
+        parser.error("request, config and work are required")
     try:
-        return run(parser.parse_args())
+        return run(args)
     except Hold as e:
         print(str(e))
         return 2

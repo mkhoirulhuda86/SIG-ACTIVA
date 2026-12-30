@@ -7,7 +7,7 @@ import settlement_test_adapter as shared
 
 class ParallelTest(unittest.TestCase):
     def fixture(self, orders):
-        return dict(status="OK", created=3, windows_left=0, finished_batches=9,
+        return dict(status="OK", created=2, executor_count=3, windows_left=0, finished_batches=9,
                     unique_orders=len(orders), orders=orders,
                     batches=[dict(batch=f"PM{lo:02d}-PM{hi:02d}", row_orders=0 if i or not orders else len(orders), empty_evidence="KOC4_EMPTY_GRID" if i or not orders else None) for i,(lo,hi) in enumerate(p.GROUPS)])
 

@@ -101,8 +101,17 @@ $owns=$false;$jobTrace=$null;$runnerStage="JOB_CLAIMED"
 try{
  try{$owns=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$owns=$true}
  if(-not $owns){throw 'SAP worker already active.'}
- $gate=& (Join-Path ([IO.Path]::GetDirectoryName($Config)) 'Ensure-SapSession.ps1') -Connection $profile.connection -System $profile.system -Client $profile.client -SapUser $profile.sapUser -TimeoutSeconds 10
- if($gate -ne 'SAP_READY'){throw 'SAP session not ready.'}
+ # Read-only probe before claim: a busy, modal or unavailable SAP session
+ # leaves the job queued; it must not be reported as a failed settlement.
+ $probeInfo=[Diagnostics.ProcessStartInfo]::new($cfg.pythonExe)
+ $probeInfo.UseShellExecute=$false
+ $probeInfo.CreateNoWindow=$true
+ foreach($arg in @('-B',$adapter,'--probe-config',$Config)){$probeInfo.ArgumentList.Add($arg)}
+ $probe=[Diagnostics.Process]::Start($probeInfo)
+ try{
+  if(-not $probe.WaitForExit(15000)){$probe.Kill();$null=$probe.WaitForExit(3000);return}
+  if($probe.ExitCode -ne 0){return}
+ }finally{$probe.Dispose()}
  $job=(Send-Actual @{action='poll';state='READY';actualCompanyCodes=@($allowedCompanies | Select-Object -Unique)}).job
  if($null -eq $job){return}
  if($job.id -cnotmatch '^[a-f0-9-]{36}$' -or $job.lease -cnotmatch '^[a-f0-9]{64}$' -or $job.parameters.mode -cne 'ACTUAL_RUN' -or $job.parameters.company -cnotin $allowedCompanies){throw 'Actual job scope not armed on this PC.'}

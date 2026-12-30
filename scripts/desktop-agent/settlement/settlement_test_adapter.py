@@ -472,12 +472,19 @@ def _sap_clipboard(orders, owner, before_verify):
 
 
 class Sap:
-    def __init__(self, profile):
-        import win32com.client  # Existing approved Windows SAP GUI scripting runtime.
-        self.engine = win32com.client.GetObject("SAPGUI").GetScriptingEngine
+    def __init__(self, profile, *, engine=None, session=None):
+        if engine is None:
+            import win32com.client  # Existing approved Windows SAP GUI scripting runtime.
+            engine = win32com.client.GetObject("SAPGUI").GetScriptingEngine
+        self.engine = engine
         sessions = [s for c in self.engine.Children for s in c.Children]
-        require(len(sessions) == 1, "SAP_EXPECTED_ONE_SESSION")
-        self.s = sessions[0]
+        if session is None:
+            require(len(sessions) == 1, "SAP_EXPECTED_ONE_SESSION")
+            self.s = sessions[0]
+        else:
+            matches=[s for s in sessions if str(s.Id)==str(session.Id)]
+            require(len(matches)==1,"SAP_PRIMARY_SESSION_CHANGED")
+            self.s=matches[0]
         self.profile = profile
         self.check()
 
