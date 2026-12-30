@@ -138,6 +138,23 @@ test('patched domutils works through the existing Resend email rendering depende
   const h=renderRequire('html-to-text');
   assert.equal(h.convert('<p>One</p><p>Two</p>').replace(/\s+/g,' '),'One Two');
 });
+test('patched minimatch is used by the ESLint TypeScript parser and preserves glob matching', () => {
+  const configRequire=createRequire(require.resolve('eslint-config-next'));
+  const tsEslintRequire=createRequire(configRequire.resolve('typescript-eslint'));
+  const estreeRequire=createRequire(tsEslintRequire.resolve('@typescript-eslint/typescript-estree'));
+  const {version}=estreeRequire('minimatch/package.json');
+  const [major,minor,patch]=version.split('.').map(Number);
+  assert.ok(major>11 || (major===11 && (minor>0 || patch>=31)), 'GHSA-p9q2-3w37-w9wr and GHSA-j45f-28x4-x885 require minimatch 11.0.31 or later');
+  const {minimatch,Minimatch}=estreeRequire('minimatch');
+  assert.equal(minimatch('src/nested/index.ts','src/**/*.{ts,tsx}'),true);
+  assert.equal(minimatch('src/nested/index.js','src/**/*.{ts,tsx}'),false);
+  assert.equal(minimatch('src/.hidden/index.ts','src/**/*.ts'),false);
+  assert.equal(minimatch('src/.hidden/index.ts','src/**/*.ts',{dot:true}),true);
+  const extglob=new Minimatch('src/@(api|lib)/**/*.ts');
+  assert.equal(extglob.match('src/api/nested/route.ts'),true);
+  assert.equal(extglob.match('src/lib/route.ts'),true);
+  assert.equal(extglob.match('src/components/route.ts'),false);
+});
 test('ExcelJS official browser entry still produces valid workbook', async () => {
   const BrowserExcel=require('exceljs/dist/exceljs.min.js');
   const wb=new BrowserExcel.Workbook();
