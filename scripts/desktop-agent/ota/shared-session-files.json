@@ -8,6 +8,7 @@
   "settlement/shared_sap_lease.py",
   "Ensure-SapSession.ps1",
   "SapSessionGate.vbs",
+  "StayOnlinePreference.ps1",
   "AgentControlPanel.ps1",
   "Return-HppSapHome.vbs",
   "HppExistingScript.ps1",

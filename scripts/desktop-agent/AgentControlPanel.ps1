@@ -391,6 +391,7 @@ function Refresh-Panel {
  $stopping=$active -and (Test-Path -LiteralPath $stopFile)
  $paired=Test-Path -LiteralPath $tokenFile -PathType Leaf
  $state='STOPPED'
+ $r=$null
  $last.Text='Kontak terakhir: belum ada'
  if($active){
   try{
@@ -457,6 +458,15 @@ function Refresh-Panel {
   $trayStay.Checked=Test-StayOnlinePreference $d
   $trayStay.Enabled=-not $script:shutdownRequested
   $stayPanel.Text=if($trayStay.Checked){'Stay Online: ON'}else{'Stay Online: OFF'}
+  if($trayStay.Checked){
+   if($active -and $r -and $r.PSObject.Properties['stayOnlineState'] -and $r.stayOnlineState -eq 'ACTIVE' -and $r.stayOnlineLastSuccessUtc){
+    $last.Text+=' | Stay: '+(Utc-Time $r.stayOnlineLastSuccessUtc).AddHours(7).ToString('HH:mm')
+    $stayPanel.AccessibleDescription='Stay Online ON; pulsa SAP terakhir terverifikasi.'
+   }else{
+    $last.Text+=' | Stay: menunggu'
+    $stayPanel.AccessibleDescription='Stay Online ON; menunggu sesi dan pulsa SAP terverifikasi.'
+   }
+  }else{$stayPanel.AccessibleDescription='Stay Online OFF.'}
   $stayPanel.Enabled=$trayStay.Enabled
   $trayStop.Enabled=$script:canStop
  }
@@ -677,7 +687,7 @@ $trayStay.Add_Click({
   if($trayStay.Enabled){
    $enable=-not (Test-StayOnlinePreference $d)
    Set-StayOnlinePreference $d $enable
-   $script:feedback=if($enable){'Stay Online: aktif hanya pada sesi SAP yang siap.'}else{'Stay Online: nonaktif.'}
+   $script:feedback=if($enable){'Stay Online: ON. Pulsa dijalankan ketika antrean kosong dan sesi dapat direservasi.'}else{'Stay Online: nonaktif.'}
   }
  }catch{$script:feedback='Tidak bisa mengubah Stay Online.'}
  Refresh-Panel

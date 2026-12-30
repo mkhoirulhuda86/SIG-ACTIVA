@@ -252,9 +252,16 @@ function Get-InstalledSettlementCompanies {
  } catch { return }
 }
 $actualCompanyCodes=@(Get-InstalledSettlementCompanies)
+$stayClock=[Diagnostics.Stopwatch]::StartNew()
+$stayLastAttempt=0.0
+$stayWasEnabled=$false
+$script:stayOnlineLastSuccessUtc=$null
+$script:stayOnlineState='OFF'
+$script:sapVerificationWait=$false
 $requiresSap=$false
 if(-not $otaNoBusiness){
  . (Join-Path $agentRuntimeRoot 'RemoteSapLogin.ps1')
+ . (Join-Path $PSScriptRoot 'StayOnlinePreference.ps1')
  $remoteSapLoginConfigured=$null -ne (Get-RemoteSapLoginConfig)
  $requiresSap=$remoteSapLoginConfigured -or $tbCapable -or $settlementOn -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')
 }
@@ -269,7 +276,7 @@ function Read-LocalSapProfile {
  return $candidate
 }
 function Write-Status([string]$state,[bool]$sapLoginNeeded=$false){
- $status=@{state=$state;updatedUtc=[DateTime]::UtcNow.ToString('o');lastContactUtc=$script:lastContact;otaLastContactUtc=$script:otaLastContact;sapLoginNeeded=$sapLoginNeeded}
+ $status=@{state=$state;updatedUtc=[DateTime]::UtcNow.ToString('o');lastContactUtc=$script:lastContact;otaLastContactUtc=$script:otaLastContact;sapLoginNeeded=$sapLoginNeeded;stayOnlineLastSuccessUtc=$script:stayOnlineLastSuccessUtc;stayOnlineState=$script:stayOnlineState}
  $swap=$statusPath+'.tmp'
  [IO.File]::WriteAllText($swap,(ConvertTo-Json $status -Compress))
  for($try=0;$try -lt 4;$try++){
@@ -364,6 +371,11 @@ try{
      elseif($pendingLease.Process.HasExited){$pendingLease.Process.Dispose();$pendingLease=$null;$leaseCleanupBlocked=$true}
     }
     $state=if($otaNoBusiness){'READY'}elseif($leaseCleanupBlocked -or $null -ne $pendingLease -or -not (Test-SharedSapBrokerIdle)){'SAP_BLOCKED'}else{Get-SapReadiness}
+    # A failed server-side reservation or keep-alive must not be hidden by
+    # cached GUI properties on the next heartbeat. New probes may still run.
+    $probeState=$state
+    if($state -eq 'WAITING_LOGIN'){$script:sapVerificationWait=$false}
+    if($state -eq 'READY' -and $script:sapVerificationWait){$state='SAP_BLOCKED'}
     $ping=Heartbeat $state
    }
    if((Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')) -or (Test-OtaReplacementStop)){break}
@@ -372,38 +384,67 @@ try{
    if($state -eq 'WAITING_LOGIN' -and $loginCommand -and $loginCommand.Value -is [bool] -and $loginCommand.Value -and
       $null -ne $profile -and $null -ne (Get-RemoteSapLoginConfig)){
     try {
-     if(Invoke-RemoteSapLoginJob){$state=Get-SapReadiness;$ping=Heartbeat $state}
+     if(Invoke-RemoteSapLoginJob){$state=Get-SapReadiness;$probeState=$state;$script:sapVerificationWait=$false;$ping=Heartbeat $state}
     } catch {Write-Warning 'Remote SAP login result could not be exchanged; no automatic login retry.'}
    }
    if(Test-OtaReplacementStop){break}
    $nextKind=if($ping.PSObject.Properties['nextKind']){[string]$ping.nextKind}else{''}
+   $stayEnabled=$uri.AbsoluteUri -ceq 'https://sigactiva.vercel.app/' -and $TokenFile -and -not $PreviewBypassFile -and $requiresSap -and (Test-StayOnlinePreference $agentRuntimeRoot)
+   if($stayEnabled -ne $stayWasEnabled){$stayLastAttempt=$stayClock.Elapsed.TotalSeconds;$stayWasEnabled=$stayEnabled}
+   if(-not $stayEnabled){$script:stayOnlineState='OFF'}
+   elseif($probeState -ne 'READY'){$script:stayOnlineState='WAITING_SAP'}
+   elseif($script:stayOnlineState -eq 'OFF' -or ($script:stayOnlineState -eq 'WAITING_SAP' -and -not $script:sapVerificationWait)){$script:stayOnlineState='WAITING'}
+
    if($leaseCleanupBlocked -or $null -ne $pendingLease -or -not (Test-SharedSapBrokerIdle)){
     # No new SAP acquisition. Pending/ambiguous sessions require review.
-   }elseif($script:settlementQueued -and $state -eq 'READY'){
+   }elseif($script:settlementQueued -and $probeState -eq 'READY'){
     $opened=$false
     # Only Settlement can acquire an isolated SAP session before claiming.
     # If no verified primary is available, leave the job queued.
     try {& (Join-Path $agentRuntimeRoot 'Run-SettlementActual.ps1') -BaseUrl $uri -TokenFile $TokenFile -Config $SettlementConfigPath -WorkRoot $SettlementWorkRoot}
-    finally {$null=Heartbeat (Get-SapReadiness)}
-   }elseif($state -eq 'READY' -and $nextKind -cin @('HPP_EXTRACT','COST_TB_EXTRACT')){
+    finally {
+     $afterSettlement=Get-SapReadiness
+     if($afterSettlement -eq 'WAITING_LOGIN'){$script:sapVerificationWait=$false}
+     $null=Heartbeat $(if($afterSettlement -eq 'READY' -and $script:sapVerificationWait){'SAP_BLOCKED'}else{$afterSettlement})
+    }
+   }elseif($probeState -eq 'READY' -and $nextKind -cin @('HPP_EXTRACT','COST_TB_EXTRACT')){
     $opened=$false
     if($nextKind -ceq 'COST_TB_EXTRACT' -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')){
      try{
       $sharedPython=Get-SharedSapPython
       $sharedLease=Start-SharedSapLease -PythonExe $sharedPython -ProfilePath (Resolve-Path -LiteralPath $SapProfilePath).Path -BrokerPath (Join-Path $PSScriptRoot 'settlement\shared_sap_lease.py')
       if(Test-SharedSapLease $sharedLease){
+       $state='READY';$script:sapVerificationWait=$false
        foreach($name in @('SIG_ACTIVA_SAP_SESSION_ID','SIG_ACTIVA_SAP_PROFILE')){
         $priorSharedEnv[$name]=[Environment]::GetEnvironmentVariable($name,'Process')
        }
        $env:SIG_ACTIVA_SAP_SESSION_ID=$sharedLease.SessionId
        $env:SIG_ACTIVA_SAP_PROFILE=(Resolve-Path -LiteralPath $SapProfilePath).Path
-      }else{$state='SAP_BLOCKED';Write-AgentWarning ('SAP reservation waiting: '+$sharedLease.FailureCode)}
+      }else{$state='SAP_BLOCKED';$script:sapVerificationWait=$true;Write-AgentWarning ('SAP reservation waiting: '+$sharedLease.FailureCode)}
      }catch{$state='SAP_BLOCKED'}
     }
     if($state -eq 'READY'){
      $poll=Send-Request @{action='poll';actualCompanyCodes=$actualCompanyCodes}
      $job=$poll.job
     }else{$null=Heartbeat $state}
+   }elseif($stayEnabled -and $probeState -eq 'READY' -and
+      $ping.PSObject.Properties['hasQueued'] -and $ping.hasQueued -is [bool] -and -not $ping.hasQueued -and
+      -not $nextKind -and ($stayClock.Elapsed.TotalSeconds-$stayLastAttempt) -ge 300 -and
+      -not (Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')) -and -not (Test-OtaReplacementStop)){
+    # Restore the existing five-minute Stay Online preference, within the
+    # worker loop and same mutex. No extra scheduler, no job, no posting.
+    $stayLastAttempt=$stayClock.Elapsed.TotalSeconds
+    $script:stayOnlineState='CHECKING'
+    $state='SAP_BLOCKED'
+    try{
+     $sharedPython=Get-SharedSapPython
+     $sharedLease=Start-SharedSapLease -PythonExe $sharedPython -ProfilePath (Resolve-Path -LiteralPath $SapProfilePath).Path -BrokerPath (Join-Path $PSScriptRoot 'settlement\shared_sap_lease.py') -StayOnlineRoot $agentRuntimeRoot
+     # Success requires a complete pulse AND confirmed release; finalized below.
+     if(-not $sharedLease.PulseSucceeded){
+      if($sharedLease.FailureCode -eq 'SAP_STAY_DISABLED'){$script:stayOnlineState='OFF'}
+      else{$script:sapVerificationWait=$true;$script:stayOnlineState='WAITING_SAP'}
+     }
+    }catch{$script:sapVerificationWait=$true;$script:stayOnlineState='WAITING_SAP'}
    }elseif($tbCompactCapable -and $null -ne $ping.PSObject.Properties['hasRevision'] -and $ping.hasRevision -eq $true){
     $poll=Send-Request @{action='poll';revisionOnly=$true;actualCompanyCodes=$actualCompanyCodes}
     $job=$poll.job
@@ -597,10 +638,21 @@ try{
   }finally{
    foreach($name in $priorSharedEnv.Keys){[Environment]::SetEnvironmentVariable($name,$priorSharedEnv[$name],'Process')}
    if($null -ne $sharedLease){
-    if(Close-SharedSapLease $sharedLease){$sharedLease.Process.Dispose()}
+    if(Close-SharedSapLease $sharedLease){
+     if($sharedLease.PulseSucceeded){
+      $script:stayOnlineLastSuccessUtc=[DateTime]::UtcNow.ToString('o')
+      $script:stayOnlineState='ACTIVE';$script:sapVerificationWait=$false
+      Write-Host 'Stay Online: verified FBL3N round trip and session release.'
+      try{$null=Heartbeat 'READY'}catch{Write-Status 'DISCONNECTED'}
+     }elseif($script:stayOnlineState -eq 'CHECKING' -or $script:stayOnlineState -eq 'WAITING_SAP'){
+      try{$null=Heartbeat 'SAP_BLOCKED'}catch{Write-Status 'DISCONNECTED'}
+     }
+     $sharedLease.Process.Dispose()
+    }
     else{
      if($sharedLease.Process.HasExited){$sharedLease.Process.Dispose();$leaseCleanupBlocked=$true}
      else{$pendingLease=$sharedLease}
+     $script:stayOnlineState=if($stayWasEnabled){'WAITING_SAP'}else{'OFF'}
      Write-AgentWarning 'SAP executor cleanup pending; no new SAP job will be claimed.'
     }
    }

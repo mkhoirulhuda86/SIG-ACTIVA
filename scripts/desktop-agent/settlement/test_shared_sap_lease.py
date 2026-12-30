@@ -2,6 +2,7 @@ import io
 import json
 import pathlib
 import unittest
+import tempfile
 from unittest.mock import Mock, patch
 from types import SimpleNamespace as NS
 import shared_sap_lease as lease
@@ -48,6 +49,44 @@ class LeaseTests(unittest.TestCase):
         self.close.return_value=False
         code,rows=self.serve()
         self.assertEqual(rows[-1],{"state":"SAP_SESSION_CLEANUP_PENDING"})
+    def test_disabled_stay_online_never_acquires(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d).resolve()
+            (root/"stay-online.off").touch()
+            output=io.StringIO()
+            self.assertEqual(lease.serve(pathlib.Path("fixture"),output=output,acquire=self.acquire,pulse_root=root),75)
+            self.acquire.assert_not_called()
+            self.assertEqual(json.loads(output.getvalue())["reason"],"SAP_STAY_DISABLED")
+    def test_pulse_runs_on_exact_reserved_primary_and_releases_owned(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d).resolve()
+            pulse=Mock()
+            code=lease.serve(pathlib.Path("fixture"),output=self.output,acquire=self.acquire,
+                  close=self.close,inventory=self.inventory,pulse_root=root,pulse=pulse)
+            self.assertEqual(code,0)
+            pulse.assert_called_once_with(self.primary,root)
+            self.close.assert_called_once_with(self.connection,self.primary,home_only=True)
+            self.assertEqual([json.loads(row)["state"] for row in self.output.getvalue().splitlines()],
+                  ["SAP_STAY_OK","SAP_SESSION_RELEASED"])
+    def test_stay_failed_never_claims_success(self):
+        with tempfile.TemporaryDirectory() as d:
+            output=io.StringIO()
+            code=lease.serve(pathlib.Path("fixture"),output=output,acquire=self.acquire,
+                close=self.close,inventory=self.inventory,pulse_root=pathlib.Path(d).resolve(),
+                pulse=Mock(side_effect=RuntimeError("SAP_STAY_FBL3N_UNVERIFIED")))
+            self.assertEqual(code,75)
+            self.assertEqual(json.loads(output.getvalue().splitlines()[0])["state"],"SAP_STAY_WAIT")
+    def test_pulse_only_opens_selection_and_returns_home(self):
+        primary=Mock()
+        primary.Info=NS(Transaction="SMEN")
+        primary.FindById.return_value=NS(Text="")
+        primary.StartTransaction.side_effect=lambda tx:setattr(primary.Info,"Transaction",tx)
+        primary.EndTransaction.side_effect=lambda:setattr(primary.Info,"Transaction","SMEN")
+        with tempfile.TemporaryDirectory() as d, patch.object(lease,"ready"),patch.object(lease,"wait_idle"):
+            lease.pulse_primary(primary,pathlib.Path(d).resolve())
+        primary.StartTransaction.assert_called_once_with("FBL3N")
+        primary.EndTransaction.assert_called_once_with()
+        self.assertFalse(any(call[0].startswith("sendVKey") for call in primary.method_calls))
     def test_same_proven_selector(self):
         self.assertIs(lease.acquire_settlement_session,selection.acquire_settlement_session)
 

@@ -1,5 +1,5 @@
 # Common reservation owner. No SAP command or job request is accepted over IPC.
-function Start-SharedSapLease([string]$PythonExe,[string]$ProfilePath,[string]$BrokerPath) {
+function Start-SharedSapLease([string]$PythonExe,[string]$ProfilePath,[string]$BrokerPath,[string]$StayOnlineRoot) {
  foreach($path in @($PythonExe,$ProfilePath,$BrokerPath)){
   if(-not [IO.Path]::IsPathFullyQualified($path) -or -not (Test-Path -LiteralPath $path -PathType Leaf)){throw 'SAP_LEASE_CONFIGURATION'}
  }
@@ -12,20 +12,26 @@ function Start-SharedSapLease([string]$PythonExe,[string]$ProfilePath,[string]$B
  $si.StandardInputEncoding=[Text.UTF8Encoding]::new($false)
  $si.StandardOutputEncoding=[Text.UTF8Encoding]::new($false)
  foreach($arg in @('-I','-B',$BrokerPath,'--profile',$ProfilePath)){$si.ArgumentList.Add($arg)}
+ if($StayOnlineRoot){
+  if(-not [IO.Path]::IsPathFullyQualified($StayOnlineRoot) -or -not (Test-Path -LiteralPath $StayOnlineRoot -PathType Container)){throw 'SAP_STAY_CONFIGURATION'}
+  $si.ArgumentList.Add('--stay-online-root');$si.ArgumentList.Add($StayOnlineRoot)
+ }
  $process=[Diagnostics.Process]::Start($si)
- $lease=[pscustomobject]@{Process=$process;First=$process.StandardOutput.ReadLineAsync();ErrorDrain=$process.StandardError.ReadToEndAsync();Rest=$null;SessionId=$null;FailureCode='SAP_SESSION_RESERVATION_UNKNOWN';Closed=$false;Ready=$false}
+ $lease=[pscustomobject]@{Process=$process;First=$process.StandardOutput.ReadLineAsync();ErrorDrain=$process.StandardError.ReadToEndAsync();Rest=$null;SessionId=$null;FailureCode='SAP_SESSION_RESERVATION_UNKNOWN';Closed=$false;Ready=$false;PulseSucceeded=$false}
  # Return the object even if handshake times out. Its owner MUST release it
  # and retain the worker mutex until the process terminates.
  try{
-  if($lease.First.Wait(45000)){
+  if($lease.First.Wait($(if($StayOnlineRoot){75000}else{45000}))){
    $line=$lease.First.GetAwaiter().GetResult()
    $lease.Rest=$process.StandardOutput.ReadToEndAsync()
    $result=$line|ConvertFrom-Json
    if($result.PSObject.Properties['reason'] -and [string]$result.reason -cmatch '^[A-Z][A-Z0-9_]{1,75}$'){$lease.FailureCode=[string]$result.reason}
+   if($StayOnlineRoot -and $result.state -ceq 'SAP_STAY_OK'){$lease.PulseSucceeded=$true;$lease.FailureCode=$null}
    if(-not $process.HasExited -and $result.state -ceq 'SAP_SESSION_READY' -and
       $result.sessionId -cmatch '^/app/con\[\d+\]/ses\[\d+\]$'){
     $lease.SessionId=[string]$result.sessionId
     $lease.Ready=$true
+    $lease.FailureCode=$null
    }
   }
  }catch{}

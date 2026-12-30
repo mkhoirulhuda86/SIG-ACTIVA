@@ -94,3 +94,55 @@ required independent test. No antivirus settings or exclusions may be changed.
   returned explicit feedback and error-recovery guidance. Keep existing UI style;
   status describes waiting and retry, never an unnecessary instruction to return SAP
   to Easy Access.
+
+## Stay Online (restored in candidate)
+
+The installed 1.0.14 OTA worker has no Stay Online pulse despite the ON tray
+preference; the older runtime worker had a five-minute timer gated by sole-session
+Easy Access. That explained the observed timeout, and a fresh login immediately
+restored CreateSession. Restore the existing opt-in five-minute pulse within the
+normal worker loop only when no queued job, no active local broker, and SAP has a
+verified idle source. Work may be on another TCode: use the reserved isolated
+executor, open only the FBL3N selection screen (never Execute), wait Ready, return
+to Easy Access, and close only an owned home session. Verify preference immediately
+before the pulse. Actual successful server interaction and completed cleanup update
+last-success telemetry; a failed pulse or reservation leaves jobs queued and keeps
+the status waiting instead of relying on stale GUI idle properties. No SAP timeout
+parameter or IT security setting is changed, no automatic credential submission or
+new Windows scheduler is added. Server-defined timeouts or forced logoff can still
+occur; a timed-out session is not treated as a confirmed usable server connection.
+
+## Repeat pilot after fresh SAP login
+
+The owner identified a timed-out SAP connection with a logout notification still
+blocking the client. After a fresh login, the unchanged pre-claim selector
+created a new verified session with the original FBL3N window untouched. Both
+TB company binding preflights and TB7000 main-window handle revalidation passed.
+The complete read-only November HPP entrypoint extracted 90 material/plant keys
+and generated 127 valid output rows (37 authorized empty rows). Compared with
+the prior historical source, 126 rows matched exactly; the only difference was
+a delivered quantity already changed in the raw COOIS XML (same COGM, material
+key, unit and order count). No formula change, upload or SAP posting. The
+original SAP session inventory was restored. The restored Stay Online pulse
+completed an actual verified FBL3N selection/return and release in 4.1 seconds
+with the original FBL3N session retained. Full TB workbook extraction and native
+dialog ownership during export remain distinct release tests; binding alone is
+not proof of completed extraction.
+
+## Compact TB engine source synchronization
+
+A full TB2000 native November pilot completed, including ADUM/PASAR/DRV scope
+checks and workbook validation, and restored the original SAP session. Replaying
+the historical approved compact master through the installed production engine
+rejected two required sources on BOTH the fresh and previously successful historical
+workbooks. The native Company 2000 sheets are CS SIG, Rincian Biaya, TB, cc_adm,
+cc_psr, cc_drv and Control. Canonical registry must recognize the controlled 2000
+CC PSR and CS SIG aliases; CC_PROD is optional for 2000 (ADUM/PASAR only) but
+remains mandatory in 7000. Cached CS SIG audit positions and existing historical
+SI control semantics are preserved; no fabricated production worksheet, amounts
+or changed financial formula. The exact private compact-engine candidate is built
+with the repo's pinned Node/pnpm/lock by a dedicated keyless CI workflow. Validate
+its provenance and replay both actual workbooks with matching historical master
+snapshots before signing; do not edit the installed bundle by hand. Its stable
+Node/GHoPO prerequisites and verified engine digest must be part of the approved
+maintenance/OTA rollout.
