@@ -240,7 +240,12 @@ def worker(sid,pick):
         print(json.dumps(result),flush=True)
 HOME_TRANSACTIONS=('SESSION_MANAGER','SMEN')
 def settlement_source(profile_path):
-    """Read-only selection; a busy/ambiguous source is not a claimable job."""
+    """Read-only selection. Return whether reuse of the source is authorized.
+
+    SAP GUI can return no ActiveSession while its windows are in the background.
+    With more than one session and no verified active window, select an idle
+    matching source solely for CreateSession, never as an existing executor.
+    """
     global PROFILE
     PROFILE=json.loads(pathlib.Path(profile_path).read_text(encoding='utf-8-sig'))
     engine=app()
@@ -250,17 +255,55 @@ def settlement_source(profile_path):
     need(bool(existing),'SAP_NO_SESSION')
     if len(existing)==1:
         source=next(iter(existing.values()))
-    else:
-        # SAP GUI exposes the topmost user session via read-only ActiveSession.
-        # Never select another existing window merely because it is idle.
+        ready(source)
+        return engine,c,source,True
+
+    # ActiveSession is the SAP topmost-session property, and can be None.
+    try:
+        active=engine.ActiveSession
+    except Exception:
+        active=None
+    if active is not None:
         try:
-            selected=str(engine.ActiveSession.Id)
+            selected=str(active.Id)
         except Exception as exc:
             raise RuntimeError('SAP_ACTIVE_SESSION_UNVERIFIED') from exc
         need(selected in existing,'SAP_ACTIVE_SESSION_UNVERIFIED')
         source=existing[selected]
+        ready(source)
+        return engine,c,source,True
+
+    # Read-only IsActive is the alternative documented by SAP. A busy or
+    # inaccessible session makes the activity inventory incomplete. Never
+    # reuse any window unless the active identity is unambiguous.
+    flags={}; candidates=[]
+    for sid,s in existing.items():
+        try:
+            if s.Busy:
+                continue
+            flags[sid]=bool(s.IsActive)
+        except Exception:
+            pass
+        try:
+            ready(s)
+            candidates.append((str(s.Info.Transaction).upper() not in HOME_TRANSACTIONS,sid,s))
+        except Exception:
+            continue
+    active_ids=[sid for sid,flag in flags.items() if flag]
+    need(set(sessions(c))==set(existing),'CONCURRENT_SESSION_CHANGE')
+    if len(flags)==len(existing) and len(active_ids)==1:
+        source=existing[active_ids[0]]
+        ready(source)
+        return engine,c,source,True
+
+    # Background/no unique active session: creating a new window on the one
+    # verified connection is safe without choosing an old user window for work.
+    # Prefer an idle home source, then a stable session ID, and reverify it
+    # immediately before CreateSession. No navigation/close on this source.
+    need(bool(candidates),'SESSION_NOT_READY')
+    source=min(candidates,key=lambda item:item[:2])[2]
     ready(source)
-    return engine,c,source
+    return engine,c,source,False
 
 class SessionCreationRefused(RuntimeError):
     """Explicit refusal, unchanged session inventory and verified idle source."""
@@ -300,7 +343,7 @@ def acquire_settlement_session(profile_path, *, wait_seconds=30):
     deadline=time.monotonic()+wait_seconds
     while True:
         try:
-            engine,c,source=settlement_source(profile_path)
+            engine,c,source,reuse_allowed=settlement_source(profile_path)
             break
         except RuntimeError as exc:
             # Only readiness can become ready with time. Identity or ambiguity
@@ -308,7 +351,7 @@ def acquire_settlement_session(profile_path, *, wait_seconds=30):
             if str(exc)!='SESSION_NOT_READY' or time.monotonic()>=deadline:
                 raise
             time.sleep(.25)
-    if str(source.Info.Transaction).upper() in HOME_TRANSACTIONS:
+    if reuse_allowed and str(source.Info.Transaction).upper() in HOME_TRANSACTIONS:
         return engine,c,source,False
     primary=create_verified_session(c,source,home_required=False)
     try:

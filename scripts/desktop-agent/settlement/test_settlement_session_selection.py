@@ -22,7 +22,7 @@ class Collection:
 class Session:
     def __init__(self,conn,sid,txn):
         self.conn=conn; self.Id=sid; self.Info=NS(Transaction=txn,SystemName='TST',Client='100',User='FIXTURE')
-        self.Busy=False; self.Children=NS(Count=1); self.created=0
+        self.Busy=False; self.Children=NS(Count=1); self.created=0; self.IsActive=False
     def CreateSession(self):
         self.created+=1
         if len(self.conn.rows)>=self.conn.capacity:
@@ -67,7 +67,7 @@ class SessionSelection(unittest.TestCase):
                 if fault=='busy': c.original.Busy=True
                 if fault=='modal': c.original.Children.Count=2
                 if fault=='wrong': c.original.Info.User='OTHER'
-                if fault=='multiple': c.add('SMEN')
+                if fault=='multiple': engine.Connections.values.append(Connection('SMEN'))
                 with patch.object(p,'app',return_value=engine):
                     with self.assertRaises(RuntimeError):p.settlement_source(self.profile)
                 self.assertEqual(c.original.created,0)
@@ -88,9 +88,61 @@ class SessionSelection(unittest.TestCase):
         self.assertTrue(owned);self.assertNotIn(selected,(c.original,other))
         self.assertEqual(c.original.Info.Transaction,'FBL3N')
         self.assertEqual(other.Info.Transaction,'SMEN')
+    def test_background_multiple_never_reuses_existing_home(self):
+        engine,c=self.engine('FBL3N');home=c.add('SMEN');engine.ActiveSession=None
+        with patch.object(p,'app',return_value=engine):
+            engine2,c2,source,reuse=p.settlement_source(self.profile)
+            self.assertIs(source,home);self.assertFalse(reuse)
+            self.assertEqual(home.created,0)
+            _,_,primary,owned=p.acquire_settlement_session(self.profile)
+            self.assertTrue(owned);self.assertNotIn(primary,(c.original,home))
+            self.assertEqual(home.created,1)
+            self.assertTrue(p.close_owned_session(c,primary,home_only=True))
+        self.assertEqual([x.Info.Transaction for x in c.rows],['FBL3N','SMEN'])
+        self.assertEqual(c.closed,[primary.Id])
+
+    def test_unique_readonly_isactive_fallback_can_reuse_home(self):
+        engine,c=self.engine('FBL3N');home=c.add('SMEN');engine.ActiveSession=None
+        home.IsActive=True
+        with patch.object(p,'app',return_value=engine):
+            _,_,primary,owned=p.acquire_settlement_session(self.profile)
+        self.assertIs(primary,home);self.assertFalse(owned)
+        self.assertEqual(home.created,0);self.assertEqual(c.closed,[])
+
+    def test_background_only_matching_idle_source_is_used_for_creation(self):
+        engine,c=self.engine('FBL3N');c.original.Busy=True
+        wrong=c.add('SMEN');wrong.Info.User='OTHER'
+        ok=c.add('KOC4');engine.ActiveSession=None
+        with patch.object(p,'app',return_value=engine):
+            _,_,primary,owned=p.acquire_settlement_session(self.profile)
+        self.assertTrue(owned);self.assertEqual(ok.created,1)
+        self.assertEqual(wrong.created,0);self.assertEqual(c.original.created,0)
+        self.assertNotIn(primary,(ok,wrong,c.original));self.assertEqual(c.closed,[])
+
+    def test_no_safe_source_or_unmatched_explicit_active_remains_unclaimed(self):
+        for mode in ('busy','unmatched'):
+            with self.subTest(mode=mode):
+                engine,c=self.engine('FBL3N');other=c.add('SMEN')
+                if mode=='busy':
+                    engine.ActiveSession=None
+                    c.original.Busy=True;other.Children.Count=2
+                else:engine.ActiveSession=NS(Id='not-existing')
+                with patch.object(p,'app',return_value=engine):
+                    with self.assertRaises(RuntimeError):p.acquire_settlement_session(self.profile,wait_seconds=0)
+                self.assertEqual(c.original.created,0);self.assertEqual(other.created,0)
+
+    def test_background_no_capacity_never_reuses_old_home(self):
+        engine,c=self.engine('FBL3N');home=c.add('SMEN');engine.ActiveSession=None;c.capacity=2
+        create=p.create_verified_session
+        with patch.object(p,'app',return_value=engine),patch.object(p,'create_verified_session',side_effect=lambda *args,**kw:create(*args,timeout=.001,**kw)):
+            output=io.StringIO()
+            self.assertEqual(actual.prepare_and_run(self.config(),io.StringIO(''),output),3)
+        self.assertEqual(output.getvalue(),'SAP_SESSION_WAIT\n')
+        self.assertEqual(c.rows,[c.original,home]);self.assertEqual(c.closed,[])
+
     def test_waits_busy_when_explicit_wait_requested(self):
         engine,c=self.engine('FBL3N')
-        ready=lambda: (engine,c,c.original)
+        ready=lambda: (engine,c,c.original,True)
         with patch.object(p,'settlement_source',side_effect=[RuntimeError('SESSION_NOT_READY'),ready()]),patch.object(p.time,'sleep'),patch.object(p,'ready'):
             with patch.object(p,'sig',return_value=True):
                 got=p.acquire_settlement_session(self.profile)
