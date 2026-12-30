@@ -48,7 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/desktop-agent/Build-Tb7000DesktopEngine.mjs "$RUNNER_TEMP/tb-engine-compiled"
-          node scripts/desktop-agent/Bundle-Tb7000PortableEngine.mjs "$RUNNER_TEMP/tb-engine-portable"
+          node scripts/desktop-agent/Bundle-Tb7000PortableEngine.mjs "$RUNNER_TEMP/tb-engine-compiled" "$RUNNER_TEMP/tb-engine-portable"
           cp "$RUNNER_TEMP/tb-engine-compiled/engine-source-manifest.json" "$RUNNER_TEMP/tb-engine-portable/"
           export ENGINE_DIR="$RUNNER_TEMP/tb-engine-portable"
           export ENGINE_HEAD="$(git rev-parse HEAD)"
