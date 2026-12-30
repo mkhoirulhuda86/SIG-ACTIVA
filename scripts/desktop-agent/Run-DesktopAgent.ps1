@@ -126,12 +126,18 @@ if(-not $otaNoBusiness -and $null -ne $tbEntry){
    foreach($k in $installVars.Keys){if($k -notmatch '^SIG_ACTIVA_TB_(SAP_LIVE_MANIFEST)$|^SIG_ACTIVA_TB(?:7000|2000)_[A-Z0-9_]+$'){throw 'Unexpected production TB setting'};[Environment]::SetEnvironmentVariable($k,[string]$installVars[$k],'Process')}
    $engineBody=Join-Path (Split-Path -Parent $engineEntry) 'build-cost-structure-executable.cjs'
    if((Get-FileHash -LiteralPath $engineBody).Hash.ToLowerInvariant() -cne [string]$tbConfig.engineSha256){throw 'Portable Engine 1 digest mismatch'}
-   & $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 7000 3>&1 6>&1 | ForEach-Object {if($_ -is [Management.Automation.WarningRecord]){Write-AgentWarning $_.Message}}
-   $tbCompanyCodes=@('7000')
-   if($tbConfig.companyCodes -ccontains '2000') {
-    try{& $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 2000 3>&1 6>&1 | ForEach-Object {if($_ -is [Management.Automation.WarningRecord]){Write-AgentWarning $_.Message}};$tbCompanyCodes+='2000'}
-    catch{Write-AgentWarning 'TB 2000 adapter not ready; TB 7000 remains available.'}
+   $configuredTbCompanies=if($tbConfig.PSObject.Properties['companyCodes']){@($tbConfig.companyCodes)}else{@('7000')}
+   $tbCompanyCodes=@()
+   foreach($company in @('7000','2000')){
+    if($company -cnotin $configuredTbCompanies){continue}
+    try{
+     if($company -ceq '7000' -and (-not $env:SIG_ACTIVA_TB7000_GHOPO_ROOT -or
+        -not (Test-Path -LiteralPath $env:SIG_ACTIVA_TB7000_GHOPO_ROOT -PathType Container))){throw 'TB7000_GHOPO_SOURCE_NOT_CONFIGURED'}
+     & $adapterPath.FullName -CheckConfiguration -PilotCompanyCode $company 3>&1 6>&1 | ForEach-Object {if($_ -is [Management.Automation.WarningRecord]){Write-AgentWarning $_.Message}}
+     $tbCompanyCodes+=$company
+    }catch{Write-AgentWarning ('TB '+$company+' approved local inputs not ready; other runners remain available.')}
    }
+   if(-not $tbCompanyCodes.Count){throw 'No configured TB company is ready'}
    $node=$env:SIG_ACTIVA_TB7000_NODE
    if(-not (Test-Path -LiteralPath $node -PathType Leaf) -or [IO.Path]::GetFileName($node) -ine 'node.exe'){throw 'Installed Node is not available'}
    $tbCompactCapable=$true
@@ -290,12 +296,24 @@ function Heartbeat([string]$state){
  Write-Status $state -sapLoginNeeded $needsLogin
  return $reply
 }
+# The signed slot supplies the common lease and readiness code; the local
+# installed configuration and token remain outside the slot.
+. (Join-Path $PSScriptRoot 'Shared-SapLease.ps1')
+function Get-SharedSapPython {
+ $configPath=if($SettlementConfigPath){$SettlementConfigPath}else{Join-Path $agentRuntimeRoot 'settlement.production.json'}
+ $config=Get-Content -LiteralPath $configPath -Raw|ConvertFrom-Json
+ if([IO.Path]::GetFullPath([string]$config.sapProfile) -ine [IO.Path]::GetFullPath($SapProfilePath) -or
+    -not [IO.Path]::IsPathFullyQualified([string]$config.pythonExe) -or
+    [IO.Path]::GetFileName([string]$config.pythonExe) -ine 'python.exe' -or
+    -not (Test-Path -LiteralPath $config.pythonExe -PathType Leaf)){throw 'SAP_LEASE_CONFIGURATION'}
+ return [string]$config.pythonExe
+}
 function Get-SapReadiness([switch]$Open){
  if(-not $requiresSap){return 'READY'}
  try{$script:profile=Read-LocalSapProfile}catch{return 'SAP_BLOCKED'}
  if($null -eq $profile){return 'WAITING_LOGIN'}
  try{
-  $status=& (Join-Path $agentRuntimeRoot 'Ensure-SapSession.ps1') -Connection $profile.connection -System $profile.system -Client $profile.client -SapUser $profile.sapUser -Open:$Open -TimeoutSeconds 8
+  $status=& (Join-Path $PSScriptRoot 'Ensure-SapSession.ps1') -Connection $profile.connection -System $profile.system -Client $profile.client -SapUser $profile.sapUser -Open:$Open -TimeoutSeconds 8
   if($status -eq 'SAP_READY'){return 'READY'}
  }catch{
   if($_.Exception.Message -in @('SAP_NO_SESSION','SAP_LOGIN_REQUIRED','SAP_LOGON_UNAVAILABLE')){return 'WAITING_LOGIN'}
@@ -307,14 +325,19 @@ try{
  if(-not $owns){throw 'SIG Activa Desktop Agent is already running in this Windows session.'}
  Write-Status 'STARTING'
  $opened=$false
+ $pendingLease=$null
+ $leaseCleanupBlocked=$false
  if(-not $OtaStartupProbe){Write-Host 'SIG Activa Desktop Agent. Press Ctrl+C to stop.'}
  do{
   if((Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')) -or (Test-OtaReplacementStop)){break}
   $job=$null
+  $sharedLease=$null
+  $sharedPython=$null
+  $priorSharedEnv=@{}
   try{
    $handoff=$null
    # Device-authenticated OTA runs before SAP readiness and before this worker takes any work.
-   if($null -ne $otaContext){
+   if($null -ne $otaContext -and (Test-SharedSapBrokerIdle)){
     try{
      $transport=& $otaContext.Send '/api/desktop-agent/ota' @{action='idleHeartbeat';protocol=1}
      if((Get-DesktopAgentOtaField $transport 'ok') -ne $true -or (Get-DesktopAgentOtaField $transport 'otaIdle') -ne $true){throw 'OTA_IDLE_HEARTBEAT_REJECTED'}
@@ -334,7 +357,13 @@ try{
    if(Test-OtaReplacementStop){break}
    # SAP readiness remains part of normal business work, not OTA startup or scheduling.
    if($handoff -cne 'RECOVERY_PENDING'){
-    $state=if($otaNoBusiness){'READY'}else{Get-SapReadiness}
+    # Do not take another job or hand SAP to another runner while the
+    # previous acquisition process is still draining or cleanup is uncertain.
+    if($null -ne $pendingLease){
+     if(Close-SharedSapLease $pendingLease){$pendingLease.Process.Dispose();$pendingLease=$null;$leaseCleanupBlocked=$false}
+     elseif($pendingLease.Process.HasExited){$pendingLease.Process.Dispose();$pendingLease=$null;$leaseCleanupBlocked=$true}
+    }
+    $state=if($otaNoBusiness){'READY'}elseif($leaseCleanupBlocked -or $null -ne $pendingLease -or -not (Test-SharedSapBrokerIdle)){'SAP_BLOCKED'}else{Get-SapReadiness}
     $ping=Heartbeat $state
    }
    if((Test-Path -LiteralPath (Join-Path $agentRuntimeRoot 'pause-agent.flag')) -or (Test-OtaReplacementStop)){break}
@@ -347,16 +376,34 @@ try{
     } catch {Write-Warning 'Remote SAP login result could not be exchanged; no automatic login retry.'}
    }
    if(Test-OtaReplacementStop){break}
-   if($script:settlementQueued -and $state -cin @('READY','SAP_BLOCKED')){
+   $nextKind=if($ping.PSObject.Properties['nextKind']){[string]$ping.nextKind}else{''}
+   if($leaseCleanupBlocked -or $null -ne $pendingLease -or -not (Test-SharedSapBrokerIdle)){
+    # No new SAP acquisition. Pending/ambiguous sessions require review.
+   }elseif($script:settlementQueued -and $state -eq 'READY'){
     $opened=$false
     # Only Settlement can acquire an isolated SAP session before claiming.
     # If no verified primary is available, leave the job queued.
     try {& (Join-Path $agentRuntimeRoot 'Run-SettlementActual.ps1') -BaseUrl $uri -TokenFile $TokenFile -Config $SettlementConfigPath -WorkRoot $SettlementWorkRoot}
     finally {$null=Heartbeat (Get-SapReadiness)}
-   }elseif($state -eq 'READY'){
+   }elseif($state -eq 'READY' -and $nextKind -cin @('HPP_EXTRACT','COST_TB_EXTRACT')){
     $opened=$false
-    $poll=Send-Request @{action='poll';actualCompanyCodes=$actualCompanyCodes}
-    $job=$poll.job
+    if($nextKind -ceq 'COST_TB_EXTRACT' -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')){
+     try{
+      $sharedPython=Get-SharedSapPython
+      $sharedLease=Start-SharedSapLease -PythonExe $sharedPython -ProfilePath (Resolve-Path -LiteralPath $SapProfilePath).Path -BrokerPath (Join-Path $PSScriptRoot 'settlement\shared_sap_lease.py')
+      if(Test-SharedSapLease $sharedLease){
+       foreach($name in @('SIG_ACTIVA_SAP_SESSION_ID','SIG_ACTIVA_SAP_PROFILE')){
+        $priorSharedEnv[$name]=[Environment]::GetEnvironmentVariable($name,'Process')
+       }
+       $env:SIG_ACTIVA_SAP_SESSION_ID=$sharedLease.SessionId
+       $env:SIG_ACTIVA_SAP_PROFILE=(Resolve-Path -LiteralPath $SapProfilePath).Path
+      }else{$state='SAP_BLOCKED';Write-AgentWarning ('SAP reservation waiting: '+$sharedLease.FailureCode)}
+     }catch{$state='SAP_BLOCKED'}
+    }
+    if($state -eq 'READY'){
+     $poll=Send-Request @{action='poll';actualCompanyCodes=$actualCompanyCodes}
+     $job=$poll.job
+    }else{$null=Heartbeat $state}
    }elseif($tbCompactCapable -and $null -ne $ping.PSObject.Properties['hasRevision'] -and $ping.hasRevision -eq $true){
     $poll=Send-Request @{action='poll';revisionOnly=$true;actualCompanyCodes=$actualCompanyCodes}
     $job=$poll.job
@@ -380,9 +427,8 @@ try{
       $tb=$job.parameters
       $plan=$tb.PSObject.Properties['compactPlan']
       $revision=if($null -ne $plan){$plan.Value.PSObject.Properties['workbookRevision']}else{$null}
-      if($null -eq $revision){
-       $state=Get-SapReadiness
-       if($state -ne 'READY'){throw 'SAP_DEFER'}
+      if($null -eq $revision -and -not (Test-SharedSapLease $sharedLease)){
+       $state='SAP_BLOCKED';throw 'SAP_DEFER'
       }
       if($tbCompanyCodes -cnotcontains [string]$tb.companyCode -or [int]$tb.fiscalYear -ne 2026 -or [int]$tb.fiscalPeriod -ne 11){throw 'INVALID_OUTPUT'}
       $tbScope=@{companyCode=[string]$tb.companyCode;fiscalYear=[int]$tb.fiscalYear;fiscalPeriod=[int]$tb.fiscalPeriod}
@@ -399,7 +445,8 @@ try{
       }else{
       $tba=(Resolve-Path -LiteralPath ([string]$tbConfig.adapterPath)).Path
       $tbScope | ConvertTo-Json -Compress | Set-Content -LiteralPath $requestPath -Encoding UTF8
-      $tbArgs=@('-NoProfile','-NonInteractive','-File',('"'+$tba+'"'),'-RequestPath',('"'+$requestPath+'"'),'-WorkbookPath',('"'+$out+'"'),'-SapProfilePath',('"'+(Resolve-Path -LiteralPath $SapProfilePath).Path+'"'))
+      $managedTb=Join-Path $PSScriptRoot 'tb-live\Run-ManagedTbLiveAdapter.ps1'
+      $tbArgs=@('-NoProfile','-NonInteractive','-File',('"'+$managedTb+'"'),'-RequestPath',('"'+$requestPath+'"'),'-WorkbookPath',('"'+$out+'"'),'-SapProfilePath',('"'+(Resolve-Path -LiteralPath $SapProfilePath).Path+'"'),'-OriginalAdapterPath',('"'+$tba+'"'))
       $exe=if($PSVersionTable.PSEdition -eq 'Core'){'pwsh.exe'}else{'powershell.exe'}
       $tbProcess=Start-Process -FilePath (Join-Path $PSHOME $exe) -ArgumentList $tbArgs -PassThru -WindowStyle Hidden
       try{
@@ -408,9 +455,10 @@ try{
         if($deadline.Elapsed.TotalMinutes -ge 23){throw 'SCRIPT_TIMEOUT'}
         try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}
        }
+       if($tbProcess.ExitCode -eq 75){$state='SAP_BLOCKED';throw 'SAP_DEFER'}
        if($tbProcess.ExitCode -ne 0){throw 'SCRIPT_FAILED'}
       } finally {
-       if(-not $tbProcess.HasExited){try{$tbProcess.Kill()}catch{}}
+       if(-not $tbProcess.HasExited){try{$tbProcess.Kill($true);$null=$tbProcess.WaitForExit(10000)}catch{}}
        $tbProcess.Dispose()
       }
       }
@@ -484,13 +532,11 @@ try{
       $rows=@($params.scope | ForEach-Object {@{code=[string]$_.code;name=[string]$_.name;plant=[string]$_.plant;cogm='1000.125';deliveryQty='10'}})
       $result=@{year=[int]$params.year;period=[int]$params.period;mode='SYNTHETIC';rows=$rows}
      }elseif($handler.mode -eq 'LocalAdapter'){
-      $state=Get-SapReadiness
-      if($state -ne 'READY'){throw 'SAP_DEFER'}
-      $AdapterPath=(Resolve-Path -LiteralPath ([string]$handler.adapterPath)).Path
-      if([IO.Path]::GetExtension($AdapterPath) -ne '.ps1'){throw 'INVALID_OUTPUT'}
+      if(-not (Test-SharedSapLease $sharedLease)){$state='SAP_BLOCKED';throw 'SAP_DEFER'}
+      $AdapterPath=Join-Path $PSScriptRoot 'hpp\HppManagedScript.ps1'
       $params | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $requestPath -Encoding UTF8
       if(Test-Path -LiteralPath $resultPath){Remove-Item -LiteralPath $resultPath -Force}
-      $argList=@('-NoProfile','-NonInteractive','-File',('"'+$AdapterPath+'"'),'-RequestPath',('"'+$requestPath+'"'),'-ResultPath',('"'+$resultPath+'"'))
+      $argList=@('-NoProfile','-NonInteractive','-File',('"'+$AdapterPath+'"'),'-RequestPath',('"'+$requestPath+'"'),'-ResultPath',('"'+$resultPath+'"'),'-RuntimeRoot',('"'+$agentRuntimeRoot+'"'),'-PythonExe',('"'+$sharedPython+'"'))
       $exe=if($PSVersionTable.PSEdition -eq 'Core'){'pwsh.exe'}else{'powershell.exe'}
       $priorProfile=$env:SIG_ACTIVA_HPP_SAP_PROFILE
       try{
@@ -504,13 +550,10 @@ try{
         if($deadline.Elapsed.TotalMinutes -ge 25){throw 'SCRIPT_TIMEOUT'}
         try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}
        }
-       if($p.ExitCode -ne 0){
-        $state=Get-SapReadiness
-        if($state -eq 'WAITING_LOGIN'){throw 'SAP_DEFER'}
-        throw 'SCRIPT_FAILED'
-       }
+       if($p.ExitCode -eq 75){$state='SAP_BLOCKED';throw 'SAP_DEFER'}
+       if($p.ExitCode -ne 0){throw 'SCRIPT_FAILED'}
       }finally{
-       if(-not $p.HasExited){try{$p.Kill()}catch{}}
+       if(-not $p.HasExited){try{$p.Kill($true);$null=$p.WaitForExit(10000)}catch{}}
        $p.Dispose()
       }
       if(-not (Test-Path -LiteralPath $resultPath) -or (Get-Item -LiteralPath $resultPath).Length -gt 3MB){throw 'INVALID_OUTPUT'}
@@ -543,7 +586,7 @@ try{
       $ack=Send-Result @{action='complete';kind=$job.kind;jobId=$job.id;lease=$job.lease;result=$result}
      }
      Write-Host "Job $($job.id): $($ack.status)"
-     $null=Heartbeat (Get-SapReadiness)
+     # The readiness heartbeat is sent only after releasing the executor.
     }
    }
    }
@@ -551,6 +594,19 @@ try{
    if($OtaStartupProbe -and -not $otaProofSent){throw}
    Write-Status 'DISCONNECTED'
    Write-Warning 'Request not confirmed. Check SIG Activa connection, token and deployment protection.'
+  }finally{
+   foreach($name in $priorSharedEnv.Keys){[Environment]::SetEnvironmentVariable($name,$priorSharedEnv[$name],'Process')}
+   if($null -ne $sharedLease){
+    if(Close-SharedSapLease $sharedLease){$sharedLease.Process.Dispose()}
+    else{
+     if($sharedLease.Process.HasExited){$sharedLease.Process.Dispose();$leaseCleanupBlocked=$true}
+     else{$pendingLease=$sharedLease}
+     Write-AgentWarning 'SAP executor cleanup pending; no new SAP job will be claimed.'
+    }
+   }
+   if($null -ne $job){
+    try{$null=Heartbeat $(if($leaseCleanupBlocked -or $null -ne $pendingLease){'SAP_BLOCKED'}else{Get-SapReadiness})}catch{Write-Status 'DISCONNECTED'}
+   }
   }
   if(-not $Once){
    for($second=0;$second -lt 15;$second++){

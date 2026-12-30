@@ -1,0 +1,23 @@
+[
+  "Run-DesktopAgent.ps1",
+  "Run-SettlementActual.ps1",
+  "settlement/settlement_actual_adapter.py",
+  "settlement/settlement_test_adapter.py",
+  "settlement/settlement_koc4_parallel.py",
+  "Shared-SapLease.ps1",
+  "settlement/shared_sap_lease.py",
+  "Ensure-SapSession.ps1",
+  "SapSessionGate.vbs",
+  "AgentControlPanel.ps1",
+  "Return-HppSapHome.vbs",
+  "HppExistingScript.ps1",
+  "hpp/HppManagedScript.ps1",
+  "hpp/Run-HppEngine.ps1",
+  "hpp/COOIS_COGM.vbs",
+  "hpp/CKM3N_Worker.vbs",
+  "hpp/ckm3n_parallel.py",
+  "tb-live/Prepare-TbSessionOverlay.py",
+  "tb-live/Run-ManagedTbLiveAdapter.ps1",
+  "tb-live/TbSessionBinding.vbs",
+  "tb-live/Test-TbSessionBinding.vbs"
+]

@@ -53,6 +53,11 @@ Function CheckSession()
   Set a = g.GetScriptingEngine
   If Err.Number <> 0 Or a Is Nothing Then Exit Function
   Dim selected
+  If env("SIG_GATE_STAY") <> "1" Then
+    selected=SharedReadiness(a)
+    ' Only the original, strict single-session path may prefill/submit login.
+    If selected<>"SAP_LOGIN_REQUIRED" Then CheckSession=selected: Exit Function
+  End If
   selected = SelectSoleSapSession(a, c, s)
   If selected <> "SAP_SESSION_FOUND" Then
     CheckSession = selected
@@ -85,6 +90,97 @@ Function CheckSession()
     Case "SESSION_MANAGER", "SMEN": CheckSession = "SAP_READY"
     Case Else: CheckSession = "SAP_NOT_IDLE"
   End Select
+End Function
+
+
+' Read-only readiness, independent of the current transaction. No window is
+' created by a heartbeat; the worker acquires a specific session before claim.
+Function SharedReadiness(ByVal app)
+  On Error Resume Next
+  Dim conn, sess, active, id, activeId, count, i, verified, blocked, wrong, login, x, flagCount, flagId, flag
+  SharedReadiness = "SAP_STATE_UNKNOWN"
+  Err.Clear
+  count = app.Children.Count
+  If Err.Number <> 0 Then Exit Function
+  If count = 0 Then SharedReadiness = "SAP_NO_CONNECTION": Exit Function
+  ' Match the tested Settlement connection boundary.
+  If count <> 1 Then SharedReadiness = "SAP_MULTIPLE_SESSIONS": Exit Function
+  Set conn = app.Children(0)
+  If Err.Number <> 0 Or conn Is Nothing Then Exit Function
+  count = conn.Children.Count
+  If Err.Number <> 0 Then Exit Function
+  If count = 0 Then SharedReadiness = "SAP_NO_SESSION": Exit Function
+  activeId = ""
+  Err.Clear
+  Set active = app.ActiveSession
+  If Err.Number = 0 Then
+    If Not active Is Nothing Then
+      activeId = CStr(active.Id)
+      If Err.Number <> 0 Or Len(activeId) = 0 Then Exit Function
+    End If
+  End If
+  Err.Clear
+  verified=0: blocked=0: wrong=0: login=0: flagCount=0: flagId=""
+  For i=0 To count-1
+    Err.Clear
+    Set sess=conn.Children(CLng(i))
+    If Err.Number <> 0 Or sess Is Nothing Then Exit Function
+    id=CStr(sess.Id)
+    If Err.Number <> 0 Or Len(id)=0 Then Exit Function
+    x=InspectReadySession(sess)
+    If count=1 Or (Len(activeId)>0 And id=activeId) Then SharedReadiness=x: Exit Function
+    If x="SAP_READY" Then verified=verified+1
+    If x="SAP_SESSION_BLOCKED" Or x="SAP_NOT_IDLE" Then blocked=blocked+1
+    If x="SAP_WRONG_TARGET" Then wrong=wrong+1
+    If x="SAP_LOGIN_REQUIRED" Then login=login+1
+    ' IsActive is meaningful only if all flags can be read; otherwise a
+    ' matching idle source is eligible solely to create a separate executor.
+    Err.Clear
+    flag=False
+    If Not sess.Busy Then flag=CBool(sess.IsActive)
+    If Err.Number=0 And Not sess.Busy Then
+      flagCount=flagCount+1
+      If flag Then
+        If Len(flagId)=0 Then flagId=id Else flagId="AMBIGUOUS"
+      End If
+    End If
+  Next
+  If Len(activeId)>0 Then Exit Function
+  If flagCount=count And Len(flagId)>0 And flagId<>"AMBIGUOUS" Then
+    For i=0 To count-1
+      Err.Clear
+      Set sess=conn.Children(CLng(i))
+      If Err.Number<>0 Or sess Is Nothing Then Exit Function
+      If CStr(sess.Id)=flagId Then SharedReadiness=InspectReadySession(sess): Exit Function
+    Next
+    Exit Function
+  End If
+  If verified>0 Then SharedReadiness="SAP_READY": Exit Function
+  If blocked>0 Then SharedReadiness="SAP_SESSION_BLOCKED": Exit Function
+  If wrong>0 Then SharedReadiness="SAP_WRONG_TARGET": Exit Function
+  If login>0 Then SharedReadiness="SAP_SESSION_BLOCKED"
+End Function
+
+Function InspectReadySession(ByVal sess)
+  On Error Resume Next
+  Dim field, identity, transaction
+  InspectReadySession="SAP_STATE_UNKNOWN"
+  Err.Clear
+  If sess.Busy Then InspectReadySession="SAP_NOT_IDLE": Exit Function
+  If Err.Number<>0 Then Exit Function
+  If sess.Children.Count<>1 Then InspectReadySession="SAP_SESSION_BLOCKED": Exit Function
+  If Err.Number<>0 Then Exit Function
+  Set field=sess.FindById("wnd[0]/usr/txtRSYST-BNAME",False)
+  If Err.Number<>0 Then Exit Function
+  Set identity=sess.Info
+  If Err.Number<>0 Or identity Is Nothing Then Exit Function
+  If Not field Is Nothing Or Len(identity.User)=0 Then InspectReadySession="SAP_LOGIN_REQUIRED": Exit Function
+  If Err.Number<>0 Then Exit Function
+  If UCase(identity.SystemName)<>sid Or identity.Client<>client Or UCase(identity.User)<>usr Then InspectReadySession="SAP_WRONG_TARGET": Exit Function
+  If Err.Number<>0 Then Exit Function
+  transaction=CStr(identity.Transaction)
+  If Err.Number<>0 Or Len(transaction)=0 Then Exit Function
+  InspectReadySession="SAP_READY"
 End Function
 
 Function StayOnline()

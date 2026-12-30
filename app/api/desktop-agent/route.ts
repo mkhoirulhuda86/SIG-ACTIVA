@@ -11,7 +11,7 @@ import {actualConfig,actualDesktopHistory,actualDesktopState} from '@/lib/settle
 import { claimTb, handleTbAgent, tbHistory, tbRevisionEnabled, tbState } from '@/lib/cost-structure/agent/tb-queue';
 import { TB_EXTRACT_KIND } from '@/lib/cost-structure/agent/tb-protocol';
 import { advertisedProductionTbCompanies, productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
-import { desktopQueueDecision } from '@/lib/cost-structure/agent/tb-queue-order';
+import { desktopQueueDecision, canClaimRevisionOnly } from '@/lib/cost-structure/agent/tb-queue-order';
 import {scopeSettlementDevice} from '@/lib/settlement/actual-device-policy';
 import {hasActiveSapLogin,recordSapLoginHeartbeat} from '@/lib/desktop-agent/sap-login-server';
 import { normalHeartbeatOta } from '@/lib/desktop-agent/ota-prod-disabled-bindings';
@@ -74,7 +74,7 @@ export async function POST(req:NextRequest){
     const tbQueue=tb?await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbCompanies):null;
     const hppRunning=tb?(await tx.hppSyncJob.count({where:{deviceId:id,status:'RUNNING',leaseUntil:{gt:now}}}))>0:false;
     const loginPending=await recordSapLoginHeartbeat(tx,id,b.state,b.sapLoginCapable);
-    return {ok:true,deviceId:id,...desktopQueueDecision({hpp:{oldest:hpp?.createdAt,active:hppRunning},settlement:actual,tb:tbQueue,tbCapable}),...(loginPending?{hasSapLoginCommand:true}:{})};
+    return {ok:true,deviceId:id,...desktopQueueDecision({hpp:{oldest:hpp?.createdAt,active:hppRunning},settlement:actual,tb:tbQueue,tbCapable}),...(tbRevisionCapable&&tbQueue?.revisionQueued?{hasRevision:true}:{}),...(loginPending?{hasSapLoginCommand:true}:{})};
    });
    const ota=b.otaProtocol===1&&(b.state==='READY'||b.state==='WAITING_LOGIN')
      ?await normalHeartbeatOta(req,id):null;
@@ -83,7 +83,7 @@ export async function POST(req:NextRequest){
   if(b.action==='poll'){
    const result=await prisma.$transaction(async tx=>{
     // Lock the device row: revoke and poll/submit are serialized for this device.
-    const active=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{lastSeenAt:now,runtimeState:'READY'}});
+    const active=await tx.desktopAgentDevice.updateMany({where:{id,revokedAt:null},data:{lastSeenAt:now,...(b.revisionOnly===true?{}:{runtimeState:'READY'})}});
     if(active.count!==1)throw new AgentError('Unauthorized',401);
     if(await hasActiveSapLogin(tx,id))return {job:null};
     await tx.hppSyncJob.updateMany({where:{deviceId:id,status:'RUNNING',leaseUntil:{lte:now}},data:{status:'FAILED',errorCode:'LEASE_EXPIRED',completedAt:now,leaseHash:null,leaseUntil:null}});
@@ -91,6 +91,15 @@ export async function POST(req:NextRequest){
     const job=await tx.hppSyncJob.findFirst({where:{deviceId:id,status:'QUEUED'},orderBy:{createdAt:'asc'}});
     const actual=cfg?await actualDesktopState(tx,cfg):null;
     const tbQueue=tb?await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbCompanies):null;
+    if(b.revisionOnly===true){
+      // The worker intentionally has no SAP session reservation. A normal
+      // poll would risk leasing a live extraction, so only revision rows
+      // are eligible and all active business jobs still hold the slot.
+      if(!canClaimRevisionOnly({capable:tbRevisionCapable,settlementActive:actual?.active,tbActive:tbQueue?.active}))return {job:null};
+      const candidate=await claimTb(tx,id,true,true,true,tbCompanies);
+      if(candidate)await tx.desktopAgentDevice.update({where:{id},data:{runtimeState:'RUNNING'}});
+      return {job:candidate};
+    }
     const pick=desktopQueueDecision({hpp:{oldest:job?.createdAt},settlement:actual,tb:tbQueue,tbCapable});
     if(pick.nextKind===TB_EXTRACT_KIND){
       const candidate=await claimTb(tx,id,true,tbRevisionCapable,false,tbCompanies);
