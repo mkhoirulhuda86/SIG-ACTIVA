@@ -2,7 +2,7 @@ import * as XLSX from 'xlsx';
 import { readFinal7000CoalReferences, readFinal7000DerivativeAllocations, readFinal7000PasarReversals } from './company-7000-final-references';
 import { inspectCompany7000CcPeriod } from './company-7000-cc-scope';
 import { parseAmount } from './amount';
-import { detectSource, normalizeLabel, sourceDefinitions } from './source-registry';
+import { annotateCompany2000SiAudit, detectSource, normalizeLabel, sourceDefinitions } from './source-registry';
 import type { LogicalSourceCode, ParsedWorkbook, ParsedSourceRow } from './types';
 
 // Prefer authoritative raw SAP columns before helper/formula columns when both are present.
@@ -119,15 +119,7 @@ function preserveRawRows(sheet: MatchedSheet, code: LogicalSourceCode): ParsedSo
     const sourceRowNumber = sheet.startRow + index;
     if (values.every((value) => text(value) === null)) return;
     const rawDataJson: Record<string, string | null> = Object.fromEntries(values.map((value, columnIndex) => [`COLUMN_${columnIndex + 1}`, text(value)]));
-    if (code === 'AUDIT_SI' && normalizeLabel(sheet.name) === 'CS SIG') {
-      // The final Company 2000 script writes section/total labels in A, nature in B,
-      // and its cached thousand-rupiah amounts in C. Preserve the actual cell coordinates.
-      const label = rawDataJson.COLUMN_1 ?? rawDataJson.COLUMN_2 ?? null;
-      const key = normalizeLabel(label ?? '').replace(/&/g, ' ').replace(/\s+/g, ' ');
-      rawDataJson.AUDIT_LABEL = key === 'TOTAL UMUM ADMINISTRASI' ? 'TOTAL ADUM'
-        : key === 'TOTAL PEMASARAN' ? 'TOTAL PASAR' : label;
-      rawDataJson.AUDIT_VALUE = rawDataJson.COLUMN_3 ?? null;
-    }
+    annotateCompany2000SiAudit(sheet.name, code, rawDataJson);
     const labels = values.map((value) => normalizeLabel(text(value) ?? ''));
     if (code === 'OA_STAT') {
       if (labels.some((label) => label === 'DER' || label.includes('DERIVATIF'))) {

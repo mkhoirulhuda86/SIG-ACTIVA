@@ -25,7 +25,9 @@ function Get-InstallerBootstrapSeed {
     }finally{$stream.Dispose();$mem.Dispose()}
    }finally{$resp.Dispose()}
   }
-  $meta=[Text.Encoding]::UTF8.GetString((Read-Bounded $endpoint 131072 'application/json'))|ConvertFrom-Json -AsHashtable -DateKind String
+  $sharedLayout='Shared-SapLease.ps1' -cin @($baseManifest.files.path)
+  $layoutQuery=if($sharedLayout){'?layout=shared-session-v3'}else{''}
+  $meta=[Text.Encoding]::UTF8.GetString((Read-Bounded ($endpoint+$layoutQuery) 131072 'application/json'))|ConvertFrom-Json -AsHashtable -DateKind String
   if($meta.status -ceq 'BASELINE'){return $BaseDirectory}
   if($meta.status -cne 'UPDATE' -or $meta.releaseId -cnotmatch '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or $meta.manifestSha256 -cnotmatch '^[a-f0-9]{64}$' -or $meta.sequence -le $baseManifest.sequence){throw 'OTA_BOOTSTRAP_RELEASE'}
   $manifest=[Convert]::FromBase64String($meta.manifestBase64)
@@ -39,7 +41,7 @@ function Get-InstallerBootstrapSeed {
    if($rsa.KeySize -lt 3072 -or -not $rsa.VerifyData($manifest,$signature,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)){throw 'OTA_BOOTSTRAP_SIGNATURE'}
    $key=$rsa.ExportParameters($false)
   }finally{$rsa.Dispose()}
-  $data=Read-Bounded ($endpoint+'?releaseId='+$meta.releaseId+'&manifestSha256='+$meta.manifestSha256) 8MB 'application/zip'
+  $data=Read-Bounded ($endpoint+'?releaseId='+$meta.releaseId+'&manifestSha256='+$meta.manifestSha256+$(if($sharedLayout){'&layout=shared-session-v3'}else{''})) 8MB 'application/zip'
   if($data.Length -ne $m.packageBytes -or [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($data)).ToLowerInvariant() -cne $m.packageSha256){throw 'OTA_BOOTSTRAP_PACKAGE'}
   $next=Join-Path $Root ('ota-bootstrap-next-'+[guid]::NewGuid().ToString('N'))
   $null=New-Item -Path $next -ItemType Directory

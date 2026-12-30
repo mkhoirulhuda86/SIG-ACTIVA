@@ -53,7 +53,7 @@ try {
  function Plan($fixture,[int]$schema){
   $a=$fixture.args
   $p=@{schemaVersion=$schema;channel='production';manifestSha256=$a.ExpectedManifestSha256;baseManagedRunnerSha256=$old.runnerSha256;targetRunnerSha256=$fixture.hashes['Run-DesktopAgent.ps1'];runtimeBefore=$protectedHashes}
-  if($schema -eq 2){$p.targetFiles=@{}+$fixture.hashes}
+  if($schema -in @(2,3)){$p.targetFiles=@{}+$fixture.hashes}
   $p
  }
  function RunPlan($fixture,$plan,[switch]$BadSignature){
@@ -85,6 +85,20 @@ try {
  $argsForVerify=@{}+$full.args; $argsForVerify.LocalStagingRoot=$staging
  $verified=Test-DesktopAgentOtaPackage @argsForVerify
  Check ($verified.status -eq 'STAGED' -and (Test-Path -LiteralPath (Join-Path $verified.path 'settlement/settlement_koc4_parallel.py'))) 'five-file ZIP verified and staged'
+ $shared=@(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'shared-session-files.json') -Raw|ConvertFrom-Json)
+ $v3=Fixture $shared 'shared-v3'
+ RunPlan $v3 (Plan $v3 3)
+ Check $true 'valid signed complete shared session plan'
+ $argsForVerify=@{}+$v3.args; $argsForVerify.LocalStagingRoot=$staging
+ $verified3=Test-DesktopAgentOtaPackage @argsForVerify
+ Check ($verified3.status -eq 'STAGED' -and (Test-Path -LiteralPath (Join-Path $verified3.path 'hpp/HppManagedScript.ps1')) -and (Test-Path -LiteralPath (Join-Path $verified3.path 'tb-live/Run-ManagedTbLiveAdapter.ps1'))) 'complete signed v3 ZIP verified'
+ $partial=Fixture @($shared | Where-Object {$_ -cne 'SapSessionGate.vbs'}) 'shared-partial'
+ $argsForVerify=@{}+$partial.args; $argsForVerify.LocalStagingRoot=$staging
+ Reject {Test-DesktopAgentOtaPackage @argsForVerify} 'OTA_SHARED_LAYOUT_INCOMPLETE'
+ Reject {RunPlan $partial (Plan $partial 3)} 'OTA_DELTA_FILE_SCOPE'
+ Reject {RunPlan $v3 (Plan $v3 2)} 'OTA_DELTA_FILE_SCOPE'
+ $tamper=Plan $v3 3; $tamper.targetFiles['Shared-SapLease.ps1']='f'*64
+ Reject {RunPlan $v3 $tamper} 'OTA_DELTA_TARGET_FILES'
  $unexpected=Fixture ($files+@('unexpected.py')) 'unexpected'
  $argsForVerify=@{}+$unexpected.args; $argsForVerify.LocalStagingRoot=$staging
  Reject {Test-DesktopAgentOtaPackage @argsForVerify} 'INVALID_MANIFEST_ENTRY'
