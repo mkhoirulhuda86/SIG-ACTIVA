@@ -120,3 +120,5 @@ for line in pathlib.Path(sys.argv[1]).read_text(encoding="utf-16").splitlines():
  if(-not $checked.StartsWith($root.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase) -or (Split-Path -Leaf $checked) -cnotmatch '^hpp-offline-test-[a-f0-9]{32}$'){throw 'Unsafe test cleanup path'}
  Remove-Item -LiteralPath $checked -Recurse -Force
 }
+# Expected bad-currency subprocess must return nonzero; all checks above and cleanup passed.
+exit 0
