@@ -67,6 +67,17 @@ function New-DesktopAgentOtaBootObservation {
  $bytes=Read-OtaObservationBytes $runner 2097152
  $hash=Get-OtaObservationHash $bytes
  if($bytes.Length -ne $entry[0].bytes -or $hash -cne $entry[0].sha256){throw 'OTA_OBSERVATION_HASH'}
+ $slotRoot=[IO.Path]::GetDirectoryName($runner)
+ $slotPrefix=$slotRoot.TrimEnd([IO.Path]::DirectorySeparatorChar)+[IO.Path]::DirectorySeparatorChar
+ $moduleNames=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+ foreach($record in $m.files){
+  $name=[string]$record.path
+  if($name -cnotmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$' -or -not $moduleNames.Add($name)){throw 'OTA_OBSERVATION_PAYLOAD_PATH'}
+  $module=Resolve-OtaObservationPath (Join-Path $slotRoot $name) $false
+  if(-not $module.StartsWith($slotPrefix,[StringComparison]::OrdinalIgnoreCase)){throw 'OTA_OBSERVATION_PAYLOAD_SCOPE'}
+  $moduleBytes=Read-OtaObservationBytes $module 2097152
+  if($moduleBytes.Length -ne $record.bytes -or (Get-OtaObservationHash $moduleBytes) -cne $record.sha256){throw 'OTA_OBSERVATION_PAYLOAD_HASH'}
+ }
  $id=[guid]::NewGuid().ToString()
  $sequence=[int]$m.sequence;$version=[string]$m.version;$packageSha256=[string]$m.packageSha256
  return {
