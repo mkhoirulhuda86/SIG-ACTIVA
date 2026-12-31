@@ -155,6 +155,17 @@ test('patched minimatch is used by the ESLint TypeScript parser and preserves gl
   assert.equal(extglob.match('src/lib/route.ts'),true);
   assert.equal(extglob.match('src/components/route.ts'),false);
 });
+test('patched js-yaml is used by ESLint and preserves ordinary YAML parsing', () => {
+  const eslintRequire=createRequire(require.resolve('eslint'));
+  const configRequire=createRequire(eslintRequire.resolve('@eslint/eslintrc'));
+  const {version}=configRequire('js-yaml/package.json');
+  const [major,minor,patch]=version.split('.').map(Number);
+  assert.ok(major>4 || (major===4 && (minor>3 || (minor===3 && patch>=3))), 'GHSA-2xrw-5p2q-h55j requires js-yaml 4.3.3 or later');
+  const yaml=configRequire('js-yaml');
+  const fixture='defaults: &defaults\n  enabled: true\n  rules: [lint, test]\nconfig:\n  <<: *defaults\n  count: 2\n';
+  assert.deepEqual(yaml.load(fixture).config,{enabled:true,rules:['lint','test'],count:2});
+  assert.deepEqual(yaml.load(yaml.dump({value:'a:b',list:[1,2]})),{value:'a:b',list:[1,2]});
+});
 test('ExcelJS official browser entry still produces valid workbook', async () => {
   const BrowserExcel=require('exceljs/dist/exceljs.min.js');
   const wb=new BrowserExcel.Workbook();

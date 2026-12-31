@@ -1,4 +1,4 @@
-# Candidate only. Fixed production pilot scope: only the verified runner may change.
+# Verify the signed delta before a trusted replacement slot can run.
 function Assert-OtaProductionDeltaPlan {
  [CmdletBinding()]
  param([hashtable]$Profile,[string]$RuntimeRoot,[string]$Inbox,[string]$SpoolId,[string]$VerifiedRunnerSha,[string]$ExpectedManifestHash,[hashtable]$Current,[byte[]]$ManifestBytes)
@@ -19,9 +19,27 @@ function Assert-OtaProductionDeltaPlan {
  }finally{$rsa.Dispose()}
  $enc=[Text.UTF8Encoding]::new($false,$true)
  $currentManifest=$enc.GetString($ManifestBytes)|ConvertFrom-Json -AsHashtable
- if(@($currentManifest.files).Count -ne 1 -or $currentManifest.files[0].path -cne 'Run-DesktopAgent.ps1' -or $currentManifest.files[0].sha256 -cne $VerifiedRunnerSha){throw 'OTA_DELTA_RUNNER_ONLY'}
  $d=$enc.GetString($plan)|ConvertFrom-Json -AsHashtable
- if($d.schemaVersion -ne 1 -or $d.channel -cne $Profile.ExpectedChannel -or $d.manifestSha256 -cne $ExpectedManifestHash -or $d.baseManagedRunnerSha256 -cne $Current.runnerSha256 -or $d.targetRunnerSha256 -cne $VerifiedRunnerSha){throw 'OTA_DELTA_RELEASE_MISMATCH'}
+ if($d.channel -cne $Profile.ExpectedChannel -or $d.manifestSha256 -cne $ExpectedManifestHash -or $d.baseManagedRunnerSha256 -cne $Current.runnerSha256 -or $d.targetRunnerSha256 -cne $VerifiedRunnerSha){throw 'OTA_DELTA_RELEASE_MISMATCH'}
+ $runner='Run-DesktopAgent.ps1'
+ $settlementPaths=@($runner,'Run-SettlementActual.ps1','settlement/settlement_actual_adapter.py','settlement/settlement_test_adapter.py','settlement/settlement_koc4_parallel.py')
+ $expectedPaths=if($d.schemaVersion -eq 1){@($runner)}elseif($d.schemaVersion -eq 2){$settlementPaths}elseif($d.schemaVersion -eq 3){
+   $list=@(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'shared-session-files.json') -Raw|ConvertFrom-Json)
+   if($list.Count -lt 10 -or @($list|Select-Object -Unique).Count -ne $list.Count){throw 'OTA_SHARED_LAYOUT'}
+   $list
+ }else{throw 'OTA_DELTA_SCHEMA'}
+ $manifestPaths=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+ foreach($entry in $currentManifest.files){
+  if($entry.path -cnotin $expectedPaths -or $entry.sha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'OTA_DELTA_FILE_SCOPE'}
+  if(-not $manifestPaths.TryAdd([string]$entry.path,[string]$entry.sha256)){throw 'OTA_DELTA_DUPLICATE_PATH'}
+ }
+ if($manifestPaths.Count -ne @($expectedPaths).Count -or $manifestPaths[$runner] -cne $VerifiedRunnerSha){throw 'OTA_DELTA_FILE_SCOPE'}
+ if($d.schemaVersion -in @(2,3)){
+  if($d.targetFiles -isnot [System.Collections.IDictionary] -or $d.targetFiles.Count -ne $manifestPaths.Count){throw 'OTA_DELTA_TARGET_FILES'}
+  foreach($name in $d.targetFiles.Keys){
+   if(-not $manifestPaths.ContainsKey([string]$name) -or $d.targetFiles[$name] -cne $manifestPaths[$name]){throw 'OTA_DELTA_TARGET_FILES'}
+  }
+ }
  if($d.runtimeBefore -isnot [System.Collections.IDictionary] -or $d.runtimeBefore.Count -ne $files.Count){throw 'OTA_DELTA_BASELINE_INCOMPLETE'}
  foreach($name in $files){
   $digest=$d.runtimeBefore[$name]
