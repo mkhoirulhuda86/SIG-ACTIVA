@@ -16,9 +16,13 @@ on:
       - 'scripts/desktop-agent/HppExistingScript.ps1'
       - 'scripts/desktop-agent/Return-HppSapHome.vbs'
       - 'scripts/desktop-agent/hpp/**'
+      - 'scripts/desktop-agent/tb-live/**'
       - 'scripts/desktop-agent/settlement/shared_sap_lease.py'
       - 'scripts/desktop-agent/ota/Prepare-SharedSessionPayload.ps1'
       - 'scripts/desktop-agent/ota/shared-session-files.json'
+      - 'scripts/desktop-agent/ota/shared-session-legacy-files.json'
+      - 'scripts/desktop-agent/Ensure-LegacyTbSapSession.ps1'
+      - 'scripts/desktop-agent/LegacyTbSapSessionGate.vbs'
       - 'scripts/desktop-agent/ota/Prepare-SettlementParallelPayload.ps1'
       - 'scripts/desktop-agent/ota/Build-MainOtaCandidate.ps1'
       - 'scripts/desktop-agent/ota-release.py'
@@ -31,6 +35,7 @@ on:
       - 'scripts/desktop-agent/Run-SettlementActual.ps1'
       - 'scripts/desktop-agent/settlement/**'
       - 'scripts/desktop-agent/hpp/**'
+      - 'scripts/desktop-agent/tb-live/**'
       - 'scripts/desktop-agent/Shared-SapLease.ps1'
       - 'scripts/desktop-agent/Ensure-SapSession.ps1'
       - 'scripts/desktop-agent/SapSessionGate.vbs'
@@ -61,6 +66,7 @@ jobs:
           if($LASTEXITCODE){exit $LASTEXITCODE}
           python -B -m unittest discover -s scripts/desktop-agent/hpp -p test_*.py
           if($LASTEXITCODE){exit $LASTEXITCODE}
+          python -B -m unittest discover -s scripts/desktop-agent/tb-live -p test_*.py
           if($LASTEXITCODE){exit $LASTEXITCODE}
           & ./scripts/desktop-agent/Test-DesktopAgent.ps1
           if($LASTEXITCODE){exit $LASTEXITCODE}

@@ -25,8 +25,9 @@ function Assert-OtaProductionDeltaPlan {
  $settlementPaths=@($runner,'Run-SettlementActual.ps1','settlement/settlement_actual_adapter.py','settlement/settlement_test_adapter.py','settlement/settlement_koc4_parallel.py')
  $expectedPaths=if($d.schemaVersion -eq 1){@($runner)}elseif($d.schemaVersion -eq 2){$settlementPaths}elseif($d.schemaVersion -eq 3){
    $list=@(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'shared-session-files.json') -Raw|ConvertFrom-Json)
-   if($list.Count -lt 10 -or @($list|Select-Object -Unique).Count -ne $list.Count){throw 'OTA_SHARED_LAYOUT'}
-   $list
+   $prior=@(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'shared-session-legacy-files.json') -Raw|ConvertFrom-Json)
+   if($list.Count -ne 26 -or $prior.Count -ne 20 -or @($list|Select-Object -Unique).Count -ne 26 -or @($prior|Select-Object -Unique).Count -ne 20 -or @($prior|Where-Object {$_ -cnotin $list}).Count){throw 'OTA_SHARED_LAYOUT'}
+   if(@($currentManifest.files).Count -eq $prior.Count){$prior}else{$list}
  }else{throw 'OTA_DELTA_SCHEMA'}
  $manifestPaths=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
  foreach($entry in $currentManifest.files){

@@ -8,12 +8,12 @@ def pack(contents):
             item.external_attr=32
             z.writestr(item,data)
     return stream.getvalue()
-def fixture(shared=False):
+def fixture(shared=False,legacy_shared=False):
     commit='a'*40
-    contents={p:('code:'+p).encode() for p in (a.SHARED_PATHS if shared else a.PATHS)}
+    contents={p:('code:'+p).encode() for p in (a.LEGACY_SHARED_PATHS if legacy_shared else a.SHARED_PATHS if shared else a.PATHS)}
     inner=pack(contents)
     receipt=dict(schema=1,repository=a.REPO,sourceCommit=commit,packageSha256=a.sha(inner),
-                 packageBytes=len(inner),layout='hpp-settlement-v3' if shared else 'settlement-v2',requiresPublisher=True,
+                 packageBytes=len(inner),layout='hpp-settlement-v3' if legacy_shared else 'shared-session-v3' if shared else 'settlement-v2',requiresPublisher=True,
                  files=[dict(path=p,gitBlob='b'*40,sha256=a.sha(d)) for p,d in contents.items()])
     archive=pack({'candidate.json':json.dumps(receipt).encode(),'package.zip':inner})
     run=dict(id=17,repository=dict(full_name=a.REPO),head_repository=dict(full_name=a.REPO),path=a.WORKFLOW,
@@ -26,6 +26,8 @@ class TrustedArtifact(unittest.TestCase):
         self.assertEqual(a.verify_candidate(*fixture())['files'],5)
     def test_shared_layout_complete(self):
         self.assertEqual(a.verify_candidate(*fixture(shared=True))['files'],len(a.SHARED_PATHS))
+    def test_legacy_shared_layout_complete(self):
+        self.assertEqual(a.verify_candidate(*fixture(legacy_shared=True))['files'],20)
     def test_pr_fork_wrong_head_and_tampering_rejected(self):
         for mode in ('pr','fork','stale','modified','other_workflow','other_run'):
             r,b,c,p=fixture()

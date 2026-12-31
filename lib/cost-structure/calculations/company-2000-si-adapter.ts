@@ -50,7 +50,7 @@ export function parseCompany2000Rincian(rows: PersistedSupportRow[]): { ADUM: Si
     const entries = Object.entries(raw).map(([key, value]) => ({ column: Number(key.replace('COLUMN_', '')), label: normalized(value) }));
     const coa = entries.find((entry) => ['G/L ACC', 'G/L ACCOUNT', 'GL ACCOUNT', 'ACCOUNT', 'COA'].includes(entry.label));
     const adum = entries.find((entry) => ['ADM', 'ADUM'].includes(entry.label));
-    const pasar = entries.find((entry) => entry.label === 'PASAR');
+    const pasar = entries.find((entry) => ['PASAR', 'PSR'].includes(entry.label));
     if (coa && adum && pasar) { columns = { coa: coa.column, adum: adum.column, pasar: pasar.column }; continue; }
     if (!columns) continue;
     const coaCode = normalized(cell(row, columns.coa)).match(/^(\d{8})(?:\s|$)/)?.[1];
@@ -83,9 +83,10 @@ export function parseCompany2000SiTotals(rows: PersistedSupportRow[]): Company20
   };
 
   for (const row of ordered) {
-    const label = normalized(cell(row, 1));
+    const raw = rawRecord(row.rawData);
+    const label = normalized(raw.AUDIT_LABEL ?? cell(row, 1));
     if (label !== 'TOTAL ADUM' && label !== 'TOTAL PERNIAGAAN' && label !== 'TOTAL PASAR') continue;
-    const rupiah = decimal(cell(row, 2), `AUDIT_SI row ${row.sourceRowNumber}`).mul(1000).toDecimalPlaces(2);
+    const rupiah = decimal('AUDIT_VALUE' in raw ? raw.AUDIT_VALUE : cell(row, 2), `AUDIT_SI row ${row.sourceRowNumber}`).mul(1000).toDecimalPlaces(2);
     if (label === 'TOTAL ADUM') adumTotal = assignUnique(adumTotal, rupiah, 'ADUM');
     else pasarTotal = assignUnique(pasarTotal, rupiah, 'PASAR');
   }

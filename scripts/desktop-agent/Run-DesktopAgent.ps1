@@ -97,6 +97,8 @@ $tbEntry=$catalog.handlers.PSObject.Properties['COST_TB_EXTRACT']
 $tbCapable=$false
 $tbCompactCapable=$false
 $tbCompanyCodes=@()
+$tbManaged7000=$false
+$managedTb=Join-Path $PSScriptRoot 'tb-live\Run-ManagedTbLiveAdapter.ps1'
 if(-not $otaNoBusiness -and $null -ne $tbEntry){
  $tbConfig=$tbEntry.Value
  try {
@@ -134,6 +136,14 @@ if(-not $otaNoBusiness -and $null -ne $tbEntry){
    }
    $node=$env:SIG_ACTIVA_TB7000_NODE
    if(-not (Test-Path -LiteralPath $node -PathType Leaf) -or [IO.Path]::GetFileName($node) -ine 'node.exe'){throw 'Installed Node is not available'}
+   # The tested managed TB7000 overlay applies only to this exact approved
+   # native November 2026 adapter and provisioned private input source.
+   # TB2000 and unrecognized configured adapters retain the legacy gate.
+   $tbManaged7000=(Test-Path -LiteralPath $managedTb -PathType Leaf) -and
+      [string]$tbConfig.adapterSha256 -ceq '23e1ac65fd5434f99945021d0e2accc2e5bef0fc2ed58a09b5c40165025b1ce7' -and
+      $env:SIG_ACTIVA_TB7000_GHOPO_ROOT -and
+      (Test-Path -LiteralPath $env:SIG_ACTIVA_TB7000_GHOPO_ROOT -PathType Container)
+   if(-not $tbManaged7000){Write-AgentWarning 'Managed TB7000 prerequisites not available; legacy TB readiness retained.'}
    $tbCompactCapable=$true
  } else { throw 'Production TB requires the local workbook engine.' }
  } catch {
@@ -341,6 +351,8 @@ try{
   $sharedLease=$null
   $sharedPython=$null
   $priorSharedEnv=@{}
+  $tbManagedClaim=$false
+  $nextTbCompany=''
   try{
    $handoff=$null
    # Device-authenticated OTA runs before SAP readiness and before this worker takes any work.
@@ -389,6 +401,10 @@ try{
    }
    if(Test-OtaReplacementStop){break}
    $nextKind=if($ping.PSObject.Properties['nextKind']){[string]$ping.nextKind}else{''}
+   if($nextKind -ceq 'COST_TB_EXTRACT' -and $ping.PSObject.Properties['nextTbCompanyCode']){
+    $nextTbCompany=[string]$ping.nextTbCompanyCode
+   }
+   $tbManagedClaim=$tbManaged7000 -and $nextKind -ceq 'COST_TB_EXTRACT' -and $nextTbCompany -ceq '7000'
    $stayEnabled=$uri.AbsoluteUri -ceq 'https://sigactiva.vercel.app/' -and $TokenFile -and -not $PreviewBypassFile -and $requiresSap -and (Test-StayOnlinePreference $agentRuntimeRoot)
    if($stayEnabled -ne $stayWasEnabled){$stayLastAttempt=$stayClock.Elapsed.TotalSeconds;$stayWasEnabled=$stayEnabled}
    if(-not $stayEnabled){$script:stayOnlineState='OFF'}
@@ -409,9 +425,9 @@ try{
     }
    }elseif($probeState -eq 'READY' -and $nextKind -cin @('HPP_EXTRACT','COST_TB_EXTRACT')){
     $opened=$false
-    if($nextKind -ceq 'COST_TB_EXTRACT'){
+    if($nextKind -ceq 'COST_TB_EXTRACT' -and -not $tbManagedClaim){
      if(-not (Test-LegacyTbReady)){$state='SAP_BLOCKED'}else{$state='READY'}
-    }elseif($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter'){
+    }elseif($tbManagedClaim -or ($null -ne $hpp -and $hpp.Value.mode -eq 'LocalAdapter')){
      try{
       $sharedPython=Get-SharedSapPython
       $sharedLease=Start-SharedSapLease -PythonExe $sharedPython -ProfilePath (Resolve-Path -LiteralPath $SapProfilePath).Path -BrokerPath (Join-Path $PSScriptRoot 'settlement\shared_sap_lease.py')
@@ -426,7 +442,9 @@ try{
      }catch{$state='SAP_BLOCKED'}
     }
     if($state -eq 'READY'){
-     $poll=Send-Request @{action='poll';expectedKind=$nextKind;actualCompanyCodes=$actualCompanyCodes}
+     $pollRequest=@{action='poll';expectedKind=$nextKind;actualCompanyCodes=$actualCompanyCodes}
+     if($nextKind -ceq 'COST_TB_EXTRACT' -and $nextTbCompany -cin @('2000','7000')){$pollRequest.expectedTbCompanyCode=$nextTbCompany}
+     $poll=Send-Request $pollRequest
      $job=$poll.job
     }else{$null=Heartbeat $state}
    }elseif($stayEnabled -and $probeState -eq 'READY' -and
@@ -470,8 +488,12 @@ try{
       $tb=$job.parameters
       $plan=$tb.PSObject.Properties['compactPlan']
       $revision=if($null -ne $plan){$plan.Value.PSObject.Properties['workbookRevision']}else{$null}
-      if($null -eq $revision -and ($null -ne $sharedLease -or -not (Test-LegacyTbReady))){
-       $state='SAP_BLOCKED';throw 'SAP_DEFER'
+      if($null -eq $revision){
+       if($tbManagedClaim){
+        if([string]$tb.companyCode -cne '7000' -or -not (Test-SharedSapLease $sharedLease)){$state='SAP_BLOCKED';throw 'SAP_DEFER'}
+       }elseif($null -ne $sharedLease -or -not (Test-LegacyTbReady)){
+        $state='SAP_BLOCKED';throw 'SAP_DEFER'
+       }
       }
       if($tbCompanyCodes -cnotcontains [string]$tb.companyCode -or [int]$tb.fiscalYear -ne 2026 -or [int]$tb.fiscalPeriod -ne 11){throw 'INVALID_OUTPUT'}
       $tbScope=@{companyCode=[string]$tb.companyCode;fiscalYear=[int]$tb.fiscalYear;fiscalPeriod=[int]$tb.fiscalPeriod}
@@ -490,13 +512,23 @@ try{
       $tbScope | ConvertTo-Json -Compress | Set-Content -LiteralPath $requestPath -Encoding UTF8
       $tbArgs=@('-NoProfile','-NonInteractive','-File',('"'+$tba+'"'),'-RequestPath',('"'+$requestPath+'"'),'-WorkbookPath',('"'+$out+'"'),'-SapProfilePath',('"'+(Resolve-Path -LiteralPath $SapProfilePath).Path+'"'))
       $exe=if($PSVersionTable.PSEdition -eq 'Core'){'pwsh.exe'}else{'powershell.exe'}
-      $tbProcess=Start-Process -FilePath (Join-Path $PSHOME $exe) -ArgumentList $tbArgs -PassThru -WindowStyle Hidden
+      if($tbManagedClaim){
+       $tbArgs=@('-NoProfile','-NonInteractive','-File',('"'+$managedTb+'"'),'-RequestPath',('"'+$requestPath+'"'),'-WorkbookPath',('"'+$out+'"'),'-SapProfilePath',('"'+(Resolve-Path -LiteralPath $SapProfilePath).Path+'"'),'-OriginalAdapterPath',('"'+$tba+'"'))
+       $priorTbParallel=$env:SIG_ACTIVA_TB_PARALLEL_PYTHON
+       try{
+        $env:SIG_ACTIVA_TB_PARALLEL_PYTHON=$sharedPython
+        $tbProcess=Start-Process -FilePath (Join-Path $PSHOME $exe) -ArgumentList $tbArgs -PassThru -WindowStyle Hidden
+       }finally{$env:SIG_ACTIVA_TB_PARALLEL_PYTHON=$priorTbParallel}
+      }else{
+       $tbProcess=Start-Process -FilePath (Join-Path $PSHOME $exe) -ArgumentList $tbArgs -PassThru -WindowStyle Hidden
+      }
       try{
        $deadline=[Diagnostics.Stopwatch]::StartNew()
        while(-not $tbProcess.WaitForExit(12000)){
         if($deadline.Elapsed.TotalMinutes -ge 23){throw 'SCRIPT_TIMEOUT'}
         try{$null=Heartbeat 'RUNNING'}catch{Write-Status 'DISCONNECTED'}
        }
+       if($tbManagedClaim -and $tbProcess.ExitCode -eq 75){$state='SAP_BLOCKED';throw 'SAP_DEFER'}
        if($tbProcess.ExitCode -ne 0){throw 'SCRIPT_FAILED'}
       } finally {
        if(-not $tbProcess.HasExited){try{$tbProcess.Kill($true);$null=$tbProcess.WaitForExit(10000)}catch{}}

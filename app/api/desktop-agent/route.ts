@@ -11,7 +11,7 @@ import {actualConfig,actualDesktopHistory,actualDesktopState} from '@/lib/settle
 import { claimTb, handleTbAgent, tbHistory, tbRevisionEnabled, tbState } from '@/lib/cost-structure/agent/tb-queue';
 import { TB_EXTRACT_KIND } from '@/lib/cost-structure/agent/tb-protocol';
 import { advertisedProductionTbCompanies, productionTbArchiveConfig } from '@/lib/cost-structure/agent/tb-production-release';
-import { desktopQueueDecision, canClaimRevisionOnly } from '@/lib/cost-structure/agent/tb-queue-order';
+import { desktopQueueDecision, canClaimRevisionOnly, expectedTbCompanyMatches } from '@/lib/cost-structure/agent/tb-queue-order';
 import {scopeSettlementDevice} from '@/lib/settlement/actual-device-policy';
 import {hasActiveSapLogin,recordSapLoginHeartbeat} from '@/lib/desktop-agent/sap-login-server';
 import { normalHeartbeatOta } from '@/lib/desktop-agent/ota-prod-disabled-bindings';
@@ -74,7 +74,8 @@ export async function POST(req:NextRequest){
     const tbQueue=tb?await tbState(tx,id,tbCapable,tbRevisionCapable,false,tbCompanies):null;
     const hppRunning=tb?(await tx.hppSyncJob.count({where:{deviceId:id,status:'RUNNING',leaseUntil:{gt:now}}}))>0:false;
     const loginPending=await recordSapLoginHeartbeat(tx,id,b.state,b.sapLoginCapable);
-    return {ok:true,deviceId:id,...desktopQueueDecision({hpp:{oldest:hpp?.createdAt,active:hppRunning},settlement:actual,tb:tbQueue,tbCapable}),...(tbRevisionCapable&&tbQueue?.revisionQueued?{hasRevision:true}:{}),...(loginPending?{hasSapLoginCommand:true}:{})};
+    const decision=desktopQueueDecision({hpp:{oldest:hpp?.createdAt,active:hppRunning},settlement:actual,tb:tbQueue,tbCapable});
+    return {ok:true,deviceId:id,...decision,...(decision.nextKind===TB_EXTRACT_KIND&&tbQueue?.oldestCompany?{nextTbCompanyCode:tbQueue.oldestCompany}:{}),...(tbRevisionCapable&&tbQueue?.revisionQueued?{hasRevision:true}:{}),...(loginPending?{hasSapLoginCommand:true}:{})};
    });
    const ota=b.otaProtocol===1&&(b.state==='READY'||b.state==='WAITING_LOGIN')
      ?await normalHeartbeatOta(req,id):null;
@@ -103,7 +104,8 @@ export async function POST(req:NextRequest){
     const pick=desktopQueueDecision({hpp:{oldest:job?.createdAt},settlement:actual,tb:tbQueue,tbCapable});
     if(b.expectedKind!==undefined&&b.expectedKind!==pick.nextKind)return {job:null};
     if(pick.nextKind===TB_EXTRACT_KIND){
-      const candidate=await claimTb(tx,id,true,tbRevisionCapable,false,tbCompanies);
+      if(!expectedTbCompanyMatches(b.expectedTbCompanyCode,tbQueue?.oldestCompany))return {job:null};
+      const candidate=await claimTb(tx,id,true,tbRevisionCapable,false,tbCompanies,b.expectedTbCompanyCode as string|undefined);
       if(candidate)await tx.desktopAgentDevice.update({where:{id},data:{runtimeState:'RUNNING'}});
       return {job:candidate};
     }

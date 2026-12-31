@@ -21,6 +21,7 @@ PATHS={'Run-DesktopAgent.ps1','Run-SettlementActual.ps1',
        'settlement/settlement_actual_adapter.py','settlement/settlement_test_adapter.py',
        'settlement/settlement_koc4_parallel.py'}
 SHARED_PATHS=set(json.loads(pathlib.Path(__file__).with_name('shared-session-files.json').read_text(encoding='utf8')))
+LEGACY_SHARED_PATHS=set(json.loads(pathlib.Path(__file__).with_name('shared-session-legacy-files.json').read_text(encoding='utf8')))
 MAX=8*1024*1024
 HEX=re.compile(r'^[a-f0-9]{64}$')
 GIT=re.compile(r'^[a-f0-9]{40}$')
@@ -66,10 +67,10 @@ def verify_candidate(run, artifact, current_build_sha, archive):
         receipt=json.loads(outer.read('candidate.json'))
         payload=outer.read('package.zip')
     require(receipt.get('schema')==1 and receipt.get('sourceCommit')==current_build_sha
-            and receipt.get('repository')==REPO and receipt.get('layout') in ('settlement-v2','hpp-settlement-v3')
+            and receipt.get('repository')==REPO and receipt.get('layout') in ('settlement-v2','hpp-settlement-v3','shared-session-v3')
             and receipt.get('requiresPublisher') is True and receipt.get('packageBytes')==len(payload)
             and receipt.get('packageSha256')==sha(payload),'OTA_CANDIDATE_RECEIPT')
-    allowed=PATHS if receipt.get('layout')=='settlement-v2' else SHARED_PATHS
+    allowed={'settlement-v2':PATHS,'hpp-settlement-v3':LEGACY_SHARED_PATHS,'shared-session-v3':SHARED_PATHS}[receipt['layout']]
     files=receipt.get('files') or []
     require(len(files)==len(allowed) and {r.get('path') for r in files}==allowed,'OTA_CANDIDATE_PATHS')
     by_path={r['path']:r for r in files}

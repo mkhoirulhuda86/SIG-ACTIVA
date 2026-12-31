@@ -35,6 +35,8 @@ def main():
     "engines/tb/live/adib/tb_processor.ps1","engines/tb/live/adib/TB_TEMPLATE_2000.xlsx",
     "engines/tb/live/adib/tb2000-input-hashes.json","runtime/python/python.exe","runtime/node/node.exe","prerequisites/pwsh/pwsh.exe","engines/tb/templates/template.xlsx","engines/tb/collector/collector.json","engines/tb/collector/modules.json"]:
     fixture(n)
+   for n in ("GHOPO.py","SAP_GHOPO.vbs","GHOPO_WINDOWS_SAVE.py","Close-GHOPO-TempExcel.ps1","Close-GHOPO-TempExcel.vbs","Template_GHOPO.xlsx"):
+    fixture("engines/tb/live/ghopo/"+n)
    run(PS,"-NoProfile","-File",BASE/"ota"/"Build-MainOtaCandidate.ps1","-SourceCommit",COMMIT,"-OutputParent",tmp)
    source=tmp/"desktop-agent-candidate"/"package.zip"
    data=source.read_bytes(); seed=fixture("ota-bootstrap/package.zip",data)
@@ -55,7 +57,7 @@ def main():
    env=dict(NodeExe=path("runtime/node/node.exe"),SIG_ACTIVA_TB_SAP_LIVE_MANIFEST=path("engines/tb/live/live-manifest.json"),
     SIG_ACTIVA_TB2000_ADIB_ROOT=path("engines/tb/live/adib"),SIG_ACTIVA_TB2000_PYTHON=path("runtime/python/python.exe"),
     SIG_ACTIVA_TB2000_PYTHON_SHA256=sha((inputs/"runtime/python/python.exe").read_bytes()),
-    SIG_ACTIVA_TB7000_DMO_APPROVAL=path("approved-data/dmo.json"),SIG_ACTIVA_TB7000_DMO_APPROVAL_SHA256="1"*64)
+    SIG_ACTIVA_TB7000_DMO_APPROVAL=path("approved-data/dmo.json"),SIG_ACTIVA_TB7000_DMO_APPROVAL_SHA256="1"*64,SIG_ACTIVA_TB7000_GHOPO_ROOT=path("engines/tb/live/ghopo"))
    env["SIG_ACTIVA_TB7000_PYTHON"]=env["SIG_ACTIVA_TB2000_PYTHON"]
    for key,rel in (("SIG_ACTIVA_TB7000_R1_TEMPLATE","engines/tb/templates/template.xlsx"),("SIG_ACTIVA_TB7000_COLLECTOR_MANIFEST","engines/tb/collector/collector.json"),("SIG_ACTIVA_TB7000_MODULE_MANIFEST","engines/tb/collector/modules.json")):
     env[key]=path(rel);env[key+"_SHA256"]=sha((inputs/rel).read_bytes())

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { desktopQueueDecision, canClaimRevisionOnly } from './tb-queue-order';
+import { desktopQueueDecision, canClaimRevisionOnly, expectedTbCompanyMatches } from './tb-queue-order';
 
 const early=new Date(1000), late=new Date(2000);
 test('the three jobs share one oldest-first queue and existing ties remain stable',()=>{
@@ -23,4 +23,15 @@ test('revision-only poll requires capability and cannot share the active device 
   for(const active of ['hppActive','settlementActive','tbActive']){
     assert.equal(canClaimRevisionOnly({capable:true,[active]:true}),false);
   }
+});
+
+test('TB expected company is optional for legacy clients and rejects a mixed-company queue race',()=>{
+  assert.equal(expectedTbCompanyMatches(undefined,'2000'),true);
+  assert.equal(expectedTbCompanyMatches(undefined,'7000'),true);
+  assert.equal(expectedTbCompanyMatches('7000','7000'),true);
+  assert.equal(expectedTbCompanyMatches('2000','2000'),true);
+  assert.equal(expectedTbCompanyMatches('7000','2000'),false);
+  assert.equal(expectedTbCompanyMatches('2000','7000'),false);
+  assert.equal(expectedTbCompanyMatches('7000',null),false);
+  assert.equal(expectedTbCompanyMatches('3000','3000'),false);
 });

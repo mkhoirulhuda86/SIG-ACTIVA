@@ -117,6 +117,8 @@ function Test-DesktopAgentOtaPackage {
           $shared=@(Get-Content -LiteralPath $sharedPath -Raw|ConvertFrom-Json)
           if($shared.Count -lt 10 -or @($shared|Select-Object -Unique).Count -ne $shared.Count){throw 'OTA_SHARED_LAYOUT'}
         }
+        $priorShared=@(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'shared-session-legacy-files.json') -Raw|ConvertFrom-Json)
+        if($priorShared.Count -ne 20 -or $shared.Count -ne 26 -or @($priorShared|Select-Object -Unique).Count -ne 20 -or @($priorShared|Where-Object {$_ -cnotin $shared}).Count){throw 'OTA_SHARED_LAYOUT'}
         $allow=@($legacyAllow+$shared|Select-Object -Unique)
 
         $declared=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
@@ -135,7 +137,9 @@ function Test-DesktopAgentOtaPackage {
             $declared.Add($name,@{hash=$hash;bytes=$bytes})
         }
         if(@($declared.Keys | Where-Object {$_ -cnotin $legacyAllow}).Count -gt 0){
-          if($declared.Count -ne $shared.Count -or @($shared | Where-Object {-not $declared.ContainsKey($_)}).Count -gt 0){throw 'OTA_SHARED_LAYOUT_INCOMPLETE'}
+          $fullMatch=$declared.Count -eq $shared.Count -and -not @($shared|Where-Object {-not $declared.ContainsKey($_)}).Count
+          $legacyMatch=$declared.Count -eq $priorShared.Count -and -not @($priorShared|Where-Object {-not $declared.ContainsKey($_)}).Count
+          if(-not ($fullMatch -or $legacyMatch)){throw 'OTA_SHARED_LAYOUT_INCOMPLETE'}
         }
     } finally { $doc.Dispose() }
     if($null -ne $permanent -and @('Run-DesktopAgent.ps1','Run-SettlementActual.ps1','settlement/settlement_actual_adapter.py','settlement/settlement_test_adapter.py','settlement/settlement_koc4_parallel.py'|Where-Object {-not $declared.ContainsKey($_)}).Count -gt 0){throw 'PERMANENT_SEED_INCOMPLETE'}

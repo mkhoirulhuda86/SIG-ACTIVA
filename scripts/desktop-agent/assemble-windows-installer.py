@@ -21,7 +21,7 @@ LOCK_GROUPS={
  "tb2000Pins":("engines/tb/live/adib/","tb2000-input-hashes.json"),
 }
 REQUIRED_CONFIG={"catalog","sapProfile","configFiles","schemaVersion","environment"}
-REQUIRED_ENV={"NodeExe","SIG_ACTIVA_TB_SAP_LIVE_MANIFEST","SIG_ACTIVA_TB2000_ADIB_ROOT","SIG_ACTIVA_TB2000_PYTHON","SIG_ACTIVA_TB2000_PYTHON_SHA256","SIG_ACTIVA_TB7000_DMO_APPROVAL","SIG_ACTIVA_TB7000_DMO_APPROVAL_SHA256","SIG_ACTIVA_TB7000_PYTHON","SIG_ACTIVA_TB7000_R1_TEMPLATE","SIG_ACTIVA_TB7000_R1_TEMPLATE_SHA256","SIG_ACTIVA_TB7000_COLLECTOR_MANIFEST","SIG_ACTIVA_TB7000_COLLECTOR_MANIFEST_SHA256","SIG_ACTIVA_TB7000_MODULE_MANIFEST","SIG_ACTIVA_TB7000_MODULE_MANIFEST_SHA256"}
+REQUIRED_ENV={"NodeExe","SIG_ACTIVA_TB_SAP_LIVE_MANIFEST","SIG_ACTIVA_TB2000_ADIB_ROOT","SIG_ACTIVA_TB2000_PYTHON","SIG_ACTIVA_TB2000_PYTHON_SHA256","SIG_ACTIVA_TB7000_DMO_APPROVAL","SIG_ACTIVA_TB7000_DMO_APPROVAL_SHA256","SIG_ACTIVA_TB7000_PYTHON","SIG_ACTIVA_TB7000_R1_TEMPLATE","SIG_ACTIVA_TB7000_R1_TEMPLATE_SHA256","SIG_ACTIVA_TB7000_COLLECTOR_MANIFEST","SIG_ACTIVA_TB7000_COLLECTOR_MANIFEST_SHA256","SIG_ACTIVA_TB7000_MODULE_MANIFEST","SIG_ACTIVA_TB7000_MODULE_MANIFEST_SHA256","SIG_ACTIVA_TB7000_GHOPO_ROOT"}
 STEM_DENY={"con","aux","nul","prn",*(f"com{i}" for i in range(10)),*(f"lpt{i}" for i in range(10))}
 FORBIDDEN=re.compile(r"(^\.env|^device-token|^sap-profile|^pause-agent|^status\.json$|^ota-profile|^ota-activation|^current\.json$|^credentials?\.(json|txt|xml)$|^secrets?\.(json|txt|xml)$|^passwords?\.(json|txt|xml)$|\.dpapi$|\.pfx$|\.p12$|\.pem$|\.key$|\.private\.|\.log$)",re.I)
 BOOTSTRAP_NAME="PowerShell-7.7.1-win-x64.zip"
@@ -48,7 +48,7 @@ def shell(command,cwd=None,data=None):
 def source_tree(repo,commit):
  raw=shell(["git","ls-tree","-rz","--name-only",commit,BASE],repo).decode()
  names=[p[len(BASE):] for p in raw.split("\0") if p.startswith(BASE)]
- required=set(BASE_FILES)|SEED_FILES|{'ota/shared-session-files.json'}
+ required=set(BASE_FILES)|SEED_FILES|{'ota/shared-session-files.json','ota/shared-session-legacy-files.json'}
  required.update(n for n in names if n.startswith("settlement/settlement_") and n.endswith(".py"))
  required.update(n for n in names if n.startswith("ota/") and not n.endswith((".test.mjs",".test.ps1")) and (n.endswith(".ps1") or n.endswith(".mjs")) and not n.split("/")[-1].startswith(("Build-","Prepare-","Test-","Add-")))
  if "ota/Start-DesktopAgentOtaHost.ps1" not in required: raise ValueError("shared OTA runtime is missing")
@@ -101,6 +101,9 @@ def config(raw,artifacts):
  if pathlib.PurePosixPath(ref(settling["koc4Script"])).name!="Settlement_Uji_KOC4.vbs": raise ValueError("approved KOC4 extractor required")
  if settling["sapProfile"] != marker+"\\sap-profile.production.json": raise ValueError("invalid fresh profile location")
  if not any(n.startswith(ref(c["environment"]["SIG_ACTIVA_TB2000_ADIB_ROOT"])+"/") for n in artifacts): raise ValueError("missing approved TB2000 inputs")
+ ghopo_root=ref(c["environment"]["SIG_ACTIVA_TB7000_GHOPO_ROOT"])
+ for filename in ("GHOPO.py","SAP_GHOPO.vbs","GHOPO_WINDOWS_SAVE.py","Close-GHOPO-TempExcel.ps1","Close-GHOPO-TempExcel.vbs","Template_GHOPO.xlsx"):
+  if ghopo_root+"/"+filename not in artifacts: raise ValueError("missing approved GHoPO input: "+filename)
  if not re.fullmatch(r"[a-f0-9]{64}",c["environment"]["SIG_ACTIVA_TB7000_DMO_APPROVAL_SHA256"]): raise ValueError("centrally approved DMO hash missing")
  # DMO is business data; this reference must point to a centrally managed local file,
  # never ship the prices in the installer.
