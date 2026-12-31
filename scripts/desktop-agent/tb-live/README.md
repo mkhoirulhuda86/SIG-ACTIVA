@@ -31,10 +31,13 @@ business validations and pins. The existing adapter rechecks the final output
 as ordinary macro-free XLSX. A different installed baseline requires review,
 not a permissive patch or auto-approval.
 
-TB2000: CC native exports and the exact original Adib M1 Financial Statement
-runtime (after the installed Excel ownership/isolation transform) are bound to
-the reserved session. TB7000: the worker-reserved primary session and one verified additional SAP
-session share a dynamic queue. M1 (S_PL0) and M2 (S_ALR) begin together. The
+TB2000: the same shared queue uses a leased primary and one verified secondary.
+M1 (S_PL0) and ADUM (S_ALR) begin concurrently; the first available lane takes
+PASAR, then DRV. The original Adib processor/template, fiscal and CC source
+validation, and normalization are unchanged. A free owned secondary closes
+immediately; a successful primary returns home for lease release. TB7000:
+the worker-reserved primary session and one verified additional SAP session
+share the same dynamic queue. M1 (S_PL0) and M2 (S_ALR) begin together. The
 first available session immediately begins FBL3N days 01ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“15; the other takes
 days 16ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“30. After its FBL3N work, either free lane takes the next pending
 CKM3N/Clinker or COOIS/KOB1 work. Each additional session closes when there
@@ -103,6 +106,26 @@ Live accounting extraction, golden result parity and actual native HWND dialog
 ownership are still release gates. No real SAP extraction, job submission,
 database update, posting or OTA promotion is implied by these tests.
 
-TB 7000 M1 creates its own blank XLSX in the job evidence directory. The child binds that exact workbook file moniker and matching Excel HWND, waits up to 20 seconds for readiness, snapshots existing Excel process IDs, native worksheet handles and hashed workbook identities, then uses the Windows native Excel worksheet object model to capture only a uniquely new unsaved SAP report in a new window with a new identity. SAP may reuse an already-running empty Excel process. Existing workbooks are never captured or closed; inaccessible existing Excel instances are excluded. It performs a single bulk Value2 copy into a new workbook and runs the pinned fiscal validator before closing the identified SAP report. The existing parent owns and closes only its own blank workbook; no manual template opening or general active-Excel lookup is needed. TB 2000 keeps its independently isolated Adib capture path.
+TB 7000 M1 creates its own blank XLSX in the job evidence directory. The child binds that exact workbook file moniker and matching Excel HWND, waits up to 20 seconds for readiness, snapshots existing Excel process IDs, native worksheet handles and hashed workbook identities, then uses the Windows native Excel worksheet object model to capture only a uniquely new unsaved SAP report in a new window with a new identity. SAP may reuse an already-running empty Excel process. Existing workbooks are never captured or closed; inaccessible existing Excel instances are excluded. It performs a single bulk Value2 copy into a new workbook and runs the pinned fiscal validator before closing the identified SAP report. The existing parent owns and closes only its own blank workbook; no manual template opening or general active-Excel lookup is needed. TB 2000 uses the same Native Excel capture with its pinned Adib S_PL0 selectors.
+The snapshot uses indexed COM enumeration, recording old workbook identities
+and native handles. An EXCEL7 placeholder with no workbook Parent is recorded
+separately and is never closed; only a uniquely new unsaved report window that
+passes the fiscal validator and unchanged native identity check can be closed.
 
 At the end of each FBL split lane, the same signed native Excel helper scans all three exact completed export filenames up to four times for delayed Office opens. It closes only saved exact XML workbooks with matching DONE/save-ready markers; unsaved edits and other workbooks remain untouched. The file on disk is not altered.
+
+
+### TB 2000 November 2026 acceptance (31 December 2026)
+
+Read-only SAP pilot from a reserved primary, with a verified job-owned
+secondary: all four inputs completed, native M1 capture validated and closed
+the exact Excel report, the secondary released at 34.796 seconds, primary
+completed at 41.218 seconds; full Adib workbook completed in 62.693 seconds.
+The seven-sheet workbook passed the original output and source validation;
+all seven sheets matched the recovered first-pilot workbook in cached values
+and formula representation. Against the earlier November baseline, all 510
+existing TB GLs matched; the fresh SAP extraction included one additional GL.
+The three CC groups matched all 196 prior GL rows, and the six non-TB sheets
+matched the baseline cached values. No production upload or posting was made.
+The 7000 accounting rules and existing extraction task set are unchanged;
+7000 regression tests must still pass before release.

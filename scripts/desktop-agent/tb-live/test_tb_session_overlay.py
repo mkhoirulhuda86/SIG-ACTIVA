@@ -404,5 +404,43 @@ class VbsBindingTests(unittest.TestCase):
             self.assertIn("TB_FAKE_SAP_BINDING_PASS",result.stdout)
 
 
+
+class Tb2000ParallelTests(unittest.TestCase):
+    def test_fixed_scope_dynamic_queue(self):
+        self.assertEqual(PAR.TASKS_2000,("M1","ADUM","PSR","DRV"))
+        body=(ROOT/"TbParallelCollector.py").read_text("utf-8")
+        self.assertIn('release,TASKS_2000)',body)
+        self.assertIn('("2000",2026,11)',body)
+        self.assertIn('TB2000_SOURCE_SET',body)
+
+    def test_single_cc_scope_transform_rejects_unknown(self):
+        before='If WScript.Arguments.Count<>3 Then WScript.Quit 13\noutcome=0\nold sequential block\nIf Not Home() Then'
+        result=M.patch_2000_single_cc(before)
+        self.assertIn('WScript.Arguments.Count<>4',result)
+        for k,group in (("ADUM","SI2000_ADM"),("PSR","SI2000_PSR"),("DRV","SI2000_DRV")):
+            self.assertIn(f'Case "{k}": If Not Pull("{group}"',result)
+        self.assertIn('Case Else: WScript.Quit 13',result)
+        self.assertNotIn("old sequential block",result)
+
+    def test_routing_both_actual_companies_not_revision(self):
+        worker=(ROOT.parent/"Run-DesktopAgent.ps1").read_text("utf-8")
+        predicate=next(line for line in worker.splitlines() if "$tbManagedClaim=$nextKind" in line)
+        self.assertIn("$nextTbCompany -ceq '2000'",predicate)
+        self.assertIn("$nextTbCompany -ceq '7000'",predicate)
+        self.assertIn("-not $nextTbIsRevision",predicate)
+        self.assertIn("[string]$tb.companyCode -cne $nextTbCompany",worker)
+        self.assertIn("Test-SharedSapLease $sharedLease",worker)
+
+    def test_new_excel_placeholder_is_not_an_owned_book(self):
+        text=(ROOT/"Capture-Tb7000Excel.ps1").read_text("utf-8")
+        self.assertIn("$null -eq $parent -and [TbExcelNative]::Pid($h) -eq $p",text)
+        self.assertIn("$unboundHandles.Add($h)",text)
+        self.assertIn("$prior -notin @([TbExcelNative]::Sheets())",text)
+        self.assertIn("TB_EXCEL_EXISTING_BOOK_CHANGED",text)
+        self.assertIn("$confirmed.Close($false)",text)
+        self.assertNotIn("$priorBook.Close",text)
+        self.assertIn("RAW_FISCAL_VALIDATED",text)
+
+
 if __name__=="__main__":
     unittest.main(verbosity=2)
