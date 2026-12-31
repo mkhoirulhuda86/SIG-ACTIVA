@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { desktopQueueDecision, canClaimRevisionOnly, expectedTbCompanyMatches } from './tb-queue-order';
+import { desktopQueueDecision, canClaimRevisionOnly, expectedTbCompanyMatches, expectedTbRevisionMatches } from './tb-queue-order';
 
 const early=new Date(1000), late=new Date(2000);
 test('the three jobs share one oldest-first queue and existing ties remain stable',()=>{
@@ -34,4 +34,14 @@ test('TB expected company is optional for legacy clients and rejects a mixed-com
   assert.equal(expectedTbCompanyMatches('2000','7000'),false);
   assert.equal(expectedTbCompanyMatches('7000',null),false);
   assert.equal(expectedTbCompanyMatches('3000','3000'),false);
+});
+
+test('revision opt-in rejects a race to a live TB row and leaves legacy clients unchanged',()=>{
+  assert.equal(expectedTbRevisionMatches(undefined,true),true);
+  assert.equal(expectedTbRevisionMatches(undefined,false),true);
+  assert.equal(expectedTbRevisionMatches(true,true),true);
+  assert.equal(expectedTbRevisionMatches(false,false),true);
+  assert.equal(expectedTbRevisionMatches(true,false),false);
+  assert.equal(expectedTbRevisionMatches(false,true),false);
+  assert.equal(expectedTbRevisionMatches('true',true),false);
 });

@@ -527,6 +527,15 @@ def json_bytes(value):
     return json.dumps(value, separators=(",", ":"), ensure_ascii=True).encode("ascii")
 
 
+def verify_ghopo_root(env):
+    require(bool(env.get("SIG_ACTIVA_TB7000_GHOPO_ROOT")), "TB7000_GHOPO_CONFIG_MISSING")
+    ghopo = ordinary_path(Path(env["SIG_ACTIVA_TB7000_GHOPO_ROOT"]), directory=True)
+    for name, pin in GHOPO_PINS.items():
+        # Verify the template by digest in place; do not copy it.
+        read_pinned(ghopo / name, pin, 25_000_000)
+    return ghopo
+
+
 def stage(company, adapter_path, out, env):
     require(company in ("2000", "7000"), "TB_COMPANY")
     original = read_pinned(adapter_path, ORIGINAL_ADAPTER)
@@ -577,11 +586,7 @@ def stage(company, adapter_path, out, env):
             staged[name] = encode(patch_export(code_text(staged[name]), name == "Export-Tb7000CcNative.vbs"))
         name = "Gate-Tb7000CoalSession.vbs"
         staged[name] = encode(patch_coal_gate(code_text(staged[name])))
-        require(bool(env.get("SIG_ACTIVA_TB7000_GHOPO_ROOT")), "TB7000_GHOPO_CONFIG_MISSING")
-        ghopo = ordinary_path(Path(env["SIG_ACTIVA_TB7000_GHOPO_ROOT"]), directory=True)
-        for name, pin in GHOPO_PINS.items():
-            # Verify the template by digest in place; do not copy it.
-            read_pinned(ghopo / name, pin, 25_000_000)
+        ghopo = verify_ghopo_root(env)
         staged["SAP_GHOPO-session-bound.vbs"] = patch_ghopo_vbs(read_pinned(ghopo / "SAP_GHOPO.vbs", GHOPO_PINS["SAP_GHOPO.vbs"]))
         staged["GHOPO_WINDOWS_SAVE-session-bound.py"] = patch_ghopo_save(read_pinned(ghopo / "GHOPO_WINDOWS_SAVE.py", GHOPO_PINS["GHOPO_WINDOWS_SAVE.py"]))
         staged["Save-Tb7000Fbl3nWindows.py"] = patch_fbl_save(staged["Save-Tb7000Fbl3nWindows.py"])
@@ -626,6 +631,14 @@ def stage(company, adapter_path, out, env):
 
 
 def main():
+    if sys.argv[1:] == ["--check-ghopo"]:
+        try:
+            verify_ghopo_root(os.environ)
+        except (ValueError, OSError, KeyError, TypeError):
+            print("TB7000_GHOPO_REJECTED", file=sys.stderr)
+            return 1
+        print("TB7000_GHOPO_READY")
+        return 0
     parser = argparse.ArgumentParser()
     parser.add_argument("company", choices=("2000", "7000"))
     parser.add_argument("adapter", type=Path)

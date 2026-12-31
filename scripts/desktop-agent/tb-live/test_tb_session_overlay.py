@@ -108,6 +108,29 @@ class ParallelTests(unittest.TestCase):
         self.assertIn("No workbook was submitted",actual)
 
 class OverlayTests(unittest.TestCase):
+    def test_ghopo_startup_uses_all_six_stage_pins(self):
+        from unittest.mock import patch
+        self.assertEqual(len(M.GHOPO_PINS), 6)
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder).resolve()
+            pins={name:hashlib.sha256(name.encode()).hexdigest() for name in M.GHOPO_PINS}
+            env={"SIG_ACTIVA_TB7000_GHOPO_ROOT":str(root)}
+            with patch.object(M,"GHOPO_PINS",pins):
+                with self.assertRaises(ValueError):
+                    M.verify_ghopo_root({})
+                for name in pins:
+                    (root/name).write_bytes(name.encode())
+                self.assertEqual(M.verify_ghopo_root(env),root)
+                for name in pins:
+                    (root/name).write_bytes(b"bad")
+                    with self.assertRaises(ValueError):
+                        M.verify_ghopo_root(env)
+                    (root/name).write_bytes(name.encode())
+                absent=next(iter(pins))
+                (root/absent).unlink()
+                with self.assertRaises((ValueError,OSError)):
+                    M.verify_ghopo_root(env)
+
     @unittest.skipUnless(os.name == "nt", "Windows PowerShell scope test")
     def test_m1_reused_excel_pid_requires_new_window_and_identity(self):
         path = ROOT/"Capture-Tb7000Excel.ps1"

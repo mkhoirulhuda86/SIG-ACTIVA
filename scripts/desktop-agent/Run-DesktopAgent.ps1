@@ -128,27 +128,34 @@ if(-not $otaNoBusiness -and $null -ne $tbEntry){
    foreach($k in $installVars.Keys){if($k -notmatch '^SIG_ACTIVA_TB_(SAP_LIVE_MANIFEST)$|^SIG_ACTIVA_TB(?:7000|2000)_[A-Z0-9_]+$'){throw 'Unexpected production TB setting'};[Environment]::SetEnvironmentVariable($k,[string]$installVars[$k],'Process')}
    $engineBody=Join-Path (Split-Path -Parent $engineEntry) 'build-cost-structure-executable.cjs'
    if((Get-FileHash -LiteralPath $engineBody).Hash.ToLowerInvariant() -cne [string]$tbConfig.engineSha256){throw 'Portable Engine 1 digest mismatch'}
-   & $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 7000 3>&1 6>&1 | ForEach-Object {if($_ -is [Management.Automation.WarningRecord]){Write-AgentWarning $_.Message}}
-   $tbCompanyCodes=@('7000')
+   $tbCompanyCodes=@()
+   $exactManagedAdapter=(Test-Path -LiteralPath $managedTb -PathType Leaf) -and
+      [string]$tbConfig.adapterSha256 -ceq '23e1ac65fd5434f99945021d0e2accc2e5bef0fc2ed58a09b5c40165025b1ce7'
+   try{
+    & $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 7000 3>&1 6>&1 | ForEach-Object {if($_ -is [Management.Automation.WarningRecord]){Write-AgentWarning $_.Message}}
+    if($exactManagedAdapter){
+     # The proven original KOB1 runner and managed overlay both require the
+     # same six pinned private GHoPO sources. Verify once before advertising.
+     $check=Join-Path $PSScriptRoot 'tb-live\Prepare-TbSessionOverlay.py'
+     $ghopoStatus=& $env:SIG_ACTIVA_TB7000_PYTHON -I -B $check --check-ghopo 2>$null
+     if($LASTEXITCODE -ne 0 -or "$ghopoStatus".Trim() -cne 'TB7000_GHOPO_READY'){throw 'TB7000_GHOPO_SOURCE_NOT_READY'}
+     $tbManaged7000=$true
+    }
+    $tbCompanyCodes+='7000'
+   }catch{Write-AgentWarning 'TB 7000 approved local inputs not ready; other runners remain available.'}
    if($tbConfig.companyCodes -ccontains '2000') {
     try{& $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 2000 3>&1 6>&1 | ForEach-Object {if($_ -is [Management.Automation.WarningRecord]){Write-AgentWarning $_.Message}};$tbCompanyCodes+='2000'}
-    catch{Write-AgentWarning 'TB 2000 adapter not ready; TB 7000 remains available.'}
+    catch{Write-AgentWarning 'TB 2000 adapter not ready; other runners remain available.'}
    }
+   if(-not $tbCompanyCodes.Count){throw 'No configured TB company is ready'}
    $node=$env:SIG_ACTIVA_TB7000_NODE
    if(-not (Test-Path -LiteralPath $node -PathType Leaf) -or [IO.Path]::GetFileName($node) -ine 'node.exe'){throw 'Installed Node is not available'}
-   # The tested managed TB7000 overlay applies only to this exact approved
-   # native November 2026 adapter and provisioned private input source.
-   # TB2000 and unrecognized configured adapters retain the legacy gate.
-   $tbManaged7000=(Test-Path -LiteralPath $managedTb -PathType Leaf) -and
-      [string]$tbConfig.adapterSha256 -ceq '23e1ac65fd5434f99945021d0e2accc2e5bef0fc2ed58a09b5c40165025b1ce7' -and
-      $env:SIG_ACTIVA_TB7000_GHOPO_ROOT -and
-      (Test-Path -LiteralPath $env:SIG_ACTIVA_TB7000_GHOPO_ROOT -PathType Container)
-   if(-not $tbManaged7000){Write-AgentWarning 'Managed TB7000 prerequisites not available; legacy TB readiness retained.'}
    $tbCompactCapable=$true
  } else { throw 'Production TB requires the local workbook engine.' }
  } catch {
   $tbCapable=$false
   $tbCompactCapable=$false
+  $tbManaged7000=$false
   Write-AgentWarning 'TB adapter not ready; existing HPP and Settlement remain available.'
  }
 }
@@ -353,6 +360,8 @@ try{
   $priorSharedEnv=@{}
   $tbManagedClaim=$false
   $nextTbCompany=''
+  $nextTbRevisionKnown=$false
+  $nextTbIsRevision=$false
   try{
    $handoff=$null
    # Device-authenticated OTA runs before SAP readiness and before this worker takes any work.
@@ -404,7 +413,11 @@ try{
    if($nextKind -ceq 'COST_TB_EXTRACT' -and $ping.PSObject.Properties['nextTbCompanyCode']){
     $nextTbCompany=[string]$ping.nextTbCompanyCode
    }
-   $tbManagedClaim=$tbManaged7000 -and $nextKind -ceq 'COST_TB_EXTRACT' -and $nextTbCompany -ceq '7000'
+   if($nextKind -ceq 'COST_TB_EXTRACT' -and $ping.PSObject.Properties['nextTbIsRevision'] -and $ping.nextTbIsRevision -is [bool]){
+    $nextTbRevisionKnown=$true
+    $nextTbIsRevision=$ping.nextTbIsRevision
+   }
+   $tbManagedClaim=$tbManaged7000 -and $nextKind -ceq 'COST_TB_EXTRACT' -and $nextTbCompany -ceq '7000' -and $nextTbRevisionKnown -and -not $nextTbIsRevision
    $stayEnabled=$uri.AbsoluteUri -ceq 'https://sigactiva.vercel.app/' -and $TokenFile -and -not $PreviewBypassFile -and $requiresSap -and (Test-StayOnlinePreference $agentRuntimeRoot)
    if($stayEnabled -ne $stayWasEnabled){$stayLastAttempt=$stayClock.Elapsed.TotalSeconds;$stayWasEnabled=$stayEnabled}
    if(-not $stayEnabled){$script:stayOnlineState='OFF'}
@@ -423,6 +436,10 @@ try{
      if($afterSettlement -eq 'WAITING_LOGIN'){$script:sapVerificationWait=$false}
      $null=Heartbeat $(if($afterSettlement -eq 'READY' -and $script:sapVerificationWait){'SAP_BLOCKED'}else{$afterSettlement})
     }
+   }elseif($tbCompactCapable -and $nextKind -ceq 'COST_TB_EXTRACT' -and $nextTbIsRevision -and $nextTbCompany -cin @('2000','7000')){
+    # Oldest eligible job is an existing workbook revision, not SAP extraction.
+    $poll=Send-Request @{action='poll';revisionOnly=$true;expectedKind=$nextKind;expectedTbCompanyCode=$nextTbCompany;expectedTbIsRevision=$true;actualCompanyCodes=$actualCompanyCodes}
+    $job=$poll.job
    }elseif($probeState -eq 'READY' -and $nextKind -cin @('HPP_EXTRACT','COST_TB_EXTRACT')){
     $opened=$false
     if($nextKind -ceq 'COST_TB_EXTRACT' -and -not $tbManagedClaim){
@@ -444,6 +461,7 @@ try{
     if($state -eq 'READY'){
      $pollRequest=@{action='poll';expectedKind=$nextKind;actualCompanyCodes=$actualCompanyCodes}
      if($nextKind -ceq 'COST_TB_EXTRACT' -and $nextTbCompany -cin @('2000','7000')){$pollRequest.expectedTbCompanyCode=$nextTbCompany}
+     if($nextKind -ceq 'COST_TB_EXTRACT' -and $nextTbRevisionKnown){$pollRequest.expectedTbIsRevision=$nextTbIsRevision}
      $poll=Send-Request $pollRequest
      $job=$poll.job
     }else{$null=Heartbeat $state}
