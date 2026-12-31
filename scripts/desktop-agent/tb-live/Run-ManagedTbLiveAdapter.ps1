@@ -72,7 +72,7 @@ try{
  $env:TB_TEST_USER=[string]$settings.sapUser
  $preflight=Get-TbFile (Join-Path $PSScriptRoot 'Test-TbSessionBinding.vbs') 64KB
  $env:SIG_ACTIVA_TB_SAP_WINDOW_HANDLE=$null
- $captureWindow=$job.companyCode -ceq '7000'
+ $captureWindow=$true
  $windowHandle=Test-BoundTbSession $preflight.FullName $captureWindow
  if(-not $windowHandle){exit 75}
  if($captureWindow){$env:SIG_ACTIVA_TB_SAP_WINDOW_HANDLE=$windowHandle}

@@ -101,18 +101,40 @@ if($Mode -eq 'snapshot'){
  $oldHandles=@([TbExcelNative]::Sheets())
  $oldIdentities=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
  $blockedPids=[Collections.Generic.HashSet[long]]::new()
+ $unboundHandles=[Collections.Generic.List[long]]::new()
  foreach($h in $oldHandles){
   $p=[TbExcelNative]::Pid($h)
   if($p -le 0){continue}
-  try{
-   $window=[TbExcelNative]::Window($h)
-   $app=$window.Application
-   if([TbExcelNative]::Pid([long]$app.Hwnd) -ne $p){throw 'TB_EXCEL_SNAPSHOT_IDENTITY'}
-   foreach($book in $app.Workbooks){[void]$oldIdentities.Add((Get-TbWorkbookIdentity $p ([string]$book.FullName)))}
-  }catch{[void]$blockedPids.Add($p)}
+  $ok=$false
+  for($retry=0;$retry -lt 12 -and -not $ok;$retry++){
+   try{
+    $window=[TbExcelNative]::Window($h)
+    $app=$window.Application
+    $appPid=[TbExcelNative]::Pid([long]$app.Hwnd)
+    $count0=[int]$app.Workbooks.Count
+    if($appPid -ne $p -and -not ($env:TB_M1_REQUIRE_COMPLETE_SNAPSHOT -eq '1' -and $appPid -eq 0 -and [TbExcelNative]::Pid($h) -eq $p)){throw 'TB_EXCEL_SNAPSHOT_IDENTITY'}
+    $identities=[Collections.Generic.List[string]]::new()
+    for($i=1;$i -le $count0;$i++){$identities.Add((Get-TbWorkbookIdentity $p ([string]$app.Workbooks.Item($i).FullName)))}
+    if($identities.Count -ne $count0 -or [int]$app.Workbooks.Count -ne $count0 -or [TbExcelNative]::Pid($h) -ne $p){throw 'TB_EXCEL_SNAPSHOT_IDENTITY'}
+    foreach($i0 in $identities){[void]$oldIdentities.Add($i0)}
+    $ok=$true
+   }catch{if($retry -lt 11){Start-Sleep -Milliseconds 250}}
+  }
+  if(-not $ok){
+   # Excel can keep an EXCEL7 placeholder that has no Application/Parent.
+   # Record the actual native handle; never treat it as an owned workbook.
+   if($env:TB_M1_REQUIRE_COMPLETE_SNAPSHOT -eq '1'){
+    try{$placeholder=[TbExcelNative]::Window($h);$parent=$null;try{$parent=$placeholder.Parent}catch{}
+     if($null -eq $parent -and [TbExcelNative]::Pid($h) -eq $p){$unboundHandles.Add($h);continue}
+    }catch{}
+   }
+   [void]$blockedPids.Add($p)
+  }
  }
  if($blockedPids.Contains($ownedPid) -or -not $oldIdentities.Contains((Get-TbWorkbookIdentity $ownedPid $env:TB_M1_EXCEL_PATH))){Stop-Tb 'TB_EXCEL_OWNER_SNAPSHOT_FAILED'}
- $record=@{ownedPid=$ownedPid;ownedHwnd=$ownedHwnd;existingPids=$pids;oldHandles=$oldHandles;oldIdentities=@($oldIdentities);blockedPids=@($blockedPids)}
+ if($env:TB_M1_REQUIRE_COMPLETE_SNAPSHOT -eq '1' -and $blockedPids.Count -gt 0){Stop-Tb 'TB_EXCEL_EXISTING_SNAPSHOT_UNAVAILABLE'}
+ $placeholderPids=@{};foreach($prior in $unboundHandles){$placeholderPids[[string]$prior]=[TbExcelNative]::Pid($prior)}
+ $record=@{placeholderPids=$placeholderPids;ownedPid=$ownedPid;ownedHwnd=$ownedHwnd;existingPids=$pids;oldHandles=$oldHandles;oldIdentities=@($oldIdentities);blockedPids=@($blockedPids);unboundHandles=@($unboundHandles)}
  [IO.File]::WriteAllText($SnapshotPath,($record|ConvertTo-Json -Compress -Depth 4))
  Set-TbCaptureState 'SNAPSHOT_READY'
  return
@@ -122,7 +144,7 @@ $record=Get-Content -LiteralPath $SnapshotPath -Raw|ConvertFrom-Json
 if($record.ownedPid -ne $ownedPid -or $record.ownedHwnd -ne $ownedHwnd -or $ownedPid -notin @($record.existingPids)){Stop-Tb 'TB_EXCEL_CAPTURE_SCOPE'}
 Set-TbCaptureState 'WAITING_FOR_UNIQUE_REPORT'
 $stopwatch=[Diagnostics.Stopwatch]::StartNew()
-$source=$null;$sourceIdentity='';$sourcePid=0L
+$source=$null;$sourceIdentity='';$sourcePid=0L;$sourceHandle=0L
 while($stopwatch.Elapsed.TotalSeconds -lt 120){
  $reportCandidates=[Collections.Generic.List[object]]::new()
  $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -132,7 +154,8 @@ while($stopwatch.Elapsed.TotalSeconds -lt 120){
   try{
    $window=[TbExcelNative]::Window($handle)
    $app=$window.Application
-   if([TbExcelNative]::Pid([long]$app.Hwnd) -ne $pid0){continue}
+   $appPid=[TbExcelNative]::Pid([long]$app.Hwnd)
+   if($appPid -ne $pid0 -and -not ($env:TB_M1_REQUIRE_COMPLETE_SNAPSHOT -eq '1' -and $appPid -eq 0 -and [TbExcelNative]::Pid($handle) -eq $pid0)){continue}
    if($pid0 -eq $ownedPid){
     $hasOwned=$false
     foreach($book in $app.Workbooks){if([string]$book.FullName -ieq $env:TB_M1_EXCEL_PATH){$hasOwned=$true}}
@@ -141,16 +164,28 @@ while($stopwatch.Elapsed.TotalSeconds -lt 120){
    # Read only the workbook attached to the new native worksheet window.
    $book=$window.Parent
    $key=Get-TbWorkbookIdentity $pid0 ([string]$book.FullName)
+   # If an old EXCEL7 placeholder later exposes a workbook, it must not
+   # be the candidate. The same old HWND must still exist untouched.
+   $oldConflict=$false
+   foreach($prior in @($record.unboundHandles)){
+    if([long]$record.placeholderPids.PSObject.Properties[[string]$prior].Value -eq $pid0){
+     if($prior -notin @([TbExcelNative]::Sheets()) -or [TbExcelNative]::Pid($prior) -ne $pid0){$oldConflict=$true;break}
+     try{$priorBook=[TbExcelNative]::Window($prior).Parent
+      if($null -ne $priorBook -and (Get-TbWorkbookIdentity $pid0 ([string]$priorBook.FullName)) -ceq $key){$oldConflict=$true;break}
+     }catch{}
+    }
+   }
+   if($oldConflict){continue}
    if(-not (Test-TbNewWorkbook $key @($record.oldIdentities))){continue}
    if(-not [string]::IsNullOrEmpty([string]$book.Path)){continue}
    if([string]$book.Name -notmatch '^Worksheet in Basis( \(\d+\))?$'){continue}
    if([string]$book.Worksheets.Item(1).Cells.Item(2,3).Value2 -ine 'FS Item/Account'){continue}
-   if($seen.Add($key)){$reportCandidates.Add($book)}
+   if($seen.Add($key)){$reportCandidates.Add([pscustomobject]@{Book=$book;Pid=$pid0;Handle=$handle;Identity=$key})}
 
   }catch{continue}
  }
  if($reportCandidates.Count -gt 1){Stop-Tb 'TB_EXCEL_AMBIGUOUS_REPORT'}
- if($reportCandidates.Count -eq 1){$source=$reportCandidates[0];$sourcePid=[TbExcelNative]::Pid([long]$source.Application.Hwnd);$sourceIdentity=Get-TbWorkbookIdentity $sourcePid ([string]$source.FullName);break}
+ if($reportCandidates.Count -eq 1){$only=$reportCandidates[0];$source=$only.Book;$sourcePid=$only.Pid;$sourceHandle=$only.Handle;$sourceIdentity=$only.Identity;break}
  Start-Sleep -Milliseconds 250
 }
 if($null -eq $source){Stop-Tb 'TB_EXCEL_REPORT_NOT_FOUND'}
@@ -180,7 +215,16 @@ try{
 $count=& $env:SIG_ACTIVA_TB7000_PYTHON -I (Join-Path $PSScriptRoot 'Validate-Tb7000Live.py') '--m1' $OutputPath
 if($LASTEXITCODE -ne 0 -or $count -cnotmatch '^\d+$'){Stop-Tb 'TB_EXCEL_FISCAL_VALIDATION'}
 Set-TbCaptureState 'RAW_FISCAL_VALIDATED'
-if([TbExcelNative]::Pid([long]$source.Application.Hwnd) -eq $sourcePid -and (Get-TbWorkbookIdentity $sourcePid ([string]$source.FullName)) -eq $sourceIdentity -and (Test-TbNewWorkbook $sourceIdentity @($record.oldIdentities)) -and [string]$source.Path -eq '' -and [string]$source.Name -match '^Worksheet in Basis( \(\d+\))?$'){
- $source.Close($false)
+foreach($prior in @($record.unboundHandles)){
+ if([long]$record.placeholderPids.PSObject.Properties[[string]$prior].Value -eq $sourcePid){
+  if($prior -notin @([TbExcelNative]::Sheets()) -or [TbExcelNative]::Pid($prior) -ne $sourcePid){Stop-Tb 'TB_EXCEL_EXISTING_WINDOW_CHANGED'}
+  try{$priorBook=[TbExcelNative]::Window($prior).Parent;if($null -ne $priorBook -and (Get-TbWorkbookIdentity $sourcePid ([string]$priorBook.FullName)) -ceq $sourceIdentity){Stop-Tb 'TB_EXCEL_EXISTING_BOOK_CHANGED'}}
+  catch{if($_.Exception.Message -eq 'TB_EXCEL_EXISTING_BOOK_CHANGED'){throw}}
+ }
+}
+$confirmed=[TbExcelNative]::Window($sourceHandle).Parent
+$confirmedAppPid=[TbExcelNative]::Pid([long]$confirmed.Application.Hwnd)
+if([TbExcelNative]::Pid($sourceHandle) -eq $sourcePid -and (Get-TbWorkbookIdentity $sourcePid ([string]$confirmed.FullName)) -ceq $sourceIdentity -and ($confirmedAppPid -eq $sourcePid -or ($env:TB_M1_REQUIRE_COMPLETE_SNAPSHOT -eq '1' -and $confirmedAppPid -eq 0)) -and (Get-TbWorkbookIdentity $sourcePid ([string]$source.FullName)) -eq $sourceIdentity -and (Test-TbNewWorkbook $sourceIdentity @($record.oldIdentities)) -and [string]$source.Path -eq '' -and [string]$source.Name -match '^Worksheet in Basis( \(\d+\))?$'){
+ $confirmed.Close($false)
  Set-TbCaptureState 'RAW_VALIDATED_SOURCE_CLOSED'
 }else{Stop-Tb 'TB_EXCEL_SOURCE_CHANGED_AFTER_VALIDATION'}

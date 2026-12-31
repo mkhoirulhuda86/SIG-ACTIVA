@@ -396,8 +396,85 @@ def run_collector(request, profile, evidence, nonce, started, shell):
                 json.dump(timeline,fd,separators=(",",":"))
 
 
+TASKS_2000=("M1","ADUM","PSR","DRV")
+
+def run_2000(request,profile,evidence,raw,shell):
+    code=Path(__file__).resolve().parent
+    job=json.loads(request.read_text("utf-8-sig"))
+    require((job.get("companyCode"),job.get("fiscalYear"),job.get("fiscalPeriod"))==("2000",2026,11),"TB2000_SCOPE")
+    require(evidence==request.parent/"tb2000-native" and raw==evidence/"raw-tb-attempt","TB2000_SCOPE")
+    source=load_module("tb_shared_session_source",code/"settlement_koc4_parallel.py")
+    source.PROFILE=json.loads(profile.read_text("utf-8-sig"))
+    primary_id=os.environ.get("SIG_ACTIVA_SAP_SESSION_ID","")
+    require(re.fullmatch(r"/app/con\[\d+\]/ses\[\d+\]",primary_id),"TB_PARALLEL_RESERVATION")
+    app=source.app();connections=source.items(app.Connections)
+    require(len(connections)==1,"TB_PARALLEL_CONNECTION")
+    conn=connections[0];existing=source.sessions(conn)
+    require(primary_id in existing,"TB_PARALLEL_RESERVATION")
+    primary=existing[primary_id];source.ready(primary,True)
+    require(str(primary.FindById("wnd[0]").Handle)==os.environ.get("SIG_ACTIVA_TB_SAP_WINDOW_HANDLE"),"TB_PARALLEL_WINDOW")
+    base=os.environ.copy()
+    base.update(TB_TEST_SID=source.PROFILE["system"],TB_TEST_CLIENT=source.PROFILE["client"],TB_TEST_USER=source.PROFILE["sapUser"])
+    def env_for(session):
+        e=base.copy();e.update(SIG_ACTIVA_SAP_SESSION_ID=str(session.Id),SIG_ACTIVA_TB_SAP_WINDOW_HANDLE=str(session.FindById("wnd[0]").Handle));return e
+    other=None;released=False;timeline=[];guard=threading.Lock();clock=time.monotonic()
+    def event(event,lane,task=None):
+        with guard:timeline.append({"event":event,"lane":lane[0],"task":task,"elapsedSeconds":round(time.monotonic()-clock,3)})
+    def run(task,lane):
+        event("START",lane,task)
+        try:
+            e=lane[1]
+            if task=="M1":
+                args=[shell,"-NoProfile","-NonInteractive","-File",str(code/"Run-Tb2000NativeM1.ps1"),"-Raw",str(raw)]
+            else:
+                require(task in ("ADUM","PSR","DRV"),"TB2000_TASK")
+                args=[str(Path(e["WINDIR"])/"System32"/"cscript.exe"),"//nologo","//T:180",str(code/"Export-Tb2000CcNative.vbs"),str(evidence),"2026","11",task]
+            with (evidence/(task+".log")).open("xb") as fd:
+                subprocess.run(args,env=e,stdout=fd,stderr=fd,timeout=330 if task=="M1" else 190,check=True,creationflags=subprocess.CREATE_NO_WINDOW)
+            output=raw/"input"/"RAW_TB.xlsx" if task=="M1" else evidence/f"{task}-202611-native.tsv"
+            require(output.is_file() and output.stat().st_size>=256,"TB2000_MISSING_SOURCE")
+            event("COMPLETE",lane,task)
+        except Exception:
+            event("FAILED",lane,task);raise
+    def release(lane):
+        nonlocal released
+        # Only the exact reserved report session, with no modal and no user
+        # command in progress, can return home after an early extraction failure.
+        session=primary if lane[0]=="primary" else other
+        if session is not None:
+            try:
+                source.ready(session)
+                transaction=str(session.Info.Transaction).upper()
+                if transaction in ("S_PL0_86000028","S_ALR_87013611"):
+                    command=session.FindById("wnd[0]/tbar[0]/okcd")
+                    if not str(command.Text).strip():
+                        command.Text="/n"
+                        session.FindById("wnd[0]").SendVKey(0)
+                        source.wait_idle(session,"TB2000_RETURN_HOME",timeout=10)
+                        source.ready(session,True)
+            except Exception:
+                pass
+        if lane[0]=="secondary" and not released:
+            released=source.close_owned_session(conn,other,home_only=True)
+            require(released,"TB_SECONDARY_SESSION_CLEANUP_PENDING")
+        event("RELEASED" if lane[0]=="secondary" else "PRIMARY_IDLE",lane)
+    try:
+        other=source.create_verified_session(conn,primary,home_required=True,timeout=30,shared_wait=True)
+        dynamic_tasks(run,[("primary",env_for(primary)),("secondary",env_for(other))],release,TASKS_2000)
+        require(all((evidence/f"{t}-202611-native.tsv").is_file() for t in TASKS_2000[1:]) and (raw/"input"/"RAW_TB.xlsx").is_file(),"TB2000_SOURCE_SET")
+    finally:
+        try:
+            if other is not None and not released:
+                require(source.close_owned_session(conn,other,home_only=True),"TB_SECONDARY_SESSION_CLEANUP_PENDING")
+        finally:
+            with (evidence/"parallel-timeline.json").open("x",encoding="utf-8") as fd:json.dump(timeline,fd,separators=(",",":"))
+
+
 if __name__=="__main__":
     try:
+        if len(sys.argv)==7 and sys.argv[1]=="--tb2000":
+            run_2000(Path(sys.argv[2]),Path(sys.argv[3]),Path(sys.argv[4]),Path(sys.argv[5]),sys.argv[6])
+            sys.exit(0)
         require(len(sys.argv)==7,"TB_PARALLEL_ARGUMENTS")
         run_collector(Path(sys.argv[1]),Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4],int(sys.argv[5]),sys.argv[6])
     except Exception as exc:

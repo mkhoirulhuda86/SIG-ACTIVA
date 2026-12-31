@@ -98,6 +98,7 @@ $tbCapable=$false
 $tbCompactCapable=$false
 $tbCompanyCodes=@()
 $tbManaged7000=$false
+$tbManaged2000=$false
 $managedTb=Join-Path $PSScriptRoot 'tb-live\Run-ManagedTbLiveAdapter.ps1'
 if(-not $otaNoBusiness -and $null -ne $tbEntry){
  $tbConfig=$tbEntry.Value
@@ -144,7 +145,7 @@ if(-not $otaNoBusiness -and $null -ne $tbEntry){
     $tbCompanyCodes+='7000'
    }catch{Write-AgentWarning 'TB 7000 approved local inputs not ready; other runners remain available.'}
    if($tbConfig.companyCodes -ccontains '2000') {
-    try{& $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 2000 3>&1 6>&1 | ForEach-Object {if($_ -is [Management.Automation.WarningRecord]){Write-AgentWarning $_.Message}};$tbCompanyCodes+='2000'}
+    try{& $adapterPath.FullName -CheckConfiguration -PilotCompanyCode 2000 3>&1 6>&1 | ForEach-Object {if($_ -is [Management.Automation.WarningRecord]){Write-AgentWarning $_.Message}};if($exactManagedAdapter){$tbManaged2000=$true};$tbCompanyCodes+='2000'}
     catch{Write-AgentWarning 'TB 2000 adapter not ready; other runners remain available.'}
    }
    if(-not $tbCompanyCodes.Count){throw 'No configured TB company is ready'}
@@ -156,6 +157,7 @@ if(-not $otaNoBusiness -and $null -ne $tbEntry){
   $tbCapable=$false
   $tbCompactCapable=$false
   $tbManaged7000=$false
+  $tbManaged2000=$false
   Write-AgentWarning 'TB adapter not ready; existing HPP and Settlement remain available.'
  }
 }
@@ -417,7 +419,7 @@ try{
     $nextTbRevisionKnown=$true
     $nextTbIsRevision=$ping.nextTbIsRevision
    }
-   $tbManagedClaim=$tbManaged7000 -and $nextKind -ceq 'COST_TB_EXTRACT' -and $nextTbCompany -ceq '7000' -and $nextTbRevisionKnown -and -not $nextTbIsRevision
+   $tbManagedClaim=$nextKind -ceq 'COST_TB_EXTRACT' -and $nextTbRevisionKnown -and -not $nextTbIsRevision -and (($tbManaged7000 -and $nextTbCompany -ceq '7000') -or ($tbManaged2000 -and $nextTbCompany -ceq '2000'))
    $stayEnabled=$uri.AbsoluteUri -ceq 'https://sigactiva.vercel.app/' -and $TokenFile -and -not $PreviewBypassFile -and $requiresSap -and (Test-StayOnlinePreference $agentRuntimeRoot)
    if($stayEnabled -ne $stayWasEnabled){$stayLastAttempt=$stayClock.Elapsed.TotalSeconds;$stayWasEnabled=$stayEnabled}
    if(-not $stayEnabled){$script:stayOnlineState='OFF'}
@@ -508,7 +510,7 @@ try{
       $revision=if($null -ne $plan){$plan.Value.PSObject.Properties['workbookRevision']}else{$null}
       if($null -eq $revision){
        if($tbManagedClaim){
-        if([string]$tb.companyCode -cne '7000' -or -not (Test-SharedSapLease $sharedLease)){$state='SAP_BLOCKED';throw 'SAP_DEFER'}
+        if([string]$tb.companyCode -cne $nextTbCompany -or -not (Test-SharedSapLease $sharedLease)){$state='SAP_BLOCKED';throw 'SAP_DEFER'}
        }elseif($null -ne $sharedLease -or -not (Test-LegacyTbReady)){
         $state='SAP_BLOCKED';throw 'SAP_DEFER'
        }

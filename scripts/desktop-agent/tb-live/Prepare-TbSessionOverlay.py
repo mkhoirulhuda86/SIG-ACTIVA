@@ -536,6 +536,111 @@ def verify_ghopo_root(env):
     return ghopo
 
 
+
+def patch_2000_single_cc(text):
+    text=once(text,"If WScript.Arguments.Count<>3 Then WScript.Quit 13","If WScript.Arguments.Count<>4 Then WScript.Quit 13")
+    start=text.index("outcome=0\n")
+    end=text.index("If Not Home() Then",start)
+    return text[:start]+'''outcome=0
+Select Case WScript.Arguments(3)
+ Case "ADUM": If Not Pull("SI2000_ADM","ADUM-" & prefix & "-native.tsv") Then outcome=20
+ Case "PSR": If Not Pull("SI2000_PSR","PSR-" & prefix & "-native.tsv") Then outcome=21
+ Case "DRV": If Not Pull("SI2000_DRV","DRV-" & prefix & "-native.tsv") Then outcome=22
+ Case Else: WScript.Quit 13
+End Select
+'''+text[end:]
+
+def patch_2000_m1_native(text):
+    text=once(text,"    SnapshotTbBooks\n", '    TbExcelNativeHelper "snapshot", outPath\n')
+    text=once(text,'    WaitAndCaptureExcel "TB", outPath, 120','    TbExcelNativeHelper "capture", outPath\n    TbCompleteM1Export outPath')
+    return text+'''
+Sub TbCompleteM1Export(outPath)
+    Dim e, started
+    Set e=CreateObject("WScript.Shell").Environment("PROCESS")
+    If Not fso.FileExists(outPath) Then Fail "Validated TB output missing."
+    started=Now
+    Do
+        If TbWaitBoundSession(session,e,2,False) Then
+            If CStr(session.Info.Transaction)<>"S_PL0_86000028" Then Fail "Unexpected SAP transaction after TB capture."
+            If session.Children.Count=1 Then Exit Sub
+        End If
+        If DateDiff("s",started,Now)>=15 Then Fail "SAP export dialog did not close after capture."
+        WScript.Sleep 200
+    Loop
+End Sub
+
+Sub TbExcelNativeHelper(mode,outPath)
+    Dim shell,e,q,cmd,result,snapshot
+    Set shell=CreateObject("WScript.Shell")
+    Set e=shell.Environment("PROCESS")
+    q=Chr(34)
+    snapshot=fso.BuildPath(fso.GetParentFolderName(outPath),"excel-process-snapshot.json")
+    cmd=q & e("TB_M1_EXCEL_HELPER_EXE") & q & " -NoProfile -NonInteractive -File " & q & e("TB_M1_EXCEL_HELPER") & q & " -Mode " & mode & " -SnapshotPath " & q & snapshot & q & " -OutputPath " & q & outPath & q
+    result=shell.Run(cmd,0,True)
+    If result<>0 Then Fail "Native Excel capture failed or was not uniquely verified."
+End Sub
+'''
+
+def patch_2000_isolator(data):
+    text=code_text(data)
+    # Extend the already pinned Adib isolation transformation. Only exact TB calls change.
+    text=patch_adib_isolator(text)
+    # generated module needs its helper and exact replacement utility
+    text=once(text,"import re\nBINDER =",inspect.getsource(once)+"\n"+inspect.getsource(patch_2000_m1_native)+"\nimport re\nBINDER =")
+    text=once(text,"return patch_m1(vbs).replace(", "return patch_2000_m1_native(patch_m1(vbs)).replace(")
+    return encode(text)
+
+def patch_2000_wrapper(data, pins):
+    text=code_text(data,"utf-8")
+    a=text.index(" & $cscript '//nologo' '//T:460' $cc")
+    b=text.index(" & $python $prepare $work $adib $yy $pp",a)
+    replacement=""
+    for name,pin in pins.items():
+        replacement+=f" if((Get-FileHash -LiteralPath (Join-Path $PSScriptRoot '{name}')).Hash.ToLowerInvariant() -cne '{pin}'){{throw 'TB2000 parallel helper pin mismatch.'}}\n"
+    replacement+='''
+ $run=Join-Path $raw 'run-financial-statement-readonly.vbs'
+ & $python $capture $runtimePath $run
+ if($LASTEXITCODE -ne 0){throw 'The pinned financial statement export could not be isolated.'}
+ $parallelPython=$env:SIG_ACTIVA_TB_PARALLEL_PYTHON
+ if(-not $parallelPython -or -not [IO.Path]::IsPathFullyQualified($parallelPython) -or [IO.Path]::GetFileName($parallelPython) -ine 'python.exe' -or -not (Test-Path -LiteralPath $parallelPython -PathType Leaf)){throw 'TB parallel runtime unavailable.'}
+ & $parallelPython -I -B (Join-Path $PSScriptRoot 'TbParallelCollector.py') --tb2000 $RequestPath $SapProfilePath $work $raw (Join-Path $PSHOME 'pwsh.exe')
+ if($LASTEXITCODE -ne 0){throw 'TB2000 parallel extraction failed. No output was submitted.'}
+'''
+    merged=(text[:a]+replacement+text[b:]).replace("$LASTEXITCODE","$global:LASTEXITCODE")
+    return encode(merged,"utf-8")
+
+M1_2000_WRAPPER = r'''
+param([Parameter(Mandatory)][string]$Raw)
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$ownedExcel=$null;$ownedBook=$null;$hostSaved=$false
+$hostPath=Join-Path $Raw ('owned-blank-host-'+[guid]::NewGuid().ToString('N')+'.xlsx')
+try{
+ $ownedExcel=New-Object -ComObject Excel.Application
+ if([int]$ownedExcel.Workbooks.Count -ne 0){throw 'Excel ownership not established.'}
+ $ownedBook=$ownedExcel.Workbooks.Add()
+ $ownedBook.SaveAs($hostPath,51)
+ $hostSaved=$true
+ $ownedExcel.Visible=$true
+ $env:TB_M1_EXCEL_PATH=[string]$ownedBook.FullName
+ $env:TB_M1_EXCEL_HWND=[string]$ownedExcel.Hwnd
+ $env:TB_M1_EXCEL_HELPER=Join-Path $PSScriptRoot 'Capture-Tb7000Excel.ps1'
+ $env:TB_M1_EXCEL_HELPER_EXE=Join-Path $PSHOME 'pwsh.exe'
+ $env:SIG_ACTIVA_TB7000_PYTHON=$env:SIG_ACTIVA_TB2000_PYTHON
+ $env:TB_M1_REQUIRE_COMPLETE_SNAPSHOT='1'
+ if($env:TB_M1_EXCEL_HWND -eq '0'){throw 'Excel host unavailable.'}
+ & (Join-Path $env:WINDIR 'System32\cscript.exe') '//nologo' '//T:300' (Join-Path $Raw 'run-financial-statement-readonly.vbs') 2026 11 $Raw 'TB'
+ if($LASTEXITCODE -ne 0){throw 'Scoped M1 capture failed.'}
+}finally{
+ if($null -ne $ownedBook){try{$ownedBook.Close($false)}catch{}}
+ if($null -ne $ownedExcel -and [int]$ownedExcel.Workbooks.Count -eq 0){try{$ownedExcel.Quit()}catch{}}
+ if($null -ne $ownedBook){[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($ownedBook)}
+ if($null -ne $ownedExcel){[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($ownedExcel)}
+ if($hostSaved -and (Test-Path -LiteralPath $hostPath)){Remove-Item -LiteralPath $hostPath -Force}
+}
+'''
+
+
 def stage(company, adapter_path, out, env):
     require(company in ("2000", "7000"), "TB_COMPANY")
     original = read_pinned(adapter_path, ORIGINAL_ADAPTER)
@@ -554,10 +659,19 @@ def stage(company, adapter_path, out, env):
         for name in sorted(NAMES_2000):
             staged[name] = read_pinned(native / name, PINS[name])
         name = "Export-Tb2000CcNative.vbs"
-        staged[name] = encode(patch_export(code_text(staged[name]), True))
+        staged[name] = encode(patch_2000_single_cc(patch_export(code_text(staged[name]), True)))
         name = "Isolate-Tb2000ExcelCapture.py"
-        staged[name] = encode(patch_adib_isolator(code_text(staged[name])))
+        staged[name] = patch_2000_isolator(staged[name])
         staged[wrapper_name] = repin_wrapper(staged[wrapper_name], {n: digest(staged[n]) for n in NAMES_2000 if n != wrapper_name})
+        extra={"Run-Tb2000NativeM1.ps1":encode(M1_2000_WRAPPER,"utf-8"),
+               "Validate-Tb7000Live.py":read_pinned(native/"Validate-Tb7000Live.py",PINS["Validate-Tb7000Live.py"])}
+        for name,path in (("TbParallelCollector.py",ROOT/"TbParallelCollector.py"),
+                          ("settlement_koc4_parallel.py",ROOT.parent/"settlement"/"settlement_koc4_parallel.py"),
+                          ("Capture-Tb7000Excel.ps1",ROOT/"Capture-Tb7000Excel.ps1")):
+            extra[name]=ordinary_path(path).read_bytes()
+        staged.update(extra)
+        staged[wrapper_name]=patch_2000_wrapper(staged[wrapper_name],{n:digest(v) for n,v in extra.items()})
+
     else:
         collector_path = get_env_path(env, "SIG_ACTIVA_TB7000_COLLECTOR_MANIFEST")
         modules_path = get_env_path(env, "SIG_ACTIVA_TB7000_MODULE_MANIFEST")
