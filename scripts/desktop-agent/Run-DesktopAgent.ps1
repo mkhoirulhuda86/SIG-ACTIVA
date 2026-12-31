@@ -489,7 +489,11 @@ try{
       $managedTb=Join-Path $PSScriptRoot 'tb-live\Run-ManagedTbLiveAdapter.ps1'
       $tbArgs=@('-NoProfile','-NonInteractive','-File',('"'+$managedTb+'"'),'-RequestPath',('"'+$requestPath+'"'),'-WorkbookPath',('"'+$out+'"'),'-SapProfilePath',('"'+(Resolve-Path -LiteralPath $SapProfilePath).Path+'"'),'-OriginalAdapterPath',('"'+$tba+'"'))
       $exe=if($PSVersionTable.PSEdition -eq 'Core'){'pwsh.exe'}else{'powershell.exe'}
-      $tbProcess=Start-Process -FilePath (Join-Path $PSHOME $exe) -ArgumentList $tbArgs -PassThru -WindowStyle Hidden
+      $priorTbParallel=$env:SIG_ACTIVA_TB_PARALLEL_PYTHON
+      try{
+       $env:SIG_ACTIVA_TB_PARALLEL_PYTHON=$sharedPython
+       $tbProcess=Start-Process -FilePath (Join-Path $PSHOME $exe) -ArgumentList $tbArgs -PassThru -WindowStyle Hidden
+      }finally{$env:SIG_ACTIVA_TB_PARALLEL_PYTHON=$priorTbParallel}
       try{
        $deadline=[Diagnostics.Stopwatch]::StartNew()
        while(-not $tbProcess.WaitForExit(12000)){

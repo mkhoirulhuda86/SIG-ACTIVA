@@ -166,7 +166,116 @@ End Sub""")
     If Not TbWaitBoundSession(session,env,timeoutSeconds,False) Then Fail "Reserved SAP session not ready."
 End Sub""")
     updated = updated.replace('UCase(session.Info.Transaction) <> "SESSION_MANAGER" And UCase(session.Info.Transaction) <> "S000"', "Not TbHome(session)")
+    # Guard the exact report and variant-list Execute controls, including the
+    # private 2000 runtime transformed by the isolated Excel capture.
+    updated = re.sub(r'(?im)^(\s*)(session\.findById\("wnd\[[01]\]/tbar\[[01]\]/btn\[8\]"\)\.press)$',
+                     lambda m: m[1] + "WaitSapReady 30\n" + m[1] + m[2], updated)
     return append_binder(updated)
+
+
+def patch_m1_excel(text):
+    # The job-owned saved blank workbook provides a file moniker; never bind an
+    # arbitrary Excel ROT instance. Verify the application HWND and file path.
+    text = replace_block(text, r"^Function ExcelHasOpenWorkbook\(\)\n.*?^End Function$",
+        """Dim tbOwnedExcel
+Function ExcelHasOpenWorkbook()
+    Dim env, book, hostPath, hostHwnd, i, app
+    ExcelHasOpenWorkbook = False
+    Set tbOwnedExcel = Nothing
+    Set env = CreateObject("WScript.Shell").Environment("PROCESS")
+    hostPath = env("TB_M1_EXCEL_PATH")
+    hostHwnd = env("TB_M1_EXCEL_HWND")
+    If Len(hostPath) = 0 Or Len(hostHwnd) = 0 Then Exit Function
+    For i = 1 To 40
+        On Error Resume Next
+        Err.Clear
+        Set book = Nothing
+        Set app = Nothing
+        Set book = GetObject(hostPath)
+        If Err.Number = 0 And Not book Is Nothing Then
+            Set app = book.Application
+            If Err.Number = 0 Then
+                If CStr(app.Hwnd) = hostHwnd And StrComp(CStr(book.FullName), hostPath, 1) = 0 And app.Workbooks.Count = 1 Then
+                    If Err.Number = 0 And app.Ready Then
+                        Set tbOwnedExcel = app
+                        ExcelHasOpenWorkbook = True
+                        On Error GoTo 0
+                        Exit Function
+                    End If
+                End If
+            End If
+        End If
+        Err.Clear
+        On Error GoTo 0
+        WScript.Sleep 500
+    Next
+End Function""")
+    text = once(text, 'If xl Is Nothing Then\n        Set xl = GetObject(, "Excel.Application")\n    End If',
+                'If xl Is Nothing Then\n        Set xl = tbOwnedExcel\n    End If')
+    text = once(text, 'Set x=GetObject(, "Excel.Application")', 'Set x=tbOwnedExcel')
+    text = once(text, 'If Not existingBooks.Exists(CStr(wb.FullName)) And IsTBWorkbook(wb) Then',
+                'If Not existingBooks.Exists(CStr(wb.FullName)) And Len(CStr(wb.Path)) = 0 And IsTBWorkbook(wb) Then')
+    text = once(text, '                            If Not xl Is Nothing Then\n                                If xl.Workbooks.Count = 0 Then xl.Quit\n                            End If\n', '')
+    text = once(text, 'Fail "Excel host not ready. Open Microsoft Excel and open TB7000_TEMPLATE_2026.xlsx inside Excel before starting the TB pull."',
+                'Fail "Job-owned Excel host not ready or could not be verified."')
+    # Run the exact signed native COM helper at the export boundary. The
+    # original report capture and validator remain unchanged in semantics.
+    text = once(text, "    SnapshotBooks\n", "    TbExcelNativeHelper \"snapshot\", outPath\n")
+    text = once(text, '    WaitAndCaptureExcel "TB", outPath, 120',
+                '    TbExcelNativeHelper "capture", outPath\n    TbCompleteM1Export outPath')
+    text += """
+Sub TbCompleteM1Export(outPath)
+    Dim env, started
+    Set env = CreateObject("WScript.Shell").Environment("PROCESS")
+    If Not fso.FileExists(outPath) Then Fail "Validated TB output missing."
+    started = Now
+    Do
+        If TbWaitBoundSession(session,env,2,False) Then
+            If CStr(session.Info.Transaction) <> "S_PL0_86000028" Then Fail "Unexpected SAP transaction after TB capture."
+            If session.Children.Count = 1 Then
+                LogMsg "TB_EXPORT_WINDOW_CLOSED | SAP export dialog closed automatically."
+                Exit Sub
+            End If
+        End If
+        If DateDiff("s",started,Now) >= 15 Then Fail "SAP export dialog did not close after validated raw capture."
+        WScript.Sleep 200
+    Loop
+End Sub
+
+Sub TbExcelNativeHelper(mode, outPath)
+    Dim shell, env, q, cmd, result, snapshot
+    Set shell = CreateObject("WScript.Shell")
+    Set env = shell.Environment("PROCESS")
+    q = Chr(34)
+    snapshot = fso.BuildPath(fso.GetParentFolderName(outPath), "excel-process-snapshot.json")
+    cmd = q & env("TB_M1_EXCEL_HELPER_EXE") & q & " -NoProfile -NonInteractive -File " & q & env("TB_M1_EXCEL_HELPER") & q & " -Mode " & mode & " -SnapshotPath " & q & snapshot & q & " -OutputPath " & q & outPath & q
+    result = shell.Run(cmd, 0, True)
+    If result <> 0 Then Fail "Native Excel capture failed or was not uniquely verified."
+End Sub
+"""
+    return text
+
+
+def patch_m1_excel_wrapper(text, helper_pin):
+    text = once(text, "@('TB_TEST_SID','TB_TEST_CLIENT','TB_TEST_USER')",
+                "@('TB_TEST_SID','TB_TEST_CLIENT','TB_TEST_USER','TB_M1_EXCEL_PATH','TB_M1_EXCEL_HWND','TB_M1_EXCEL_HELPER','TB_M1_EXCEL_HELPER_EXE')")
+    text = once(text, ' $ownedExcel.Visible=$true',
+                """ $hostPath=Join-Path $root ('owned-blank-host-'+$RunNonce+'.xlsx')
+ if(Test-Path -LiteralPath $hostPath){throw 'Unexpected existing Excel host.'}
+ $ownedBook.SaveAs($hostPath,51)
+ $ownedExcel.Visible=$true
+ $env:TB_M1_EXCEL_PATH=[string]$ownedBook.FullName
+ $env:TB_M1_EXCEL_HWND=[string]$ownedExcel.Hwnd
+ $env:TB_M1_EXCEL_HELPER=Join-Path $PSScriptRoot 'Capture-Tb7000Excel.ps1'
+ $env:TB_M1_EXCEL_HELPER_EXE=Join-Path $PSHOME 'pwsh.exe'
+ if(-not (Test-Path -LiteralPath $env:TB_M1_EXCEL_HELPER_EXE -PathType Leaf)){throw 'Native capture PowerShell unavailable.'}
+ if((Get-FileHash -LiteralPath $env:TB_M1_EXCEL_HELPER -Algorithm SHA256).Hash -ine '__TB_HELPER_PIN__'){throw 'Native Excel capture helper hash mismatch.'}
+ if([string]::IsNullOrWhiteSpace($env:TB_M1_EXCEL_HWND) -or $env:TB_M1_EXCEL_HWND -eq '0'){throw 'Excel host window unavailable.'}""")
+    text = once(text, '$ownedBook=$null\ntry{', '$ownedBook=$null\n$hostPath=$null\n$hostSaved=$false\ntry{')
+    text = once(text, ' $ownedBook.SaveAs($hostPath,51)', ' $ownedBook.SaveAs($hostPath,51)\n $hostSaved=$true')
+    text = once(text, '  foreach($key in $scoped.Keys)', '  if($hostSaved -and $hostPath){Remove-Item -LiteralPath $hostPath -Force -ErrorAction SilentlyContinue}\n  foreach($key in $scoped.Keys)')
+    # 20 s bounded readiness is additive to the original capture deadline.
+    return once(text, "'//T:155'", "'//T:300'").replace("__TB_HELPER_PIN__", helper_pin)
 
 
 def patch_export(text, cc):
@@ -193,6 +302,15 @@ End Function""")
         if 'If Not s.Busy And s.Info.Transaction="FBL3N" And s.Children.Count=2 Then' in text:
             text = once(text, 'If Not s.Busy And s.Info.Transaction="FBL3N" And s.Children.Count=2 Then',
                         'If Not TbWaitBoundSession(s,env,8,False) Then Exit Function\n  If s.Info.Transaction="FBL3N" And s.Children.Count=2 Then')
+    if cc:
+        text = once(text, ' s.FindById("wnd[0]/tbar[1]/btn[8]").Press',
+                    ' If Not Ready(30) Or s.Children.Count<>1 Then Exit Function\n s.FindById("wnd[0]/tbar[1]/btn[8]").Press')
+    elif 'WScript.Echo "FBL_SCOPE_OK " & gcode' in text:
+        text = once(text, ' WScript.Echo "FBL_SCOPE_OK " & gcode',
+                    ' If Not IdleSingle(15) Or Not SelOk(gcode) Then Exit Function\n WScript.Echo "FBL_SCOPE_OK " & gcode')
+    elif 's.FindById("wnd[0]/usr/txtMLKEY-BDATJ").Text="2026"' in text:
+        text = once(text, ' s.FindById("wnd[0]/usr/txtMLKEY-BDATJ").Text="2026"\n s.FindById("wnd[0]").SendVKey 0',
+                    ' s.FindById("wnd[0]/usr/txtMLKEY-BDATJ").Text="2026"\n If Not IdleSingle(15) Then Exit Function\n s.FindById("wnd[0]").SendVKey 0')
     return append_binder(home_alias(text, "s"))
 
 
@@ -249,6 +367,14 @@ def patch_ghopo_vbs(data):
     If selected Is Nothing Then Err.Raise vbObjectError+120,"GHOPO","Reserved SAP session unavailable."
     Set AttachSession=selected
 End Function""")
+    text = once(text, "    started = Now()\n    wnd.SendVKey 8",
+                "    WaitReady\n    CheckScreen\n    started = Now()\n    wnd.SendVKey 8")
+    text = replace_block(text, r"^Sub WaitReady\(\)\n.*?^End Sub$",
+        """Sub WaitReady()
+    Dim env
+    Set env=CreateObject("WScript.Shell").Environment("PROCESS")
+    If Not TbWaitBoundSession(session,env,600,False) Then Err.Raise vbObjectError+103,"GHOPO","Reserved SAP session not ready."
+End Sub""")
     return encode(append_binder(text), "utf-16")
 
 
@@ -275,23 +401,50 @@ def belongs_to_window(handle, reserved, get_owner):
     return False
 
 
+def owned_spreadsheet_parent(handle, reserved, get_owner, thread_pid, caption,
+                             visible, enabled, handles):
+    """Return a verified Select Spreadsheet modal for an ownerless native dialog.
+    Native SAP sometimes creates an unowned Save As on the exact modal thread.
+    The parent chain, process, same thread and disabled reserved main must all match.
+    """
+    if get_owner(handle) or not visible(reserved) or enabled(reserved):
+        return None
+    identity = thread_pid(reserved)
+    if not identity[0] or not identity[1] or thread_pid(handle) != identity:
+        return None
+    matches = [h for h in handles() if h not in (handle, reserved) and
+               visible(h) and caption(h).strip().casefold() == "select spreadsheet"
+               and thread_pid(h) == identity and get_owner(h) == reserved]
+    return matches[0] if len(matches) == 1 else None
+
+
 def native_window_source():
     return ("import re\n\n" +
             "def require(value, code):\n    if not value: raise ValueError(code)\n\n" +
             inspect.getsource(reserved_window) + "\n\n" +
-            inspect.getsource(belongs_to_window) + "\n\n")
+            inspect.getsource(belongs_to_window) + "\n\n" +
+            inspect.getsource(owned_spreadsheet_parent) + "\n\n")
 
 
 def patch_fbl_save(data):
     text = code_text(data,"utf-8")
     text = once(text,"def windows_api():",native_window_source()+"def windows_api():")
     text = once(text,"    def dialogs():\n",
-        '    reserved=reserved_window(os.environ.get("SIG_ACTIVA_TB_SAP_WINDOW_HANDLE"))\n\n    def dialogs():\n')
+        '    reserved=reserved_window(os.environ.get("SIG_ACTIVA_TB_SAP_WINDOW_HANDLE"))\n'
+        '    def thread_pid(h):\n        p=D(); t=proc(h,C.byref(p)); return (t,p.value)\n\n'
+        '    def dialogs():\n')
     text = once(text,
         "if parent and sp and sap_pid(parent) == sp and read(title, parent) == 'Select Spreadsheet':",
         "if (parent and sp and sap_pid(parent) == sp and sap_pid(reserved) == sp"
         " and read(title, parent) == 'Select Spreadsheet'"
         " and belongs_to_window(handle,reserved,lambda h:owner(h,4))):")
+    text = once(text, "                hits[handle] = parent",
+        """                hits[handle] = parent
+            elif not parent and sp and sap_pid(reserved)==sp:
+                modal=owned_spreadsheet_parent(handle,reserved,lambda h:owner(h,4),
+                    thread_pid,lambda h:read(title,h),visible,enabled,handles)
+                if modal and sap_pid(modal)==sp:
+                    hits[handle]=modal""")
     return encode(text,"utf-8")
 
 
@@ -300,9 +453,13 @@ def patch_ghopo_save(data):
     text = once(text,"def save_windows():",native_window_source()+"def save_windows():")
     text = once(text,"def save_windows():\n",
         'def save_windows():\n    reserved=reserved_window(os.environ.get("SIG_ACTIVA_TB_SAP_WINDOW_HANDLE"))\n')
-    text = once(text,"pid(owner(h,4))==pid(h)}",
-        "pid(owner(h,4))==pid(h) and pid(reserved)==pid(h)"
-        " and belongs_to_window(h,reserved,lambda w:owner(w,4))}")
+    text = once(text, "def save_windows():\n",
+        "def thread_pid(h):\n    p=W.DWORD(); t=pidof(h,C.byref(p)); return (t,p.value)\n\ndef save_windows():\n")
+    text = once(text, "owner(h,4) and pid(owner(h,4))==pid(h)}",
+        """pid(reserved)==pid(h) and (
+            (owner(h,4) and pid(owner(h,4))==pid(h) and belongs_to_window(h,reserved,lambda w:owner(w,4))) or
+            (not owner(h,4) and owned_spreadsheet_parent(h,reserved,lambda w:owner(w,4),
+                thread_pid,lambda w:read(caption,w),visible,enabled,list_handles)))}""")
     return encode(text,"utf-8")
 
 
@@ -335,6 +492,23 @@ def patch_coal_collector(data, ghopo_hash, save_hash):
     spec.loader.exec_module(native)
     sys.modules["GHOPO_WINDOWS_SAVE"]=native
 '''), "utf-8")
+
+
+def patch_parallel_collector(data, parallel_sha, sap_sha):
+    text=code_text(data,"utf-8")
+    boundary="$all=[ordered]@{}"
+    require(text.count(boundary)==1,"TB_PARALLEL_COLLECTOR_BOUNDARY")
+    return encode(text.split(boundary)[0]+f"""$parallel=Get-PinnedFile (Join-Path $PSScriptRoot 'TbParallelCollector.py') '{parallel_sha}'
+$null=Get-PinnedFile (Join-Path $PSScriptRoot 'settlement_koc4_parallel.py') '{sap_sha}'
+$parallelPython=$env:SIG_ACTIVA_TB_PARALLEL_PYTHON
+if(-not $parallelPython -or -not [IO.Path]::IsPathFullyQualified($parallelPython) -or
+ [IO.Path]::GetFileName($parallelPython) -ine 'python.exe' -or -not (Test-Path -LiteralPath $parallelPython -PathType Leaf)){{
+ throw 'TB parallel session runtime not available.'
+}}
+& $parallelPython -I -B $parallel.FullName $request.FullName $SapProfilePath $evidence.FullName $RunNonce $started $child
+if($LASTEXITCODE -ne 0){{throw 'TB parallel collector failed. No workbook was submitted.'}}
+return
+""","utf-8")
 
 
 def repin_wrapper(data, changed):
@@ -393,7 +567,12 @@ def stage(company, adapter_path, out, env):
                 collector_path.parent if name == collector["collector"] else modules_path.parent)
             staged[name] = read_pinned(src / name, PINS[name])
         name = "Run-TB7000-M1-ReadOnly.vbs"
-        staged[name] = encode(patch_m1(code_text(staged[name])))
+        staged[name] = encode(patch_m1_excel(patch_m1(code_text(staged[name]))))
+        helper = ordinary_path(ROOT/"Capture-Tb7000Excel.ps1")
+        staged[helper.name] = helper.read_bytes()
+        require(0 < len(staged[helper.name]) <= 32_000, "TB_EXCEL_HELPER_SOURCE")
+        name = "Tb7000-M1.ps1"
+        staged[name] = encode(patch_m1_excel_wrapper(code_text(staged[name], "utf-8"), digest(staged[helper.name])), "utf-8")
         for name in ("Export-Tb7000CcNative.vbs", "Export-Tb7000ClinkerNative.vbs", "Export-Tb7000Fbl3nNative.vbs"):
             staged[name] = encode(patch_export(code_text(staged[name]), name == "Export-Tb7000CcNative.vbs"))
         name = "Gate-Tb7000CoalSession.vbs"
@@ -415,6 +594,18 @@ def stage(company, adapter_path, out, env):
             staged[name] = repin_wrapper(staged[name], changed)
         modules["modules"] = {key: digest(staged[f"Tb7000-{key}.ps1"]) for key in MODULES}
         staged["modules.json"] = json_bytes(modules)
+        # Both new files are from the same signed OTA slot as the overlay.
+        for name,path in (("TbParallelCollector.py",ROOT/"TbParallelCollector.py"),
+                          ("settlement_koc4_parallel.py",ROOT.parent/"settlement"/"settlement_koc4_parallel.py")):
+            source=ordinary_path(path)
+            data=source.read_bytes()
+            require(0<len(data)<=128_000,"TB_PARALLEL_SOURCE")
+            compile(data,name,"exec")
+            staged[name]=data
+        coll=collector["collector"]
+        staged[coll]=patch_parallel_collector(staged[coll],digest(staged["TbParallelCollector.py"]),
+                                              digest(staged["settlement_koc4_parallel.py"]))
+        collector["collectorSha256"]=digest(staged[coll])
         staged["collector.json"] = json_bytes(collector)
     staged["adapter-manifest.json"] = json_bytes({
         "protocol": 1, "mode": "SAP_LIVE",

@@ -20,5 +20,7 @@
   "tb-live/Prepare-TbSessionOverlay.py",
   "tb-live/Run-ManagedTbLiveAdapter.ps1",
   "tb-live/TbSessionBinding.vbs",
-  "tb-live/Test-TbSessionBinding.vbs"
+  "tb-live/Test-TbSessionBinding.vbs",
+  "tb-live/TbParallelCollector.py",
+  "tb-live/Capture-Tb7000Excel.ps1"
 ]
