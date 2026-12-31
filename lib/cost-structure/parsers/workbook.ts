@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 import { parseAmount } from './amount';
-import { detectSource, normalizeLabel, sourceDefinitions } from './source-registry';
+import { annotateCompany2000SiAudit, detectSource, normalizeLabel, sourceDefinitions } from './source-registry';
 import type { LogicalSourceCode, ParsedWorkbook, ParsedSourceRow } from './types';
 
 // Prefer authoritative raw SAP columns before helper/formula columns when both are present.
@@ -114,6 +114,7 @@ function preserveRawRows(sheet: MatchedSheet, code: LogicalSourceCode): ParsedSo
     const sourceRowNumber = sheet.startRow + index;
     if (values.every((value) => text(value) === null)) return;
     const rawDataJson: Record<string, string | null> = Object.fromEntries(values.map((value, columnIndex) => [`COLUMN_${columnIndex + 1}`, text(value)]));
+    annotateCompany2000SiAudit(sheet.name, code, rawDataJson);
     const labels = values.map((value) => normalizeLabel(text(value) ?? ''));
     if (code === 'OA_STAT') {
       if (labels.some((label) => label === 'DER' || label.includes('DERIVATIF'))) {

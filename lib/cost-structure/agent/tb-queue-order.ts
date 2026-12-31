@@ -21,3 +21,12 @@ export function canClaimRevisionOnly({capable,hppActive,settlementActive,tbActiv
 }):boolean {
  return capable&&!hppActive&&!settlementActive&&!tbActive;
 }
+
+// Older agents omit the company; newer agents must reserve the same oldest company.
+export function expectedTbCompanyMatches(expected:unknown, oldest:unknown):boolean {
+  return expected===undefined||((expected==='2000'||expected==='7000')&&expected===oldest);
+}
+
+export function expectedTbRevisionMatches(expected:unknown, oldest:unknown):boolean {
+  return expected===undefined||(typeof expected==='boolean'&&expected===oldest);
+}

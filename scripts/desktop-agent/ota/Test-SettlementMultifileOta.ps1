@@ -86,6 +86,15 @@ try {
  $verified=Test-DesktopAgentOtaPackage @argsForVerify
  Check ($verified.status -eq 'STAGED' -and (Test-Path -LiteralPath (Join-Path $verified.path 'settlement/settlement_koc4_parallel.py'))) 'five-file ZIP verified and staged'
  $shared=@(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'shared-session-files.json') -Raw|ConvertFrom-Json)
+ $priorShared=@(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'shared-session-legacy-files.json') -Raw|ConvertFrom-Json)
+ $prior3=Fixture $priorShared 'legacy-shared-v3'
+ RunPlan $prior3 (Plan $prior3 3)
+ $argsForVerify=@{}+$prior3.args; $argsForVerify.LocalStagingRoot=$staging
+ Check ((Test-DesktopAgentOtaPackage @argsForVerify).status -eq 'STAGED') 'legacy 20-file v3 still accepted'
+ $mixed=Fixture ($priorShared+@('tb-live/Run-ManagedTbLiveAdapter.ps1')) 'mixed-shared'
+ $argsForVerify=@{}+$mixed.args; $argsForVerify.LocalStagingRoot=$staging
+ Reject {Test-DesktopAgentOtaPackage @argsForVerify} 'OTA_SHARED_LAYOUT_INCOMPLETE'
+ Reject {RunPlan $mixed (Plan $mixed 3)} 'OTA_DELTA_FILE_SCOPE'
  $v3=Fixture $shared 'shared-v3'
  RunPlan $v3 (Plan $v3 3)
  Check $true 'valid signed complete shared session plan'

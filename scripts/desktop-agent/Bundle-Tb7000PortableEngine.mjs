@@ -34,7 +34,7 @@ if(!code)throw new Error('Portable engine minification produced no code');
 fs.writeFileSync(executable,code);
 fs.unlinkSync(shim);
 fs.writeFileSync(path.join(target,'build-cost-structure-package.mjs'),"await import('./build-cost-structure-executable.cjs');\n",{flag:'wx'});
-fs.copyFileSync(local.resolve('xlsx/package.json').replace('package.json','LICENSE'),path.join(target,'LICENSE-SheetJS'),fs.constants.COPYFILE_EXCL);
+fs.copyFileSync(path.join(path.dirname(local.resolve('xlsx')),'LICENSE'),path.join(target,'LICENSE-SheetJS'),fs.constants.COPYFILE_EXCL);
 const runtimeLicense=path.join(runtime,'../../LICENSE');
 if(fs.existsSync(runtimeLicense)) fs.copyFileSync(runtimeLicense,path.join(target,'LICENSE-Prisma-Runtime'),fs.constants.COPYFILE_EXCL);
 const manifest={scope:'PRODUCTION_TB7000_202611',includesDatabaseClient:false,pins:{}};
