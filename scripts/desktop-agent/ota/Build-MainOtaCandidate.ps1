@@ -11,7 +11,7 @@ if($LASTEXITCODE -or $tracked){throw 'OTA_CANDIDATE_DIRTY_CHECKOUT'}
 $parent=(Get-Item -LiteralPath $OutputParent).FullName
 $out=Join-Path $parent 'desktop-agent-candidate'
 if(Test-Path -LiteralPath $out){throw 'OTA_CANDIDATE_OUTPUT_EXISTS'}
-$payload=& (Join-Path $PSScriptRoot 'Prepare-SettlementParallelPayload.ps1') -OutputParent $parent -RepositoryOnly
+$payload=& (Join-Path $PSScriptRoot 'Prepare-SharedSessionPayload.ps1') -OutputParent $parent -RepositoryOnly
 $null=New-Item -ItemType Directory -Path $out
 $zip=Join-Path $out 'package.zip'
 $builder=Join-Path (Split-Path -Parent $PSScriptRoot) 'ota-release.py'
@@ -25,6 +25,6 @@ $entries=@(foreach($path in $files|Sort-Object){
  if($LASTEXITCODE -or $blob -cnotmatch '^[0-9a-f]{40}$'){throw 'OTA_CANDIDATE_SOURCE_MISSING'}
  [ordered]@{path=$path;gitBlob=$blob;sha256=(Get-FileHash -LiteralPath (Join-Path $payload.PayloadRoot $path)).Hash.ToLowerInvariant()}
 })
-$document=[ordered]@{schema=1;repository='mkhoirulhuda86/SIG-ACTIVA';sourceCommit=$head;packageSha256=$record.packageSha256;packageBytes=$record.packageBytes;layout='settlement-v2';requiresPublisher=$true;files=$entries}
+$document=[ordered]@{schema=1;repository='mkhoirulhuda86/SIG-ACTIVA';sourceCommit=$head;packageSha256=$record.packageSha256;packageBytes=$record.packageBytes;layout='hpp-settlement-v3';requiresPublisher=$true;files=$entries}
 [IO.File]::WriteAllText((Join-Path $out 'candidate.json'),($document|ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
 [pscustomobject]@{ArtifactDirectory=$out;Commit=$head;PackageSha256=$record.packageSha256;Paths=$files.Count}

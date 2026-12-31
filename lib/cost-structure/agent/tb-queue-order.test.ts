@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { desktopQueueDecision } from './tb-queue-order';
+import { desktopQueueDecision, canClaimRevisionOnly } from './tb-queue-order';
 
 const early=new Date(1000), late=new Date(2000);
 test('the three jobs share one oldest-first queue and existing ties remain stable',()=>{
@@ -15,4 +15,12 @@ test('any active job blocks a new SAP job even after capability changes',()=>{
     assert.deepEqual(result,{hasQueued:true,nextKind:null});
   }
   assert.deepEqual(desktopQueueDecision({tb:{oldest:early},tbCapable:false}),{hasQueued:false,nextKind:null});
+});
+
+test('revision-only poll requires capability and cannot share the active device slot',()=>{
+  assert.equal(canClaimRevisionOnly({capable:true}),true);
+  assert.equal(canClaimRevisionOnly({capable:false}),false);
+  for(const active of ['hppActive','settlementActive','tbActive']){
+    assert.equal(canClaimRevisionOnly({capable:true,[active]:true}),false);
+  }
 });

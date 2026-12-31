@@ -1,0 +1,5 @@
+# Settlement/HPP isolated review candidate
+
+Settlement uses the already approved PR #131 execution path. HPP uses the exact reserved idle primary and at most one owned CKM3N executor. Stay Online uses the existing shared lease pulse, no Execute/posting. TB 2000/7000 retain the main-branch native adapter, configuration and financial engine: one matching logged-in idle Easy Access session is mandatory before claim and before native extraction. Multiple sessions or a user transaction leave live TB queued; no new TB managed overlay or accounting changes. A normal poll includes expectedKind to prevent queue races after reservation; old-server races are deferred before SAP extraction. The independent workbook revision route remains guarded by active jobs.
+
+This draft has a distinct exact hpp-settlement-v3 package layout, not interchangeable with shared-session-v3. Installer seed, verifier and registry must match exact source and signatures. No activation or package publication prior to review; existing TB production PC remains unchanged. Later full TB pilot release needs an explicit compatibility migration for this layout.

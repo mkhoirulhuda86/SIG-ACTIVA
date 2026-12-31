@@ -308,7 +308,7 @@ def settlement_source(profile_path):
 class SessionCreationRefused(RuntimeError):
     """Explicit refusal, unchanged session inventory and verified idle source."""
 
-def create_verified_session(c, source, *, home_required, timeout=12):
+def create_verified_session(c, source, *, home_required, timeout=12, shared_wait=False):
     # CreateSession is the only action on an occupied original session.
     # Never send /n, press buttons, or close an original user window.
     before=set(sessions(c))
@@ -336,9 +336,15 @@ def create_verified_session(c, source, *, home_required, timeout=12):
         need(set(sessions(c))==before,'CONCURRENT_SESSION_CHANGE')
         ready(source,home_required)
         raise SessionCreationRefused('SAP_CREATE_SESSION_REJECTED')
+    if shared_wait:
+        # A read-only shared runner may wait for a later poll, but never
+        # claim work or reuse another window after a silent creation timeout.
+        need(set(sessions(c))==before,'CONCURRENT_SESSION_CHANGE')
+        ready(source,home_required)
+        raise RuntimeError('SAP_NEW_SESSION_WAIT')
     raise RuntimeError('SAP_NEW_SESSION_NOT_CREATED')
 
-def acquire_settlement_session(profile_path, *, wait_seconds=30):
+def acquire_settlement_session(profile_path, *, wait_seconds=30, creation_timeout=12, shared_wait=False):
     """Use a free home session or create an isolated primary without navigation."""
     deadline=time.monotonic()+wait_seconds
     while True:
@@ -353,7 +359,10 @@ def acquire_settlement_session(profile_path, *, wait_seconds=30):
             time.sleep(.25)
     if reuse_allowed and str(source.Info.Transaction).upper() in HOME_TRANSACTIONS:
         return engine,c,source,False
-    primary=create_verified_session(c,source,home_required=False)
+    # Preserve the already-piloted Settlement path and its default timing.
+    primary=(create_verified_session(c,source,home_required=False,timeout=creation_timeout,shared_wait=shared_wait)
+             if shared_wait or creation_timeout!=12 else
+             create_verified_session(c,source,home_required=False))
     try:
         wait_idle(primary,'NEW_PRIMARY')
         ready(primary,True)

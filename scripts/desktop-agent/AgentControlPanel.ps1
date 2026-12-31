@@ -375,7 +375,7 @@ function Get-PanelStatusLabels([string]$state,[bool]$paired){
   'READY'         { return @('Online','Siap') }
   'RUNNING'       { return @('Sedang memproses','Sedang digunakan') }
   'WAITING_LOGIN' { return @('Online','Menunggu login') }
-  'SAP_BLOCKED'   { return @('Online','Belum siap') }
+  'SAP_BLOCKED'   { return @('Online','Menunggu sesi') }
   'STARTING'      { return @('Menghubungkan','Belum terverifikasi') }
   'STOPPING'      { return @('Sedang berhenti','Belum terverifikasi') }
   'DISCONNECTED'  { return @('Koneksi terputus','Belum terverifikasi') }
@@ -391,6 +391,7 @@ function Refresh-Panel {
  $stopping=$active -and (Test-Path -LiteralPath $stopFile)
  $paired=Test-Path -LiteralPath $tokenFile -PathType Leaf
  $state='STOPPED'
+ $r=$null
  $last.Text='Kontak terakhir: belum ada'
  if($active){
   try{
@@ -405,8 +406,8 @@ function Refresh-Panel {
  $entry=switch($state){
  'READY' { @('Online','Terhubung ke SIG Activa. Siap menerima antrean pekerjaan.','DarkGreen') }
  'RUNNING' { @('Sedang menarik','Agent sedang menjalankan job SIG Activa.','DarkGreen') }
- 'WAITING_LOGIN' { @('Menunggu login SAP','SIG Activa terhubung. Masuk ke SAP Easy Access untuk melanjutkan.','DarkGoldenrod') }
- 'SAP_BLOCKED' { @('SAP belum siap','Periksa dialog SAP dan pastikan sesi yang benar berada di Easy Access.','DarkGoldenrod') }
+ 'WAITING_LOGIN' { @('Menunggu login SAP','SIG Activa terhubung. Masuk ke SAP dengan akun yang disetujui untuk melanjutkan.','DarkGoldenrod') }
+ 'SAP_BLOCKED' { @('Menunggu sesi SAP','Agent mencoba kembali saat sesi tersedia. Periksa login atau dialog jika status bertahan.','DarkGoldenrod') }
  'STARTING' { @('Menghubungkan','Agent sedang memulai koneksi.','DimGray') }
  'STOPPING' { @('Sedang berhenti','Agent menyelesaikan pekerjaan yang sedang berlangsung sebelum berhenti.','DimGray') }
  'DISCONNECTED' { @('Koneksi terputus','Periksa jaringan atau token pairing.','DarkRed') }
@@ -440,7 +441,7 @@ function Refresh-Panel {
   'Membuka koneksi SAP yang terdaftar...',
   'User terisi. Masukkan password langsung di SAP.',
   'Masuk langsung di jendela SAP.',
-  'Buka SAP Easy Access agar agent dapat memakai sesi.',
+  'Menunggu SAP tidak sibuk; sesi baru digunakan bila tersedia.',
   'Login belum terkonfirmasi. Agent tidak mencoba ulang password.',
   'Sesi SAP belum siap. Selesaikan login atau klik Login SAP lagi.',
   'SAP siap. Status Online mengikuti koneksi SIG Activa.'
@@ -457,6 +458,15 @@ function Refresh-Panel {
   $trayStay.Checked=Test-StayOnlinePreference $d
   $trayStay.Enabled=-not $script:shutdownRequested
   $stayPanel.Text=if($trayStay.Checked){'Stay Online: ON'}else{'Stay Online: OFF'}
+  if($trayStay.Checked){
+   if($active -and $r -and $r.PSObject.Properties['stayOnlineState'] -and $r.stayOnlineState -eq 'ACTIVE' -and $r.stayOnlineLastSuccessUtc){
+    $last.Text+=' | Stay: '+(Utc-Time $r.stayOnlineLastSuccessUtc).AddHours(7).ToString('HH:mm')
+    $stayPanel.AccessibleDescription='Stay Online ON; pulsa SAP terakhir terverifikasi.'
+   }else{
+    $last.Text+=' | Stay: menunggu'
+    $stayPanel.AccessibleDescription='Stay Online ON; menunggu sesi dan pulsa SAP terverifikasi.'
+   }
+  }else{$stayPanel.AccessibleDescription='Stay Online OFF.'}
   $stayPanel.Enabled=$trayStay.Enabled
   $trayStop.Enabled=$script:canStop
  }
@@ -553,13 +563,13 @@ function Update-SapLogin {
   if($code -in @('SAP_LOGIN_REQUIRED','SAP_LOGIN_USER_PREFILLED','SAP_NOT_IDLE','SAP_GATE_ALREADY_RUNNING','SAP_NO_SESSION','SAP_LOGON_UNAVAILABLE')){
    if($code -eq 'SAP_LOGIN_USER_PREFILLED'){$script:feedback='User terisi. Masukkan password langsung di SAP.'}
    elseif($code -eq 'SAP_LOGIN_REQUIRED' -and $script:feedback -notlike 'User terisi*'){$script:feedback='Masuk langsung di jendela SAP.'}
-   elseif($code -eq 'SAP_NOT_IDLE'){$script:feedback='Buka SAP Easy Access agar agent dapat memakai sesi.'}
+   elseif($code -eq 'SAP_NOT_IDLE'){$script:feedback='Menunggu SAP tidak sibuk; sesi baru digunakan bila tersedia.'}
    $script:sapNext=[DateTime]::UtcNow.AddSeconds(5)
   }else{
    $script:sapUntil=[DateTime]::MinValue
    $script:feedback=switch($code){
     'SAP_WRONG_TARGET' {'Sesi SAP terbuka bukan koneksi atau akun agent.'}
-    'SAP_MULTIPLE_SESSIONS' {'Ada beberapa sesi SAP. Sisakan hanya sesi yang dipakai agent.'}
+    'SAP_MULTIPLE_SESSIONS' {'Koneksi SAP belum dapat diidentifikasi secara aman.'}
     'SAP_SESSION_BLOCKED' {'Periksa dialog SAP. Agent tidak menekan tombol izin.'}
     'SAP_SCRIPTING_UNAVAILABLE' {'SAP GUI Scripting belum tersedia. Periksa konfigurasi dengan IT.'}
     'SAP_LOGON_NOT_FOUND' {'SAP Logon tidak ditemukan.'}
@@ -677,7 +687,7 @@ $trayStay.Add_Click({
   if($trayStay.Enabled){
    $enable=-not (Test-StayOnlinePreference $d)
    Set-StayOnlinePreference $d $enable
-   $script:feedback=if($enable){'Stay Online: aktif hanya pada sesi SAP yang siap.'}else{'Stay Online: nonaktif.'}
+   $script:feedback=if($enable){'Stay Online: ON. Pulsa dijalankan ketika antrean kosong dan sesi dapat direservasi.'}else{'Stay Online: nonaktif.'}
   }
  }catch{$script:feedback='Tidak bisa mengubah Stay Online.'}
  Refresh-Panel

@@ -8,6 +8,17 @@ on:
       - 'scripts/desktop-agent/settlement/settlement_actual_adapter.py'
       - 'scripts/desktop-agent/settlement/settlement_test_adapter.py'
       - 'scripts/desktop-agent/settlement/settlement_koc4_parallel.py'
+      - 'scripts/desktop-agent/Shared-SapLease.ps1'
+      - 'scripts/desktop-agent/Ensure-SapSession.ps1'
+      - 'scripts/desktop-agent/SapSessionGate.vbs'
+      - 'scripts/desktop-agent/StayOnlinePreference.ps1'
+      - 'scripts/desktop-agent/AgentControlPanel.ps1'
+      - 'scripts/desktop-agent/HppExistingScript.ps1'
+      - 'scripts/desktop-agent/Return-HppSapHome.vbs'
+      - 'scripts/desktop-agent/hpp/**'
+      - 'scripts/desktop-agent/settlement/shared_sap_lease.py'
+      - 'scripts/desktop-agent/ota/Prepare-SharedSessionPayload.ps1'
+      - 'scripts/desktop-agent/ota/shared-session-files.json'
       - 'scripts/desktop-agent/ota/Prepare-SettlementParallelPayload.ps1'
       - 'scripts/desktop-agent/ota/Build-MainOtaCandidate.ps1'
       - 'scripts/desktop-agent/ota-release.py'
@@ -19,6 +30,14 @@ on:
       - 'scripts/desktop-agent/Run-DesktopAgent.ps1'
       - 'scripts/desktop-agent/Run-SettlementActual.ps1'
       - 'scripts/desktop-agent/settlement/**'
+      - 'scripts/desktop-agent/hpp/**'
+      - 'scripts/desktop-agent/Shared-SapLease.ps1'
+      - 'scripts/desktop-agent/Ensure-SapSession.ps1'
+      - 'scripts/desktop-agent/SapSessionGate.vbs'
+      - 'scripts/desktop-agent/StayOnlinePreference.ps1'
+      - 'scripts/desktop-agent/AgentControlPanel.ps1'
+      - 'scripts/desktop-agent/HppExistingScript.ps1'
+      - 'scripts/desktop-agent/Return-HppSapHome.vbs'
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,6 +54,18 @@ jobs:
       - name: Settlement regressions
         shell: pwsh
         run: python -B -m unittest discover -s scripts/desktop-agent/settlement -p test_settlement*.py
+      - name: Shared SAP broker and managed HPP/TB regression
+        shell: pwsh
+        run: |
+          python -B -m unittest discover -s scripts/desktop-agent/settlement -p test_shared_sap_lease.py
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          python -B -m unittest discover -s scripts/desktop-agent/hpp -p test_*.py
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          & ./scripts/desktop-agent/Test-DesktopAgent.ps1
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          & ./scripts/desktop-agent/hpp/test-hpp-managed.ps1
+          if($LASTEXITCODE){exit $LASTEXITCODE}
       - name: OTA verification and rollback regressions
         shell: pwsh
         run: ./scripts/desktop-agent/ota/Test-SettlementMultifileOta.ps1

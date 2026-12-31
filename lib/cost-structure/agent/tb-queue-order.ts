@@ -13,3 +13,11 @@ export function desktopQueueDecision({ hpp, settlement, tb, tbCapable }: QueueIn
   ready.sort((a, b) => a[1].valueOf() - b[1].valueOf());
   return { hasQueued: Boolean(ready.length), nextKind: hpp?.active || settlement?.active || tb?.active ? null : ready[0]?.[0] ?? null };
 }
+
+
+// A SAP-independent revision still shares the device's job slot.
+export function canClaimRevisionOnly({capable,hppActive,settlementActive,tbActive}: {
+ capable:boolean;hppActive?:boolean;settlementActive?:boolean;tbActive?:boolean
+}):boolean {
+ return capable&&!hppActive&&!settlementActive&&!tbActive;
+}

@@ -108,7 +108,17 @@ function Test-DesktopAgentOtaPackage {
         if ($packageBytes -le 0 -or $packageBytes -gt $byteLimit) { throw 'INVALID_PACKAGE_SIZE' }
 
         # Fixed paths; cannot alter configuration, token, credential helpers, trust root or updater.
-        $allow=@('Run-DesktopAgent.ps1','AgentControlPanel.ps1','Run-SettlementActual.ps1','Run-SettlementPilot.ps1','settlement/settlement_actual_adapter.py','settlement/settlement_test_adapter.py','settlement/settlement_koc4_parallel.py')
+        $legacyAllow=@('Run-DesktopAgent.ps1','AgentControlPanel.ps1','Run-SettlementActual.ps1','Run-SettlementPilot.ps1','settlement/settlement_actual_adapter.py','settlement/settlement_test_adapter.py','settlement/settlement_koc4_parallel.py')
+        # The layout is trusted local maintenance/installer data, never an
+        # instruction supplied by the downloaded manifest.
+        $sharedPath=Join-Path $PSScriptRoot 'shared-session-files.json'
+        $shared=@()
+        if(Test-Path -LiteralPath $sharedPath -PathType Leaf){
+          $shared=@(Get-Content -LiteralPath $sharedPath -Raw|ConvertFrom-Json)
+          if($shared.Count -lt 10 -or @($shared|Select-Object -Unique).Count -ne $shared.Count){throw 'OTA_SHARED_LAYOUT'}
+        }
+        $allow=@($legacyAllow+$shared|Select-Object -Unique)
+
         $declared=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
         $files=$manifest.GetProperty('files')
         if ($files.GetArrayLength() -lt 1 -or $files.GetArrayLength() -gt $allow.Count) { throw 'BAD_MANIFEST_FILE_COUNT' }
@@ -123,6 +133,9 @@ function Test-DesktopAgentOtaPackage {
             $total += $bytes
             if ($total -gt $byteLimit) { throw 'PACKAGE_TOO_LARGE' }
             $declared.Add($name,@{hash=$hash;bytes=$bytes})
+        }
+        if(@($declared.Keys | Where-Object {$_ -cnotin $legacyAllow}).Count -gt 0){
+          if($declared.Count -ne $shared.Count -or @($shared | Where-Object {-not $declared.ContainsKey($_)}).Count -gt 0){throw 'OTA_SHARED_LAYOUT_INCOMPLETE'}
         }
     } finally { $doc.Dispose() }
     if($null -ne $permanent -and @('Run-DesktopAgent.ps1','Run-SettlementActual.ps1','settlement/settlement_actual_adapter.py','settlement/settlement_test_adapter.py','settlement/settlement_koc4_parallel.py'|Where-Object {-not $declared.ContainsKey($_)}).Count -gt 0){throw 'PERMANENT_SEED_INCOMPLETE'}
